@@ -1,0 +1,43 @@
+# Shared C11 library: portable codecs, storage, control primitives and
+# recurrence logic used by every controller and the simulator. This library
+# must never depend on an OS, a C++ runtime or a vendor SDK.
+
+add_library(irr_shared_c STATIC
+    control/units.c
+    control/time.c
+    control/event.c
+    control/command.c
+    control/scheduler.c
+    control/moisture.c
+    control/standalone.c
+    control/maintenance.c
+    control/calibration.c
+    control/local_ui.c
+    comm/crc24.c
+    comm/codec.c
+    comm/codec_json.c
+    comm/link.c
+    comm/transport.c
+    comm/discovery.c
+    comm/wire_budget.c
+    comm/host_adapter.c
+    comm/hash.c
+    comm/json.c
+    net/http.c
+    data/storage.c
+    data/media.c
+    data/record.c
+    data/config_store.c
+    data/append_log.c
+    data/revision.c
+    data/history.c
+    data/query.c
+    data/persist.c
+    data/update.c
+)
+
+target_include_directories(irr_shared_c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+irr_set_project_warnings(irr_shared_c)
+irr_set_strict_warnings(irr_shared_c)
+irr_maybe_warnings_as_errors(irr_shared_c)

@@ -1,0 +1,134 @@
+# FILE-INDEX — fast navigation for agents and programmers
+
+One entry per source file: its purpose and the public functions/types it exports.
+Headers are the primary contract; `.c`/`.cpp` files implement them. This index
+mirrors the repository layout and is kept in sync by hand — when you add a file,
+add it here.
+
+## Top level
+
+| File | Purpose |
+| --- | --- |
+| `CMakeLists.txt` | Top-level build: host/sanitizer build, cross-compile early-return into `firmware/` |
+| `implementing.md` | Step-by-step implementation record (S01–S20) with gates and evidence |
+| `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
+
+## `shared/comm/` — transport, codec, JSON, HTTP (C11, portable)
+
+| File | Purpose | Key symbols |
+| --- | --- | --- |
+| `crc24.h/.c` | CRC-24/OpenPGP | `irr_crc24` |
+| `hash.h/.c` | CRC-32 (IEEE) content hash, one-shot + streaming | `irr_hash_init/update/final`, `irr_crc32`, `irr_hash_selfcheck` |
+| `codec.h/.c` | Versioned packed binary codec (v1) | `irr_msg_pack`, `irr_msg_unpack`, `irr_msg_payload_size`, `irr_msg_packed_size` |
+| `codec_json.h/.c` | JSON codec for the message catalog (golden vectors) | `irr_msg_json_encode`, `irr_msg_json_decode` |
+| `json.h/.c` | Bounded JSON writer + strict parser (no heap) | `irr_json_w_*` (writer), `irr_json_begin_object/array`, `irr_json_next_key`, `irr_json_read_*`, `irr_json_skip_value` |
+| `message.h` | Protocol message catalog (v1): `IRR_MSG_PING`, `IRR_MSG_TELEMETRY` | `irr_msg_t`, `irr_msg_type_t` |
+| `link.h/.c` | Framed point-to-point link, sessions, dedup, leases | `irr_link_*`, `irr_link_frame_*`, `irr_lease_init/renew`, `irr_link_selfcheck` (hal) |
+| `transport.h/.c` | Virtual bus (in-memory) with corruption injection | `irr_bus_*` |
+| `discovery.h/.c` | Bus discovery + address assignment | `irr_discovery_assign` |
+| `host_adapter.h/.c` | Host serial-adapter contract + virtual-bus adapter | `irr_virtual_adapter_init` |
+| `wire_budget.h/.c` | Wire byte-budget computation | `irr_wire_budget_compute` |
+| `cli.h` | Standalone diagnostic CLI (header only) | — |
+
+## `shared/data/` — durable storage stack (C11, portable)
+
+| File | Purpose | Key symbols |
+| --- | --- | --- |
+| `media.h/.c` | Media model (NOR/FRAM/SD/MCU-flash) + fault injection | `irr_media_init/read/write/erase`, `irr_fault_reset`, `irr_fault_injector_t` |
+| `record.h/.c` | Explicit record encoding (magic/version/len/CRC24) | `irr_record_encode/decode`, `irr_record_encoded_size` |
+| `config_store.h/.c` | Two-slot torn-safe config commit | `irr_config_store_init/recover/commit/load` |
+| `revision.h/.c` | Config revision staging + unarmed fallback | `irr_revision_*` |
+| `append_log.h/.c` | Bounded linear append log | `irr_append_log_init/recover/append/read` |
+| `storage.h/.c` | Fixed-record in-memory store (S05 probe) | `irr_storage_*` |
+| `history.h/.c` | Bounded ring telemetry/event store with gaps/eviction | `irr_history_*` |
+| `query.h/.c` | Raw range/cursor + bucket aggregation queries | `irr_query_range`, `irr_query_aggregate`, `irr_query_bucket_mean` |
+| `persist.h/.c` | Durable identity/water/counter snapshot | `irr_persist_*` |
+| `update.h/.c` | Chunked staged-transfer update state machine | `irr_update_*` |
+
+## `shared/control/` — control primitives (C11, portable)
+
+| File | Purpose | Key symbols |
+| --- | --- | --- |
+| `time.h/.c` | Monotonic µs + calendar time, saturating arithmetic | `irr_time_add_us/between/compare/is_due`, `irr_time_us`, `irr_calendar_t` |
+| `units.h/.c` | Checked scaled-unit arithmetic | `irr_mul_i64`, `irr_div_i64`, `irr_scaled_*`, `irr_sat_*`, `irr_in_range_i64`, `irr_clamp_i64` |
+| `event.h/.c` | Event contract + deterministic total order | `irr_event_compare`, `irr_event_t` |
+| `command.h/.c` | Bounded command queue | `irr_command_queue_*` |
+| `quality.h` | Measurement quality enum (header only) | `irr_quality_t` |
+| `scheduler.h/.c` | Recurrence scheduler + civil/epoch conversion | `irr_calendar_to_epoch`, `irr_epoch_to_calendar`, `irr_epoch_weekday`, `irr_recur_*`, `irr_scheduler_*` |
+| `moisture.h/.c` | Moisture-driven dose + rolling daily cap | `irr_moisture_*` |
+| `standalone.h/.c` | Standalone PC program authority | `irr_standalone_*` |
+| `maintenance.h/.c` | Fill/blow-out/refill/counters/ready-for-power-off | `irr_maint_*`, `irr_tank_refill`, `irr_maint_reset_counters`, `irr_maint_ready_poweroff` |
+| `calibration.h/.c` | Validated setpoint edits | `irr_calibration_init/set`, `irr_cal_field_t` |
+| `local_ui.h/.c` | Fault/ack state + LED priority | `irr_local_ui_*`, `irr_led_pattern_t` |
+
+## `shared/net/` — HTTP (C11, transport-agnostic)
+
+| File | Purpose | Key symbols |
+| --- | --- | --- |
+| `http.h/.c` | Minimal fixed-route HTTP/1.1 server core (bounded, chunked/SSE) | `irr_http_serve`, `irr_http_respond`, `irr_http_respond_json`, `irr_http_sse_begin/send/end`, `irr_http_stream_t`, `irr_http_route_t` |
+
+## `controllers/` — role application logic
+
+| File | Purpose | Key symbols |
+| --- | --- | --- |
+| `pc/pc_controller.h/.c` | PC arbiter + protections (C11): pump selection, dose meters, fault lattice | `irr_pc_config_default/init/step/reset`, `irr_pc_*` |
+| `vc/vc_controller.h/.c` | VC valve lease + diagnostics (C11) | `irr_vc_config_default/init/boot/reset/command/step`, `irr_vc_identity_*` |
+| `wc/psu/psu_controller.h/.cpp` | PSU rail sequencing + battery policy (C++17) | `irr::psu::PsuController`, `irr_psu_selfcheck` |
+| `wc/ccu/wc_coordinator.h/.cpp` | Commissioning/delivery coordinator (C++17) | `irr::wc::CommissioningCoordinator`, `DeviceSupervisor`, `WateringCoordinator`, `irr_wc_coordinator_selfcheck` |
+| `wc/ccu/check_coordinator.h/.cpp` | Boot-integrity + check-run coordinator (C++17) | `irr::wc::BootIntegrityCoordinator`, `CheckRunCoordinator`, `irr_check_coordinator_selfcheck` |
+| `wc/ccu/check_run_c_api.h/.cpp` | extern "C" bridge over `CheckRunCoordinator` | `irr_ccu_checkrun_*` |
+| `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry` |
+| `pc/main.c`, `vc/main.c`, `wc/psu/main.c`, `wc/ccu/main.c` | Target `main` skeletons calling self-checks | `main` |
+
+## `sim/` — host-only simulator (C++17)
+
+| File | Purpose | Key symbols |
+| --- | --- | --- |
+| `core/engine.h/.c` | Deterministic event engine (C) | `irr_engine_*` |
+| `world/fault.h/.cpp` | Scoped fault injection | `irr::FaultInjector`, `FaultScope` |
+| `world/system.h/.cpp` | Closed hydraulic path (tank→pump→valve→meter) | `irr::HydraulicSystem` |
+| `world/{tank,pump,valve,flow_meter,soil,sensors,pipe}.{h,cpp}` | Physical sub-models | each class's `init/step` |
+| `world/recorder.h/.cpp` | Frame recording + integral diagnostics | `irr::Recorder` |
+| `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
+| `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
+| `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
+| `scenario/main.cpp` | `irrigation-sim` CLI | `main` |
+| `scenario/yaml_util.h/.cpp` | Strict YAML helpers | — |
+| `api/sim_api.h/.cpp` | Host-only simulator `/api/v1` routes | `irr_sim_api_init/tick/routes` |
+
+## `hal/`, `apps/`, `firmware/`
+
+| File | Purpose |
+| --- | --- |
+| `hal/host/socket.h/.c` | POSIX TCP socket adapter (host only) |
+| `hal/host/freertos/FreeRTOSConfig.h` | Host POSIX FreeRTOS config (`configUSE_TIMERS=0`) |
+| `hal/mcu/freertos/FreeRTOSConfig.h` | Target FreeRTOS config |
+| `hal/mcu/{stm32g0,rp2350}/startup_*.c` | Target startup vectors |
+| `hal/mcu/mem.c`, `codec_exercise.h`, `link_exercise.h` | Skeleton self-check helpers |
+| `apps/wc_server.c` | WC HTTP server (port 8080) |
+| `apps/sim_server.cpp` | Simulator HTTP server (port 8081) |
+| `firmware/CMakeLists.txt` | Four target ELF definitions + linker regions |
+
+## `tests/`
+
+| Directory | Contents |
+| --- | --- |
+| `tests/unit/` | One C/C++ unit test per module (`test_<module>`) |
+| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_concurrent`) |
+| `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
+| `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |
+
+## CMake helpers (in `cmake/`)
+
+| File | Purpose |
+| --- | --- |
+| `cmake/warnings.cmake` | `irr_set_project_warnings`, `irr_set_strict_warnings`, `irr_maybe_warnings_as_errors` |
+| `cmake/unity.cmake` | Unity test framework (v2.6.1) + `UNITY_INCLUDE_DOUBLE` |
+| `cmake/deps_target.cmake` | FreeRTOS fetch + `irr_attach_freertos` (CM0/CM33 ports) |
+| `cmake/toolchains/arm-none-eabi.cmake` | Target toolchain + `IRR_NEWLIB_INCLUDE`/`IRR_CXX_INCLUDE` |
+
+## Self-check convention
+
+Most portable modules export `int <module>_selfcheck(void)` returning `0` on
+success. Target `main.c` files call them so `--gc-sections` retains the module and
+the linker proves the whole module links. New modules should follow this pattern.

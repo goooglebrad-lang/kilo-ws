@@ -1,0 +1,144 @@
+# Register and label tests.
+
+# A C unit test executable links the shared C library and Unity only; it never
+# pulls in C++ or host harness code.
+function(irr_add_unit_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_shared_c unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# Host-only test executable: also links the simulator harness.
+function(irr_add_host_unit_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_host unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# C++ unit test executable: links the C++ simulator harness and Unity (C).
+function(irr_add_cpp_unit_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_sim unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# C controller test executable: links a C controller library and Unity.
+function(irr_add_controller_c_unit_test name source lib)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE ${lib} irr_shared_c unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# C++ controller test executable: links a WC controller library and Unity.
+function(irr_add_controller_cpp_unit_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_wc_psu unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# WC CCU coordinator test: links the coordinator plus the real PC/VC cores.
+function(irr_add_wc_ccu_unit_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_wc_ccu irr_pc irr_vc unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# C controller + simulator test: asserts commanded outputs and modeled water
+# effect against the C++ world model (PC/VC at S10/S11).
+function(irr_add_controller_sim_unit_test name source lib)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE ${lib} irr_sim unity)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "unit")
+endfunction()
+
+irr_add_unit_test(test_units unit/test_units.c)
+irr_add_unit_test(test_time unit/test_time.c)
+irr_add_unit_test(test_crc24 unit/test_crc24.c)
+irr_add_unit_test(test_codec unit/test_codec.c)
+irr_add_unit_test(test_storage unit/test_storage.c)
+irr_add_unit_test(test_link unit/test_link.c)
+irr_add_unit_test(test_transport unit/test_transport.c)
+irr_add_unit_test(test_discovery unit/test_discovery.c)
+irr_add_unit_test(test_wire_budget unit/test_wire_budget.c)
+irr_add_unit_test(test_host_adapter unit/test_host_adapter.c)
+irr_add_unit_test(test_sc06 unit/test_sc06.c)
+irr_add_unit_test(test_media unit/test_media.c)
+irr_add_unit_test(test_record unit/test_record.c)
+irr_add_unit_test(test_config_store unit/test_config_store.c)
+irr_add_unit_test(test_append_log unit/test_append_log.c)
+irr_add_unit_test(test_revision unit/test_revision.c)
+irr_add_unit_test(test_history unit/test_history.c)
+irr_add_unit_test(test_query unit/test_query.c)
+irr_add_unit_test(test_persist unit/test_persist.c)
+irr_add_unit_test(test_hash unit/test_hash.c)
+irr_add_unit_test(test_update unit/test_update.c)
+irr_add_unit_test(test_json unit/test_json.c)
+irr_add_unit_test(test_http unit/test_http.c)
+irr_add_unit_test(test_scheduler unit/test_scheduler.c)
+irr_add_unit_test(test_moisture unit/test_moisture.c)
+irr_add_unit_test(test_standalone unit/test_standalone.c)
+irr_add_unit_test(test_maintenance unit/test_maintenance.c)
+irr_add_unit_test(test_calibration unit/test_calibration.c)
+irr_add_unit_test(test_local_ui unit/test_local_ui.c)
+irr_add_host_unit_test(test_engine unit/test_engine.c)
+irr_add_cpp_unit_test(test_config unit/test_config.cpp)
+irr_add_cpp_unit_test(test_scenario unit/test_scenario.cpp)
+irr_add_cpp_unit_test(test_physics unit/test_physics.cpp)
+irr_add_cpp_unit_test(test_telemetry unit/test_telemetry.cpp)
+irr_add_controller_cpp_unit_test(test_psu unit/test_psu.cpp)
+irr_add_controller_sim_unit_test(test_pc unit/test_pc.cpp irr_pc)
+irr_add_controller_c_unit_test(test_vc unit/test_vc.c irr_vc)
+irr_add_wc_ccu_unit_test(test_wc_coordinator unit/test_wc_coordinator.cpp)
+irr_add_wc_ccu_unit_test(test_check_coordinator unit/test_check_coordinator.cpp)
+
+# WC API integration: loopback HTTP against the real S12-S16 primitives.
+function(irr_add_wc_api_integration_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_wc_api irr_host_net unity pthread)
+    set_target_properties(${name} PROPERTIES LINKER_LANGUAGE CXX)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "integration")
+endfunction()
+
+irr_add_wc_api_integration_test(test_wc_api integration/test_wc_api.c)
+
+# Simulator API integration: loopback HTTP against the host world model.
+function(irr_add_sim_api_integration_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_sim_api irr_host_net unity pthread)
+    set_target_properties(${name} PROPERTIES LINKER_LANGUAGE CXX)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "integration")
+endfunction()
+
+irr_add_sim_api_integration_test(test_sim_api integration/test_sim_api.c)
+
+# Concurrent WC + simulator listeners (S20 acceptance).
+function(irr_add_concurrent_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE irr_wc_api irr_sim_api irr_host_net unity pthread)
+    set_target_properties(${name} PROPERTIES LINKER_LANGUAGE CXX)
+    irr_set_project_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES LABELS "integration")
+endfunction()
+
+irr_add_concurrent_test(test_concurrent integration/test_concurrent.c)
+
+add_subdirectory(rtos)

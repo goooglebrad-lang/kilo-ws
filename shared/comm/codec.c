@@ -1,0 +1,183 @@
+#include "shared/comm/codec.h"
+
+#include <string.h>
+
+#include "shared/comm/crc24.h"
+
+/* ---- little-endian fixed-width helpers -------------------------------- */
+
+static void put_u8(uint8_t *p, uint8_t v)
+{
+    p[0] = v;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+static void put_i32(uint8_t *p, int32_t v)
+{
+    put_u32(p, (uint32_t)v);
+}
+
+static void put_i64(uint8_t *p, int64_t v)
+{
+    uint64_t u = (uint64_t)v;
+    for (int i = 0; i < 8; i++) {
+        p[i] = (uint8_t)((u >> (8 * i)) & 0xFF);
+    }
+}
+
+static uint8_t get_u8(const uint8_t *p)
+{
+    return p[0];
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int32_t get_i32(const uint8_t *p)
+{
+    return (int32_t)get_u32(p);
+}
+
+static int64_t get_i64(const uint8_t *p)
+{
+    uint64_t u = 0;
+    for (int i = 7; i >= 0; i--) {
+        u = (u << 8) | p[i];
+    }
+    return (int64_t)u;
+}
+
+/* ---- byte budgets ------------------------------------------------------ */
+
+size_t irr_msg_payload_size(irr_msg_type_t type)
+{
+    switch (type) {
+    case IRR_MSG_PING:
+        return 4; /* seq */
+    case IRR_MSG_TELEMETRY:
+        return 4 + 4 + 4 + 8 + 1; /* device_id, value, scale, timestamp, quality */
+    default:
+        return 0;
+    }
+}
+
+size_t irr_msg_packed_size(irr_msg_type_t type)
+{
+    return IRR_CODEC_HEADER_SIZE + irr_msg_payload_size(type) + IRR_CODEC_CRC_SIZE;
+}
+
+/* ---- encode ------------------------------------------------------------ */
+
+static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
+{
+    switch (msg->type) {
+    case IRR_MSG_PING:
+        put_u32(p, msg->u.ping.seq);
+        return 4;
+    case IRR_MSG_TELEMETRY:
+        put_u32(p + 0, msg->u.telemetry.device_id);
+        put_i32(p + 4, msg->u.telemetry.value);
+        put_i32(p + 8, msg->u.telemetry.scale);
+        put_i64(p + 12, msg->u.telemetry.timestamp_us);
+        put_u8(p + 20, msg->u.telemetry.quality);
+        return 21;
+    default:
+        return 0;
+    }
+}
+
+irr_codec_status_t irr_msg_pack(const irr_msg_t *msg, uint8_t *buf,
+                                size_t buf_size, size_t *out_len)
+{
+    if (msg->type < 0 || msg->type >= IRR_MSG_COUNT) {
+        return IRR_CODEC_ERR_UNKNOWN_TYPE;
+    }
+
+    size_t total = irr_msg_packed_size(msg->type);
+    if (buf_size < total) {
+        return IRR_CODEC_ERR_OVERFLOW;
+    }
+
+    buf[0] = IRR_CODEC_VERSION;
+    buf[1] = (uint8_t)msg->type;
+
+    size_t body = IRR_CODEC_HEADER_SIZE + encode_payload(msg, buf + IRR_CODEC_HEADER_SIZE);
+
+    uint32_t crc = irr_crc24(buf, body);
+    buf[body + 0] = (uint8_t)((crc >> 16) & 0xFF);
+    buf[body + 1] = (uint8_t)((crc >> 8) & 0xFF);
+    buf[body + 2] = (uint8_t)(crc & 0xFF);
+
+    if (out_len != NULL) {
+        *out_len = total;
+    }
+    return IRR_CODEC_OK;
+}
+
+/* ---- decode ------------------------------------------------------------ */
+
+static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
+{
+    switch (msg->type) {
+    case IRR_MSG_PING:
+        msg->u.ping.seq = get_u32(p);
+        return IRR_CODEC_OK;
+    case IRR_MSG_TELEMETRY:
+        msg->u.telemetry.device_id = get_u32(p + 0);
+        msg->u.telemetry.value = get_i32(p + 4);
+        msg->u.telemetry.scale = get_i32(p + 8);
+        msg->u.telemetry.timestamp_us = get_i64(p + 12);
+        msg->u.telemetry.quality = get_u8(p + 20);
+        return IRR_CODEC_OK;
+    default:
+        return IRR_CODEC_ERR_UNKNOWN_TYPE;
+    }
+}
+
+irr_codec_status_t irr_msg_unpack(const uint8_t *buf, size_t len, irr_msg_t *out)
+{
+    if (len < IRR_CODEC_HEADER_SIZE + IRR_CODEC_CRC_SIZE) {
+        return IRR_CODEC_ERR_SHORT;
+    }
+
+    uint8_t version = buf[0];
+    uint8_t type = buf[1];
+
+    if (version != IRR_CODEC_VERSION) {
+        return IRR_CODEC_ERR_UNKNOWN_VERSION;
+    }
+    if (type >= IRR_MSG_COUNT) {
+        return IRR_CODEC_ERR_UNKNOWN_TYPE;
+    }
+
+    size_t expected = irr_msg_packed_size((irr_msg_type_t)type);
+    if (len < expected) {
+        return IRR_CODEC_ERR_SHORT;
+    }
+    if (len > expected) {
+        return IRR_CODEC_ERR_TRAILING;
+    }
+
+    /* CRC over all bytes except the trailing 3-byte CRC. */
+    uint32_t expected_crc = ((uint32_t)buf[len - 3] << 16) |
+                            ((uint32_t)buf[len - 2] << 8) |
+                            ((uint32_t)buf[len - 1]);
+    uint32_t actual_crc = irr_crc24(buf, len - IRR_CODEC_CRC_SIZE);
+    if (actual_crc != expected_crc) {
+        return IRR_CODEC_ERR_CRC;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->type = (irr_msg_type_t)type;
+    return decode_payload(out, buf + IRR_CODEC_HEADER_SIZE);
+}

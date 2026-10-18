@@ -1,0 +1,202 @@
+#ifndef IRR_CONTROLLERS_PC_PC_CONTROLLER_H
+#define IRR_CONTROLLERS_PC_PC_CONTROLLER_H
+
+/*
+ * PC (pump controller) local actuator and safety core (S10).
+ *
+ * The PC is C11 application logic with an explicit context (irr_pc_t): no heap,
+ * no static mutable state, no C++ runtime. It owns the pump/valve outputs, the
+ * hydraulic protection loops and the dose metering; the WC coordinator (S12)
+ * and the standalone scheduler (S13) issue orders and renew permits through the
+ * same narrow API.
+ *
+ * Safety invariants:
+ *  - A reset/expiry/pressure/time/volume fault always leaves every output off.
+ *  - A terminal STOP (or any latched fault) fences the operation: a stale
+ *    START/RENEW cannot reactivate it; only irr_pc_reset() re-arms.
+ *  - The reserve pump is tried at most once, and only on a *verified* pump
+ *    failure (never on a low-flow/pressure symptom, which is hydraulic).
+ *  - The lifetime meter is cumulative and never reset; dose metering resumes a
+ *    partial dose across a pump change without double-counting.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "shared/control/quality.h"
+#include "shared/control/time.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Types                                                                      */
+/* ------------------------------------------------------------------------- */
+
+typedef enum {
+    IRR_PC_STATE_OFF = 0,       /* power-up; all outputs de-energized */
+    IRR_PC_STATE_IDLE = 1,      /* ready, no active order */
+    IRR_PC_STATE_PRIMING = 2,   /* pump on, ramp/startup envelope */
+    IRR_PC_STATE_DELIVERING = 3,/* valve open, metering pulses */
+    IRR_PC_STATE_COASTING = 4,  /* pump off, counting coast pulses */
+    IRR_PC_STATE_STOPPED = 5,   /* terminal stop; requires reset */
+    IRR_PC_STATE_FAULT = 6      /* latched fault; requires reset */
+} irr_pc_state_t;
+
+typedef enum {
+    IRR_PC_PUMP_MAIN = 0,
+    IRR_PC_PUMP_RESERVE = 1,
+    IRR_PC_PUMP_NONE = 2
+} irr_pc_pump_sel_t;
+
+typedef enum {
+    IRR_PC_FAULT_NONE = 0,
+    IRR_PC_FAULT_WET = 1,                  /* enclosure wet (latched) */
+    IRR_PC_FAULT_PRESSURE = 2,             /* pressure disagreement */
+    IRR_PC_FAULT_BLOCKAGE = 3,             /* outlet blockage */
+    IRR_PC_FAULT_EMPTY_TANK = 4,           /* tank below low threshold */
+    IRR_PC_FAULT_LEAK = 5,                 /* hydraulic leak / sustained flow */
+    IRR_PC_FAULT_STUCK_OPEN = 6,           /* valve/VC open with unintended flow */
+    IRR_PC_FAULT_STUCK_CLOSED = 7,         /* valve open but no flow */
+    IRR_PC_FAULT_SENSOR = 8,               /* required sensor invalid */
+    IRR_PC_FAULT_PUMP = 9,                 /* main+reserve exhausted */
+    IRR_PC_FAULT_ISOLATION = 10            /* isolation unavailable (standalone) */
+} irr_pc_fault_t;
+
+/* Delivery order: target volume on one outlet, with an absolute completion
+ * deadline and a lease/permit that must be renewed to stay live. */
+typedef struct {
+    uint32_t valve_index;     /* 0..3 outlet */
+    uint64_t volume_ul;       /* target dose, microlitres */
+    irr_time_us deadline;     /* absolute time to complete delivery */
+    irr_time_us permit_expiry;/* absolute time the permit lapses */
+} irr_pc_order_t;
+
+/* Static configuration. irr_pc_init applies safe defaults; fields can then be
+ * overridden by the owner before the first order. */
+typedef struct {
+    uint32_t ul_per_pulse;              /* microlitres credited per flow pulse */
+    uint64_t pressure_full_scale_pa;    /* pressure sensor full scale (Pa) */
+    uint32_t pressure_disagreement_permille; /* trip, permille of full scale */
+    uint64_t max_pressure_pa;           /* blockage trip (Pa) */
+    uint32_t tank_low_permille;         /* empty-tank threshold (permille) */
+    irr_time_us prime_us;               /* startup envelope */
+    irr_time_us coast_us;               /* stop coast envelope */
+    uint32_t dose_guard_min_pulses;     /* min resolvable dose (SC71) */
+} irr_pc_config_t;
+
+/* Sampled inputs. Every quantity is telemetry (value+scale+quality+time); pump
+ * failure and valve/VC feedback are verified discrete signals, never inferred
+ * from a flow symptom. */
+typedef struct {
+    irr_telemetry_t pressure_in_pa;     /* pump outlet pressure */
+    irr_telemetry_t pressure_out_pa;    /* downstream (post-valve) pressure */
+    irr_telemetry_t flow_lps;           /* flow rate, L/s */
+    irr_telemetry_t tank_level;         /* tank level, permille */
+    irr_telemetry_t main_pump_current_ma;
+    irr_telemetry_t reserve_pump_current_ma;
+
+    bool main_pump_failed;              /* verified failure signal */
+    bool reserve_pump_failed;           /* verified failure signal */
+    bool reserve_pump_installed;
+
+    bool valve_open_feedback;           /* sensed valve position */
+    bool vc_open;                       /* downstream VC sensed open */
+
+    bool enclosure_wet;
+
+    uint64_t flow_pulses;               /* cumulative pulse count (monotonic) */
+    bool flow_sensor_ok;
+
+    bool isolation_available;           /* can verify upstream isolation */
+    bool isolation_verified;            /* isolation confirmed closed */
+
+    bool standalone_mode;
+
+    irr_time_us now_us;
+} irr_pc_inputs_t;
+
+/* Commanded outputs. */
+typedef struct {
+    bool pump_on;
+    irr_pc_pump_sel_t pump_sel;
+    bool valve_open;
+    irr_pc_state_t state;
+    irr_pc_fault_t fault;
+    bool fault_latched;
+    bool terminal_stopped;
+    uint64_t lifetime_pulses;           /* cumulative, never reset */
+    uint64_t dose_pulses;               /* this order */
+    uint64_t lifetime_ul;               /* cumulative, microlitres */
+    uint64_t dose_ul;                   /* this order, microlitres */
+    bool dose_complete;                 /* target reached and stop verified */
+    bool stop_verified;                 /* clean stop (no sustained flow) */
+    bool resource_locked;               /* LOCKED_OUT: sustained post-stop flow */
+    bool needs_manual_intervention;     /* SC72: standalone isolation lockout */
+} irr_pc_outputs_t;
+
+/* ------------------------------------------------------------------------- */
+/* Controller context                                                          */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    irr_pc_config_t cfg;
+
+    irr_pc_state_t state;
+    irr_pc_fault_t fault;
+
+    irr_pc_pump_sel_t pump_sel;
+    bool reserve_tried;                 /* reserve attempted at most once */
+
+    bool order_active;
+    irr_pc_order_t order;
+
+    uint64_t lifetime_pulses;
+    uint64_t dose_pulses_at_start;      /* lifetime pulse at order start */
+    uint64_t flow_pulses_prev;          /* previous sample for delta */
+
+    irr_time_us prime_started_us;       /* pump-on instant */
+    irr_time_us coast_started_us;       /* pump-off instant */
+
+    bool stop_verified;
+    bool resource_locked;
+    bool dose_complete;
+    bool needs_manual_intervention;
+} irr_pc_t;
+
+/* ------------------------------------------------------------------------- */
+/* API                                                                         */
+/* ------------------------------------------------------------------------- */
+
+/* Fill a config with safe defaults. */
+void irr_pc_config_default(irr_pc_config_t *cfg);
+
+/* Apply the given config (or defaults when cfg is NULL) and force the safe
+ * OFF state. */
+void irr_pc_init(irr_pc_t *pc, const irr_pc_config_t *cfg);
+
+/* Re-arm from STOPPED/FAULT into IDLE. Does not reset the lifetime meter. */
+void irr_pc_reset(irr_pc_t *pc, irr_time_us now_us);
+
+/* Accept a delivery order. Returns false (rejected) when the order is
+ * infeasible (below resolution or beyond the time budget), when a terminal
+ * operation is fenced, or when a permit is not present. */
+bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us);
+
+/* Renew the active permit. Rejected (no output reactivation) when the current
+ * permit has already lapsed or the operation is terminal. */
+bool irr_pc_renew(irr_pc_t *pc, irr_time_us new_expiry, irr_time_us now_us);
+
+/* Requested terminal stop. */
+void irr_pc_stop(irr_pc_t *pc, irr_time_us now_us);
+
+/* Advance the controller. Evaluates protections, meters pulses and drives the
+ * state machine; writes the commanded outputs. */
+void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* IRR_CONTROLLERS_PC_PC_CONTROLLER_H */

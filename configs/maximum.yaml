@@ -1,0 +1,59 @@
+# Maximum fixture: WC + PC + 32 VC.
+schema: 1
+name: maximum
+topology:
+  devices:
+    - { id: wc, role: wc, serial: WC-0001 }
+    - { id: pc, role: pc, serial: PC-0001, outlets: 4 }
+    - { id: vc01, role: vc, serial: VC-0001 }
+    - { id: vc02, role: vc, serial: VC-0002 }
+    - { id: vc03, role: vc, serial: VC-0003 }
+    - { id: vc04, role: vc, serial: VC-0004 }
+    - { id: vc05, role: vc, serial: VC-0005 }
+    - { id: vc06, role: vc, serial: VC-0006 }
+    - { id: vc07, role: vc, serial: VC-0007 }
+    - { id: vc08, role: vc, serial: VC-0008 }
+    - { id: vc09, role: vc, serial: VC-0009 }
+    - { id: vc10, role: vc, serial: VC-0010 }
+    - { id: vc11, role: vc, serial: VC-0011 }
+    - { id: vc12, role: vc, serial: VC-0012 }
+    - { id: vc13, role: vc, serial: VC-0013 }
+    - { id: vc14, role: vc, serial: VC-0014 }
+    - { id: vc15, role: vc, serial: VC-0015 }
+    - { id: vc16, role: vc, serial: VC-0016 }
+    - { id: vc17, role: vc, serial: VC-0017 }
+    - { id: vc18, role: vc, serial: VC-0018 }
+    - { id: vc19, role: vc, serial: VC-0019 }
+    - { id: vc20, role: vc, serial: VC-0020 }
+    - { id: vc21, role: vc, serial: VC-0021 }
+    - { id: vc22, role: vc, serial: VC-0022 }
+    - { id: vc23, role: vc, serial: VC-0023 }
+    - { id: vc24, role: vc, serial: VC-0024 }
+    - { id: vc25, role: vc, serial: VC-0025 }
+    - { id: vc26, role: vc, serial: VC-0026 }
+    - { id: vc27, role: vc, serial: VC-0027 }
+    - { id: vc28, role: vc, serial: VC-0028 }
+    - { id: vc29, role: vc, serial: VC-0029 }
+    - { id: vc30, role: vc, serial: VC-0030 }
+    - { id: vc31, role: vc, serial: VC-0031 }
+    - { id: vc32, role: vc, serial: VC-0032 }
+  networks:
+    - id: trunk1
+      type: trunk
+      outlet: 1
+      destinations:
+        - { id: t1_d01, plants: 4 }
+        - { id: t1_d02, plants: 4 }
+        - { id: t1_d03, plants: 4 }
+        - { id: t1_d04, plants: 4 }
+        - { id: t1_d05, plants: 4 }
+        - { id: t1_d06, plants: 4 }
+        - { id: t1_d07, plants: 4 }
+        - { id: t1_d08, plants: 4 }
+profiles:
+  flow_ml_per_min: 750.0
+  dose_ml_per_plant: 50.0
+physical:
+  observations:
+    tank_level_ml: { value: 50000, unit: ml }
+    pressure_pa: { value: 0, unit: Pa }

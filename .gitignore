@@ -1,2 +1,37 @@
-build/
-sim_data/
+# Build outputs
+/build/
+/build-*/
+/out/
+/install/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+
+# Object and archive files
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.elf
+*.bin
+*.map
+*.hex
+
+# Dependency fetch cache
+/.cache/
+
+# Editor
+.vscode/*
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+
+# Reports and artifacts (generated evidence)
+build/reports/

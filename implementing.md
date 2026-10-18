@@ -1,0 +1,799 @@
+# Implementing Log
+
+Each step records its goal and results as it is completed.
+
+---
+
+## S01 — Reproducible Build and Test Foundation
+
+### Goal
+
+Establish a working CMake/CTest skeleton that compiles project code with warnings,
+runs a real unit test, and fails correctly: a deliberately wrong expectation must
+fail, and an empty test run must not pass. Also create the target separation (shared
+C11, PC/VC C11, WC C++17, host-only C++17, per-MCU adapters), pin Unity, add a first
+useful units/range-validation primitive with a test, and document host and sanitizer
+build commands.
+
+### Results
+
+- Directory layout created per the plan proposal:
+  `shared/{comm,proto,config,log,data,control}`, `controllers/{wc/ccu,wc/psu,pc,vc}`,
+  `hal/{include,host,mcu}`, `sim/{core,world,bus,fault,scenario}`, `webui`, `testui`,
+  `configs`, `scenarios`, `tests`, `cmake`, `docs`.
+- CMake targets: `irr_shared_c` (real STATIC lib), `irr_pc`/`irr_vc` (C11 INTERFACE),
+  `irr_wc_ccu`/`irr_wc_psu` (C++17 INTERFACE), `irr_hal_host`/`irr_hal_mcu`, `irr_host`.
+- Unity pinned at `v2.6.1` via FetchContent; CTest labels `unit`, `integration`,
+  `scenario`, `rtos`.
+- First primitive implemented: `shared/control/units.{h,c}` — checked 64-bit scaled-unit
+  multiply/divide, saturating add/sub, range validation and clamping.
+- First unit test: `tests/unit/test_units.c` (17 cases, boundary coverage).
+- Warning policy split: project core gets `-Wall -Wextra -Wpedantic -Wconversion
+  -Wshadow -Wundef -Wformat=2 -Wnull-dereference`; test executables get the base set;
+  vendor (Unity) gets its own flags.
+- CI workflow `.github/workflows/ci.yml`; docs in `docs/build.md`.
+
+### Gate verification
+
+- Clean configure/build: OK, no warnings.
+- `ctest --test-dir build/host --no-tests=error`: 1/1 passed (exit 0).
+- Deliberately wrong assertion: 1/1 failed (exit 8).
+- Empty test run with `--no-tests=error`: exit 8 (empty run is an error).
+- ASan+UBSan sanitizer build/test: 1/1 passed (exit 0).
+
+### Evidence
+
+- `build/reports/s01-evidence.md` (generated; not committed).
+- `build/reports/s01-junit.xml` (generated; not committed).
+
+---
+
+## S02 — Fixed-Hardware Feasibility
+
+### Goal
+
+Prove that four firmware skeletons — `wc_ccu.elf` (Pico 2 W), `wc_psu.elf`
+(STM32G030K6), `pc.elf` (STM32G030K8), `vc.elf` (STM32G030F6) — each link with
+startup code (and FreeRTOS where applied) and stay within their real device
+Flash/SRAM regions, plus produce the feasibility artifacts (part/pin matrix,
+memory partition plan, blocked-feature register, maps/size reports).
+
+### Results
+
+- Arm GNU toolchain (`gcc-arm-none-eabi` 14.2.rel1) installed to a user-local
+  prefix `~/.local/arm-none-eabi-toolchain` (sudo unavailable non-interactively;
+  same binaries as `apt install gcc-arm-none-eabi`).
+- FreeRTOS kernel pinned at `V11.1.0` (FetchContent, sources only); Cortex-M0
+  port used for STM32G0.
+- Cross-compile toolchain file `cmake/toolchains/arm-none-eabi.cmake`; firmware
+  build entry `firmware/CMakeLists.txt` (separate build dir, `-nostdlib`).
+- Self-contained STM32G0 (Cortex-M0+) and RP2350 (Cortex-M33) startup with vector
+  tables; shared `FreeRTOSConfig.h`; minimal safe-output `main()` per role.
+- Four feasibility artifacts in `docs/`: `capability-matrix.md`,
+  `memory-partitions.md`, `blocked-features.md`.
+
+### Gate verification
+
+| Target | Part | Flash | RAM | Link |
+| --- | --- | --- | --- | --- |
+| pc.elf | STM32G030K8 | 5364 B / 46 KiB (11.4%) | 4512 B / 8 KiB (55.1%) | OK |
+| wc_psu.elf | STM32G030K6 | 5364 B / 14 KiB (37.4%) | 4512 B / 8 KiB (55.1%) | OK |
+| vc.elf | STM32G030F6 | 5364 B / 14 KiB (37.4%) | 4512 B / 8 KiB (55.1%) | OK |
+| wc_ccu.elf | RP2350 | 148 B / 4 MiB (~0%) | 0 B / 512 KiB (0%) | OK (placeholder) |
+
+All four ELFs link within device regions with no host-only symbols; `.map`,
+`.hex`, `.bin` and size reports produced.
+
+### Known limitations / deferred
+
+- Exact Flash/SRAM datasheet values are UNVERIFIED (planning values used); ST and
+  Pi product pages were unreachable during review.
+- Schematic pin mappings unconfirmed (see `docs/capability-matrix.md`).
+- CCU FreeRTOS + Pico SDK + lwIP integration deferred (S02 skeleton is a
+  memory-region placeholder).
+- Real bootloader bring-up deferred (16 KiB region reserved only).
+
+### Evidence
+
+- `build/reports/s02-evidence.md` (generated; not committed).
+- `build/reports/s02-size-report.md` (generated; not committed).
+
+---
+
+## S03 — Core Contracts, Clock and Event Engine
+
+### Goal
+
+Build the deterministic foundation: fixed-width time/sensor-quality/event/command
+contracts, a virtual monotonic clock, and an event engine ordering events by
+`(time_us, priority, device_id, insertion_sequence)` with next-deadline
+advancement, pause/step, reset generations and a canonical trace. Add a minimal
+FreeRTOS (POSIX) adapter proving the same core functions run under a real
+scheduler.
+
+### Results
+
+- `shared/control/time.{h,c}` — monotonic `irr_time_us` (int64, saturating) and
+  `irr_calendar_t` (validity + UTC offset), kept strictly separate.
+- `shared/control/quality.h` — sensor quality enum + scaled telemetry value.
+- `shared/control/event.{h,c}` — event types and deterministic total order.
+- `shared/control/command.{h,c}` — bounded fixed-capacity command-output ring.
+- `sim/core/engine.{h,c}` — deterministic engine: sorted event queue, generation
+  on reset (stale callbacks discarded), zero-time loop bound, pause (no hidden
+  time), canonical trace.
+- `irrigation-rtos-smoke` — FreeRTOS POSIX port + task/queue driving the shared
+  engine (real-time only).
+
+### Gate verification
+
+- Trace determinism, pause-no-hidden-time, stale-callback-after-reset,
+  equal-time precedence, zero-time bound, overflow boundaries: all pass
+  (`test_time`, `test_engine`).
+- RTOS adapter smoke passes (task + queue -> engine -> 4-event trace).
+- ASan+UBSan build passes all 4 tests; project warnings clean.
+
+### Known limitation
+
+- FreeRTOS software-timer daemon (`configUSE_TIMERS=1`) hangs under the V11.1.0
+  POSIX port when it is the first scheduled task; smoke uses task+queue only.
+  Timer/watchdog integration deferred to S19 (recorded, not passed silently).
+
+### Evidence
+
+- `build/reports/s03-evidence.md` (generated; not committed).
+
+---
+
+## S04 — Configuration and Scenario Harness First
+
+### Goal
+
+Build the file-driven foundation for behavioral tests: a versioned YAML
+configuration schema (topology, capabilities, profiles, initial physical state)
+and a scenario schema (timestamped inputs + `always`/`never`/`eventually_within`
+assertions), parsed by a pinned `yaml-cpp` with a headless runner.
+
+### Results
+
+- `sim/scenario/config.{h,cpp}` — config schema v1 with strict validation
+  (schema version, unknown fields, duplicate YAML keys, duplicate IDs,
+  outlet range, unknown units, networks-without-PC).
+- `sim/scenario/scenario.{h,cpp}` — scenario schema v1 with assertion parsing.
+- `sim/scenario/yaml_util.{h,cpp}` — duplicate-key detection via the yaml-cpp
+  event parser (yaml-cpp silently keeps the last duplicate otherwise).
+- `sim/scenario/runner.{h,cpp}` — deterministic observation timeline + assertion
+  evaluation + JSON report.
+- `irrigation-sim` CLI — exit 0 (pass), 1 (assertion failure), 2 (schema error).
+- yaml-cpp pinned at 0.8.0 (host-only; not linked into targets).
+- Named fixtures `configs/{default,standalone,maximum}.yaml` (maximum = 32 VC);
+  example scenarios under `scenarios/`.
+
+### Gate verification
+
+- Invalid schema rejected (schema version, unknown fields/units, duplicate keys,
+  duplicate IDs, bad references, outlet range) — `test_config` passes.
+- Failed assertion → nonzero exit (1); missing/parse error → exit 2; pass → 0.
+- Per-case storage isolation (`workdir/<id>.json`) and repeat-run determinism.
+- `always`/`never`/`eventually_within` semantics covered by `test_scenario`.
+- ASan+UBSan build passes all 6 tests.
+
+### Note
+
+- Fixture scenarios are runnable harness examples, not acceptance scenarios
+  (those require real controller behavior at S10-S12).
+
+### Evidence
+
+- `build/reports/s04-evidence.md` (generated; not committed).
+
+---
+
+## S05 — Serialization Codec v1
+
+### Goal
+
+A versioned packed binary codec plus CRC24 for the shared protocol (pure C,
+linked into host and MCU targets), with explicit resource limits and byte
+budgets; a JSON codec for golden vectors; a fixed-record storage probe; and
+negative/fuzz tests.
+
+### Results
+
+- `shared/comm/crc24.{h,c}` — CRC-24/OpenPGP (canonical vector 0x21CF02).
+- `shared/comm/message.h` — minimal two-type catalog (ping, telemetry).
+- `shared/comm/codec.{h,c}` — versioned packed codec: version+type+payload+CRC24,
+  little-endian, rejects unknown version/type, short/trailing bytes, CRC
+  mismatch, overflow; per-type byte budget (ping 9 B, telemetry 26 B).
+- `shared/comm/codec_json.{h,c}` — strict JSON codec (rejects NaN/Inf, unknown/
+  missing fields, trailing).
+- `shared/data/storage.{h,c}` — fixed-record storage probe with CRC24 integrity
+  and a 32-bit min-serialization fallback.
+- Codec + CRC24 linked and exercised (`hal/mcu/codec_exercise.h`) in all four
+  target skeletons; resource reports refreshed.
+
+### Gate verification
+
+- CRC24 canonical vector; byte-exact round-trip; trailing/short/CRC/version/type/
+  overflow rejected; JSON round-trip + NaN/unknown/missing/trailing rejected.
+- Fuzz: all single-bit mutations of a valid frame rejected (208/208).
+- Storage probe round-trips; corruption detected; u32 min path round-trips.
+- ASan+UBSan passes all 9 tests.
+- Target refresh: STM32G0 images 5940 B flash / 4512 B RAM (codec adds ~576 B).
+
+### Evidence
+
+- `build/reports/s05-evidence.md` (generated; not committed).
+- `build/reports/s05-size-report.md` (generated; not committed).
+
+---
+
+## S06 — Transport, Discovery and Link Supervision
+
+### Goal
+
+A link layer (addressing, sessions, sequencing, supervision) over the S05 codec,
+a virtual byte-timed half-duplex bus exposing only UART-observable outcomes,
+serial-based discovery/address assignment, a documented wire budget, and the
+standalone diagnostic CLI contract; verified against SC01-SC12 on the virtual
+transport.
+
+### Results
+
+- `shared/comm/link.{h,c}` — link frame (dst/src/session/seq + CRC24) and a
+  per-link supervisor: one outstanding request, bounded retries, sessions,
+  terminal-command fencing, bounded response cache, idempotent lease renewal.
+- `shared/comm/transport.{h,c}` — virtual bus: delivered frames, collisions,
+  corrupt bytes, silence; truncation + corruption-injection hooks.
+- `shared/comm/discovery.{h,c}` — bit-serial trie search; duplicate-serial and
+  over-capacity bounded faults.
+- `shared/comm/wire_budget.{h,c}` — byte/frame/scan/poll/lease/utilisation.
+- `shared/comm/host_adapter.{h,c}` + `shared/comm/cli.h` +
+  `docs/standalone-diagnostic-cli.md` — host serial-adapter + CLI contract.
+- Link layer linked + exercised in all four target skeletons; resource report
+  refreshed.
+
+### Gate verification
+
+- Link frame round-trip; CRC/short/overflow rejected; supervisor retries,
+  stale/duplicate handling, cache eviction, terminal fencing, lease
+  idempotency, session/sequence rollover.
+- Transport collision/corruption/silence/truncation+resync.
+- Discovery 32 unique -> 1..32; duplicates and >32 detected.
+- Wire budget at 115200 8N1 for 32 VC (byte ~86 us, lease > poll+scan+active).
+- SC01-SC12 protocol-level handlers pass; ASan+UBSan passes all 15 tests.
+- Target refresh: STM32G0 images 6580 B flash / 4512 B RAM (codec+link ~1216 B
+  over S02 skeleton).
+
+### Evidence
+
+- `build/reports/s06-evidence.md` (generated; not committed).
+- `build/reports/s06-size-report.md` (generated; not committed).
+
+---
+
+## S07 — Durable Storage and Recovery
+
+### Goal
+
+Bounded media adapters with error injection (NOR/FRAM/SD/MCU flash), explicit
+record encoding/validation, two-slot config commit and recovery, an
+append/recovery primitive, and revision staging/reconciliation with a safe
+unarmed fallback; verified against interruption at every boundary and reopen
+after restart.
+
+### Results
+
+- `shared/data/media.{h,c}` — NOR/FRAM/SD/MCU-flash adapters + fault injector
+  (whole-op failure and torn-write-after-N-bytes).
+- `shared/data/record.{h,c}` — record encoding with magic/version/length/CRC24.
+- `shared/data/config_store.{h,c}` — two-slot commit/recovery; record CRC is
+  the atomic commit point.
+- `shared/data/append_log.{h,c}` — bounded linear append/recovery primitive.
+- `shared/data/revision.{h,c}` — staging/commit/reconciliation + persisted
+  safe unarmed fallback.
+
+### Gate verification
+
+- Media NOR/FRAM/SD semantics, bounds, fault + torn-write injection.
+- Record round-trip + magic/CRC/length/short rejection.
+- Config store torn-write recovery matrix (tear points 0/4/8/12/16/18) always
+  recovers the prior valid slot; reopen-after-restart recovers from the medium
+  only.
+- Append log round-trip, torn-tail discard, capacity enforcement.
+- Revision unarmed/armed/fallback/unarm persistence across reopen.
+- ASan+UBSan passes all 20 tests. Host-side only; no target relink this step.
+
+### Evidence
+
+- `build/reports/s07-evidence.md` (generated; not committed).
+
+---
+
+## S08 — Physical World, Sensors and Fault Injection
+
+### Goal
+
+Water-conserving tank/pipe/pump/valve models with pulse flow capture, pressure
+dynamics and bounded soil/environment evolution; a full telemetry catalog;
+scoped fault injection through model inputs; and recording/replay with
+numerical diagnostics.
+
+### Results
+
+- `sim/world/{tank,pipe,pump,valve,flow_meter,soil}.{h,cpp}` — first-order
+  physical models with strict conservation.
+- `sim/world/sensors.{h,cpp}` — raw/calibrated telemetry with capability/quality.
+- `sim/world/fault.{h,cpp}` — scoped electrical/hydraulic/communication/storage
+  fault injection.
+- `sim/world/recorder.{h,cpp}` + `sim/world/system.{h,cpp}` — recording/replay,
+  diagnostics and a closed conservation path.
+- `cmake/unity.cmake` — enabled Unity double-precision assertions.
+
+### Gate verification
+
+- Conservation (mass-balance residual 0); empty-tank no-flow; tank clamping.
+- Integration-step convergence toward analytic e^-1; pulse resolution;
+  priming/coast; unobservable parallel-valve fault; soil profile bounds.
+- Sensors VALID/STALE/UNSUPPORTED; scoped faults via model inputs only.
+- ASan+UBSan passes all 22 tests. Host-only C++; no target relink this step.
+
+### Evidence
+
+- `build/reports/s08-evidence.md` (generated; not committed).
+
+---
+
+## S09 — Independent PSU Behavior
+
+### Goal
+
+PSU power coordination in a static-state C++ `PsuController` (no heap/exceptions/
+RTTI) that reuses the C telemetry primitive: supply checks, CCU boot enable,
+downstream-rail authorization, battery/temp/rail monitoring, CCU-loss policy,
+requested shutdown, local protection priority, indicator patterns and an
+update-recovery power-state interface; with a measured Flash/RAM footprint.
+
+### Results
+
+- `controllers/wc/psu/psu_controller.{h,cpp}` — static-state controller with a
+  two-step bring-up (Off -> RailsUp -> On), local-protection latch, CCU-loss
+  grace, mains/battery source selection and standalone-PC external-rail
+  preservation.
+- `controllers/CMakeLists.txt` — `irr_wc_psu` promoted to a STATIC library.
+- Target build links the C++ controller via a C bridge (`irr_psu_selfcheck`).
+
+### Gate verification
+
+- Rail failure and unavailable feedback -> fail-safe latched fault.
+- CCU reset with PSU alive (rails held, CCU reboot); CCU-loss grace expiry ->
+  controlled shutdown.
+- Mains-to-battery transition; critical temperature -> fault.
+- Shutdown preserves the standalone-PC external rail; update preserves power
+  state. Protections are local (no HTTP dependency).
+- ASan+UBSan passes all 23 host tests.
+
+### Measured footprint
+
+PsuController adds +892 B flash / +20 B RAM on STM32G030K6 (wc_psu 7468 B text,
+52.1% of the 14 KiB app region).
+
+### Evidence
+
+- `build/reports/s09-evidence.md` (generated; not committed).
+- `build/reports/s09-size-report.md` (generated; not committed).
+
+---
+
+## S10 — PC Local Actuator and Safety Core
+
+### Goal
+
+PC pump/valve ownership as a C11 `irr_pc_t` context: output ownership with a
+state/guard table, local permits and terminal STOP fencing, pulse accounting,
+startup/stop envelopes and verified stop, symptom detectors with common-cause
+exclusions, a single reserve-pump attempt, and durable operation/counter records;
+with a measured Flash/RAM footprint.
+
+### Results
+
+- `controllers/pc/pc_controller.{h,c}` — C11 controller (explicit context, no
+  heap/C++ runtime): OFF/IDLE/PRIMING/DELIVERING/COASTING/STOPPED/FAULT state
+  machine, protection lattice, pump reserve, cumulative + dose meters.
+- `irr_pc` promoted to a STATIC library; linked into the `pc` target.
+- `tests/unit/test_pc.cpp` — 18 tests, including a closed-loop hydraulic run.
+
+### Gate verification
+
+- Safe outputs on every reset/lease/pressure/time/volume fault; terminal STOP
+  fences stale START/RENEW; reserve tried once (only on verified pump failure,
+  never a flow/pressure symptom) with dose/meter preserved.
+- Protections: wet, sensor fail (no volume claim), pressure disagreement >5%
+  (common-cause excluded), blockage, empty tank, stuck-open/stuck-closed,
+  sustained post-stop flow lockout.
+- Infeasible dose rejected before actuation; standalone isolation lockout with
+  manual-intervention indication and no false stopped-flow claim.
+- Closed-loop `HydraulicSystem`: STOPPED + dose/stop verified, bounded overshoot,
+  mass conservation. ASan+UBSan passes all 24 host tests.
+
+### Measured footprint
+
+PcController adds +2548 B flash / 0 B RAM on STM32G030K8 (pc 9124 B text, 19.4%
+of the 46 KiB app region).
+
+### Evidence
+
+- `build/reports/s10-evidence.md` (generated; not committed).
+- `build/reports/s10-size-report.md` (generated; not committed).
+
+---
+
+## S11 — VC Core
+
+### Goal
+
+VC valve ownership as a C11 `irr_vc_t` context: addressed commands, lease expiry
+and safe boot, position/electrical diagnostics with optional sensors, LED
+identification/status, per-boot counters and two-slot persistent identity; with
+a measured Flash/RAM footprint.
+
+### Results
+
+- `controllers/vc/vc_controller.{h,c}` — C11 controller (explicit context, no
+  heap/C++ runtime): OFF/IDLE/OPENING/OPEN/CLOSING/FAULT, addressed command
+  gate, lease expiry, bounded stuck detection, LED, identity persistence.
+- `irr_vc` promoted to STATIC; controller + storage primitives linked into the
+  `vc` target.
+- `tests/unit/test_vc.c` — 13 tests.
+
+### Gate verification
+
+- Valve OFF at boot/reset; addressed-only commands; lease expiry de-energizes;
+  stale renewal rejected (no reactivation); retransmitted renewal idempotent.
+- Optional sensors skip mechanical confirmation (no fabricated mismatch);
+  commanded-vs-mechanical distinction with bounded stuck detection.
+- Missing electrical sensor -> SENSOR fault; open/short coil -> COIL fault.
+- LED identify/status; per-boot counters; identity survives reload; writes
+  bounded to one commit per boot (valve controller writes nothing).
+- ASan+UBSan passes all 25 host tests.
+
+### Measured footprint
+
+VcController adds +2460 B flash on STM32G030F6 (vc 9036 B text, 63.1% of the
+14 KiB app region); +128 B bss is the self-check FRAM stand-in for external FRAM.
+
+### Evidence
+
+- `build/reports/s11-evidence.md` (generated; not committed).
+- `build/reports/s11-size-report.md` (generated; not committed).
+
+---
+
+## S12 — WC Commissioning and Delivery Coordinator
+
+### Goal
+
+WC-specific orchestration as C++17 classes (no parallel C orchestration):
+device inventory/topology with serial binding and replacement, per-link
+supervision with conservative lease bounds, and a serialized delivery sequencer
+that drives the C actuator cores through commands only; with a measured
+footprint on the CCU target.
+
+### Results
+
+- `controllers/wc/ccu/wc_coordinator.{h,cpp}` — `CommissioningCoordinator`,
+  `DeviceSupervisor`, `WateringCoordinator` (bounded member state, no
+  heap/exceptions/RTTI).
+- `irr_wc_ccu` promoted to STATIC; linked into the `wc_ccu` target.
+- `tests/unit/test_wc_coordinator.cpp` — 11 tests driving real `irr_vc_t` /
+  `irr_pc_t` cores.
+
+### Gate verification
+
+- Full delivery to Done with real cores; lost VC ACK keeps the pump waiting;
+  simultaneous requests serialized with separate accounting; conservative lease
+  bound forces renew before the PC permit.
+- PC-only loss aborts + closes VC; VC-only loss stops PC immediately; uncertain
+  closure inhibits the destination; aborted dose never resumes on reconnect.
+- Replacement preserves history and requires re-arm; conflicts rejected.
+- ASan+UBSan passes all 26 host tests.
+
+### Measured footprint
+
+Coordinator classes add +1496 B flash / 0 B RAM on RP2350 (wc_ccu 2852 B text;
+stack-instantiated, no static state).
+
+### Evidence
+
+- `build/reports/s12-evidence.md` (generated; not committed).
+- `build/reports/s12-size-report.md` (generated; not committed).
+
+---
+
+## S13 — Scheduling, Moisture Campaigns and Standalone Handover
+
+### Goal
+
+Shared C11 scheduling primitives usable by WC and standalone PC: recurrence +
+persisted occurrence claims with missed-occurrence policy and time guards;
+bounded moisture doses with post-soak validation and rolling reservations; and
+explicit PC-program load/read-back/enable with AUTO/SLAVE handover.
+
+### Results
+
+- `shared/control/scheduler.{h,c}` — recurrence, occurrence claims, missed policy,
+  civil/epoch and weekday helpers.
+- `shared/control/moisture.{h,c}` — bounded dose + soak + rolling daily cap.
+- `shared/control/standalone.{h,c}` — program load/read-back/enable + mode fencing.
+- Modules added to `irr_shared_c` and linked into the `pc` target.
+
+### Gate verification
+
+- Calendar/epoch round-trip; daily/weekly/N-days recurrence; night window crosses
+  midnight correctly; backwards clock never re-claims; forwards jump skips+counts
+  missed (SC19-SC22).
+- Dry sensor doses once in window; soak validates target; no premature repeat;
+  daily cap bounds repeat watering; stale sensor inhibits (SC16-SC18, SC24, SC66,
+  SC68).
+- Program valid only after read-back; enabled only explicitly; AUTO requires a
+  verified+enabled program; mode change rejected during delivery (SC55-SC56, SC88).
+- ASan+UBSan passes all 29 host tests.
+
+### Measured footprint
+
+Scheduler + moisture + standalone add +2388 B flash / 0 B RAM on STM32G030K8
+(pc 11512 B text, 24.5% of the 46 KiB app region).
+
+### Evidence
+
+- `build/reports/s13-evidence.md` (generated; not committed).
+- `build/reports/s13-size-report.md` (generated; not committed).
+
+---
+
+## S14 — Checks, Maintenance and Local User Interface
+
+### Goal
+
+WC C++17 boot-integrity and check-run coordination with bounded deadlines and
+dependency-based readiness; C11 maintenance operations through normal actuator
+ownership; and local UI state with a fault-clear vs acknowledgement distinction.
+
+### Results
+
+- `controllers/wc/ccu/check_coordinator.{h,cpp}` — `BootIntegrityCoordinator` +
+  `CheckRunCoordinator`.
+- `shared/control/maintenance.{h,c}` — fill/blow-out, refill, counters,
+  ready-for-power-off.
+- `shared/control/calibration.{h,c}` — validated setpoint edits.
+- `shared/control/local_ui.{h,c}` — fault condition vs ack, LED priority.
+- Modules linked into the `pc` and `wc_ccu` targets.
+
+### Gate verification
+
+- Boot readiness requires all blocking checks; dependency failure degrades the
+  dependent scope; deadlines bounded; optional checks do not block. No automatic
+  hydraulic startup test.
+- Check runs: BUSY, cancellation, reboot -> incomplete (never PASS), skipped/
+  unsupported checks listed and never fabricated as PASS.
+- Fill/blow-out bounded and dose-free; refill reconciles + preserves consumption;
+  counter reset retains lifetime; ready-for-power-off requires stop+flush.
+- Calibration rejects order violations and infeasible budgets; valid edits audited.
+- Fault ack while condition persists stays inhibited; LED priority preserved.
+- ASan+UBSan passes all 33 host tests.
+
+### Measured footprint
+
+- pc (maintenance+calibration+local_ui): +300 B flash / 0 B RAM.
+- wc_ccu (check coordinators): +492 B flash / 0 B RAM.
+
+### Evidence
+
+- `build/reports/s14-evidence.md` (generated; not committed).
+- `build/reports/s14-size-report.md` (generated; not committed).
+
+---
+
+## S15 — Historical Data, Reports and Query Services
+
+### Goal
+
+Durable telemetry/event/check-run history over the S07 media primitives, bounded
+raw-range/cursor and aggregation queries, identity/water/counter preservation,
+and retention/eviction with gap-visible partial history on media loss.
+
+### Results
+
+- `shared/data/history.{h,c}` — bounded ring store with wrap/eviction, reboot
+  recovery, and CRC-visible gaps.
+- `shared/data/query.{h,c}` — range/cursor queries and min/max/mean/count/gap
+  bucket aggregation with exact edges.
+- `shared/data/persist.{h,c}` — serial/calibration/water/counter/time snapshot
+  over the two-slot store.
+- Linked into the `wc_ccu` target.
+
+### Gate verification
+
+- Reboot recovery, ring wrap (bounded retention), torn-write and SD-removal gaps
+  visible (not fabricated), fast capacity population kept bounded.
+- Aggregation on exact bucket edges; invalid samples visible as gaps and never
+  averaged; uncertain time preserved separately, never bucketed.
+- Identity/counters round-trip; media loss returns defaults with identity_valid
+  = false.
+- ASan+UBSan passes all 36 host tests.
+
+### Measured footprint
+
+- wc_ccu (history+query+persist+deps): +4076 B flash / 0 B RAM (512 B bss is
+  self-check backing only).
+
+### Evidence
+
+- `build/reports/s15-evidence.md` (generated; not committed).
+- `build/reports/s15-size-report.md` (generated; not committed).
+
+---
+
+## S16 — Host Update and Recovery Workflow
+
+### Goal
+
+Manifest-driven chunked image transfer with durable progress and explicit
+activation states, per-role recovery and safe-output behavior, and
+interrupted-transfer/wrong-image rejection.
+
+### Results
+
+- `shared/comm/hash.{h,c}` — CRC-32 content hash (one-shot + streaming).
+- `shared/data/update.{h,c}` — staged-transfer state machine over the two-slot
+  store + staging region, with durable progress and IDLE/STAGING/ACTIVE states.
+- Linked into the `wc_ccu` target.
+
+### Gate verification
+
+- Maintenance ownership required; fixed-hardware roles report UNAVAILABLE;
+  wrong role/version/length rejected; hash mismatch rejected at finalize.
+- Reboot mid-transfer resumes from durable progress and re-verifies the hash;
+  torn chunk does not advance progress (retransmit applies exactly once);
+  rejection clears the durable record; begin-after-active is BUSY.
+- ASan+UBSan passes all 38 host tests.
+
+### Measured footprint
+
+- wc_ccu (hash + update): +744 B flash / 0 B RAM (+192 B bss is self-check
+  backing only).
+
+### Evidence
+
+- `build/reports/s16-evidence.md` (generated; not committed).
+- `build/reports/s16-size-report.md` (generated; not committed).
+
+---
+
+## S17 — WC API and Browser Workflows
+
+### Goal
+
+Bounded `/api/v1` HTTP service and accessible UI over the real S12-S16
+primitives: System Checks, telemetry charts, log/update flows and SSE resnapshot.
+
+### Results
+
+- `shared/comm/json.{h,c}` — bounded JSON writer + strict parser.
+- `shared/net/http.{h,c}` — minimal fixed-route HTTP/1.1 core (bounded, chunked SSE).
+- `hal/host/socket.{h,c}` — host POSIX TCP adapter.
+- `controllers/wc/ccu/check_run_c_api.{h,cpp}` — extern "C" bridge over the C++ coordinator.
+- `controllers/wc/api/wc_api.{h,c}` — `/api/v1` routes wired to history/query/update + check-run bridge.
+- `apps/wc_server.c` + `webui/{index.html,app.js,style.css}`.
+
+### Gate verification
+
+- Loopback socket integration: status, check-run start/list/cancel, malformed
+  command rejected (400), telemetry aggregation (exact bucket edges), update
+  begin/chunk/activate, SSE resnapshot. ASan+UBSan passes all 41 host tests.
+
+### Measured footprint
+
+- No target delta (host-validated; on-target lwIP binding deferred to S19).
+
+### Evidence and limitations
+
+- `build/reports/s17-evidence.md` (generated; not committed).
+- Playwright/browser + manual mobile/keyboard acceptance BLOCKED: Node.js is not
+  installed in this environment; documented as an open gate, not fabricated.
+
+---
+
+## S18 — Simulator API and Browser Workflows
+
+### Goal
+
+Host-only simulator listener with model edits, fault injection, execution
+control (pause/step/speed/reset) and scenario runs; ground truth separate from
+WC telemetry; simulator routes excluded from targets.
+
+### Results
+
+- `sim/api/sim_api.{h,cpp}` — world model edits, scoped faults, control, scenarios.
+- `apps/sim_server.cpp` (loopback 8081) + `testui/{index.html,app.js,style.css}`.
+
+### Gate verification
+
+- Loopback integration: ground truth, model edit, fault inject/clear, pause
+  (no advance), single-step, reset (new generation), scenario run.
+- Target route exclusion: no simulator API/mutation symbols in any target ELF.
+- ASan+UBSan passes all 42 host tests.
+
+### Measured footprint
+
+- No target delta (host-only).
+
+### Evidence and limitations
+
+- `build/reports/s18-evidence.md` and `build/reports/s18-route-exclusion.md`
+  (generated; not committed).
+- Playwright/browser + manual mobile/keyboard acceptance BLOCKED (Node.js
+  absent); documented as an open gate.
+
+---
+
+## S19 — Consolidate RTOS and Resource Evidence
+
+### Goal
+
+FreeRTOS integration beyond smoke (critical-progress independence, bounded queue
+overflow, stalled-worker detection), a resource ledger, and refreshed target links.
+
+### Results
+
+- `tests/rtos/rtos_{progress,overflow,stall}.c` + shared `irr_add_rtos_test`.
+- `build/reports/s19-resource-ledger.md` (queue/stack budgets, async-driver list).
+
+### Gate verification
+
+- Control progress independent of a slow I/O task; queue overflow drops excess
+  without corruption; stalled worker flagged (no silent bypass). Host 45/45,
+  sanitizer 41/41 (rtos excluded from ASan), four target links unchanged.
+
+### Measured footprint / limitations
+
+- No target delta (host RTOS work). Host stack measurements do not replace
+  target high-water/interrupt-latency (deferred). Host `configUSE_TIMERS=0`
+  (POSIX port timer-daemon hang), documented.
+
+### Evidence
+
+- `build/reports/s19-evidence.md` and `build/reports/s19-resource-ledger.md`
+  (generated; not committed).
+
+---
+
+## S20 — Final Acceptance and Handover
+
+### Goal
+
+SC01-SC96 traceability, clean acceptance run, fixture/concurrent-UI exercise,
+catalog reconciliation and handover documentation.
+
+### Results
+
+- `build/reports/s20-traceability.md` — 96-case matrix (78 VERIFIED, 18 PARTIAL).
+- `build/reports/s20-acceptance.md` — clean rebuild, sanitizer, target memory.
+- `tests/integration/test_concurrent.c` — concurrent WC + simulator listeners.
+- `docs/blocked-features.md` (S17-S19 additions) and `docs/build.md` (server execs).
+
+### Gate verification
+
+- Host clean rebuild 46/46; sanitizer 42/42; four target links unchanged.
+- Concurrent listeners interleave control traffic, history reads and fault
+  injection; ground truth stays on the simulator listener.
+
+### Outcome (reported, not counted as passes)
+
+- 96 file-driven YAML cases not authored (2 examples only); Playwright blocked
+  (Node.js absent); target high-water/interrupt latency, CCU lwIP runtime and
+  datasheet/pin confirmation deferred to hardware bring-up.
+
+### Evidence
+
+- `build/reports/s20-traceability.md` and `build/reports/s20-acceptance.md`
+  (generated; not committed).

@@ -1,0 +1,45 @@
+# S02 Blocked-Feature and Unsupported-Driver Register
+
+S02 is a hard feasibility gate for the fixed parts. This register records what
+could not be verified or implemented honestly, rather than fabricating success.
+
+## BLOCKED: exact datasheet verification
+
+| Item | Status | Evidence needed |
+| --- | --- | --- |
+| STM32G0 Flash/SRAM exact sizes | UNVERIFIED (planning values used) | ST product page timed out during review; vendor datasheet for G030F6/K6/K8 |
+| RP2350 Flash/SRAM exact sizes | UNVERIFIED (provisional 520 KiB / 4 MiB) | Raspberry Pi product page returned HTTP 403 during review |
+| Board pin/peripheral mappings | UNVERIFIED (see capability-matrix.md discrepancies) | Schematic confirmation of PC pressure (I2C vs ADC), LEVEL pins, M1..M6, VC alt pins, PSU timers, display interface |
+
+## DEFERRED (not a failure of the fixed hardware)
+
+| Item | Reason | Landed at |
+| --- | --- | --- |
+| CCU FreeRTOS + lwIP + Pico SDK | RP2350 needs Pico SDK boot stage 2 and TrustZone setup; the S02 skeleton is a non-FreeRTOS memory-region placeholder | CCU networking step (S02 item 4 compile-level prototype) |
+| STM32 LL peripheral drivers | Skeletons use self-contained startup; LL drivers are added with application logic | S09-S12 |
+| Real bootloader flash | Only a reserved 16 KiB region is allocated; recovery loader bring-up is a deployment gate | deferred per plan 7.2 |
+
+## Unsupported-driver policy
+
+No driver stub returns a fabricated success value. Drivers that are not yet
+implemented either do not exist (feature not compiled) or return an explicit
+error; there are no fake-passing HAL calls in the skeletons.
+
+## Host toolchain note
+
+The Arm GNU toolchain (gcc-arm-none-eabi 14.2.rel1) was installed to a
+user-local prefix (`~/.local/arm-none-eabi-toolchain`) because `sudo` is not
+available non-interactively. Its newlib standard headers are not auto-relocated,
+so firmware builds add the relocated `usr/include/newlib` include path (see
+cmake/toolchains/arm-none-eabi.cmake). A system `apt install gcc-arm-none-eabi`
+produces the same binaries at `/usr` and is the preferred CI path.
+
+## S17-S19 additions
+
+| Item | Status | Note |
+| --- | --- | --- |
+| Playwright browser + mobile/keyboard acceptance | BLOCKED | Node.js absent in this environment; `webui/` and `testui/` assets are provided and drive the real APIs, but SC59/SC60/SC79-SC84 UI-level gates remain open |
+| 96 file-driven YAML scenario cases | INCOMPLETE | only `scenarios/example_{pass,fail}.yaml` authored; SC behaviors verified by unit/integration suites instead |
+| Target high-water-mark / interrupt-latency | DEFERRED | host FreeRTOS stack measurements do not replace target measurements; needs hardware bring-up |
+| CCU lwIP + Pico SDK boot stage 2 | DEFERRED | `wc_ccu` remains a non-FreeRTOS memory placeholder; on-target HTTP/SSE binding lands at hardware bring-up |
+| Host FreeRTOS `configUSE_TIMERS` | LIMITATION | V11.1.0 POSIX port hangs when the software-timer daemon starts first; host keeps `configUSE_TIMERS=0` and uses a software heartbeat monitor for stall detection |

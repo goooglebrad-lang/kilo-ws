@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem;
+  line-height: 1.5;
+}
+
+header p[role="status"] {
+  font-variant-numeric: tabular-nums;
+}
+
+section {
+  margin-top: 1.5rem;
+  padding: 0.75rem;
+  border: 1px solid #999;
+  border-radius: 0.25rem;
+}
+
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; }
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+label {
+  display: inline-block;
+  margin-inline-end: 0.25rem;
+}
+
+input {
+  padding: 0.25rem;
+  font: inherit;
+}
+
+button {
+  padding: 0.35rem 0.75rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-top: 0.5rem;
+}
+
+th, td {
+  border: 1px solid #999;
+  padding: 0.25rem 0.5rem;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid #2684ff;
+  outline-offset: 2px;
+}

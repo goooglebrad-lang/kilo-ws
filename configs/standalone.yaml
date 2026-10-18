@@ -1,0 +1,42 @@
+# Standalone PC fixture: external power, four Pyramids, no WC/VC.
+schema: 1
+name: standalone
+topology:
+  devices:
+    - id: pc
+      role: pc
+      serial: PC-0001
+      outlets: 4
+  networks:
+    - id: pyr1
+      type: pyramid
+      outlet: 1
+      destinations:
+        - id: pyr1a
+          plants: 4
+    - id: pyr2
+      type: pyramid
+      outlet: 2
+      destinations:
+        - id: pyr2a
+          plants: 4
+    - id: pyr3
+      type: pyramid
+      outlet: 3
+      destinations:
+        - id: pyr3a
+          plants: 4
+    - id: pyr4
+      type: pyramid
+      outlet: 4
+      destinations:
+        - id: pyr4a
+          plants: 4
+profiles:
+  flow_ml_per_min: 750.0
+  dose_ml_per_plant: 50.0
+physical:
+  observations:
+    tank_level_ml: { value: 50000, unit: ml }
+    pressure_pa: { value: 0, unit: Pa }
+    inlet_flow_ul: { value: 0, unit: ul }

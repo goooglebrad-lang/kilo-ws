@@ -1,0 +1,106 @@
+# Architecture
+
+This document supplements `plans/irrigation-system-plan.md`. It describes the
+as-built system: layering, language split, the module map, the time model and the
+key invariants. Use it with `plans/MODULES.md` (per-module reference),
+`plans/STORAGE.md` (persistence), `plans/API.md` (HTTP contract) and
+`FILE-INDEX.md` (navigation).
+
+## 1. Layering
+
+Code is layered so the portable core never depends on an OS, a C++ runtime or a
+vendor SDK. The dependency direction is one-way:
+
+```
+controllers (role logic)          apps (host executables)
+        |                                 |
+        +-- sim/api (host-only) ----------+
+        |                                 |
+        v                                 v
+   irr_sim (C++ world + scenario)    irr_host_net (POSIX sockets, host-only)
+        |                                 |
+        v                                 v
+   irr_host (deterministic engine)   shared/net (HTTP, transport-agnostic)
+        |                                 |
+        +-------> irr_shared_c <----------+
+                  (comm + data + control + net)
+```
+
+- **`irr_shared_c`** — the portable C11 core (`shared/`). Everything below.
+- **`irr_host`** — the deterministic event engine (`sim/core/engine.c`).
+- **`irr_sim`** — host-only C++17 world model + YAML scenario runner.
+- **`irr_host_net`** — host-only POSIX TCP adapter (`hal/host/socket.c`).
+- **Controllers** — PC/VC (C11) and WC CCU/PSU (C++17) application logic.
+- **`irr_wc_api` / `irr_sim_api`** — C11/C++ route handlers over the real primitives.
+- **`apps/`** — host executables (`wc_server`, `sim_server`).
+
+## 2. Language split (fixed requirement)
+
+| Component | Language | Rationale |
+| --- | --- | --- |
+| PC application logic | C11 | no C++ runtime on the small PC target |
+| VC application logic | C11 | same |
+| WC CCU application logic | C++17 classes | coordinator/supervisor state machines |
+| WC PSU application logic | C++17 classes | rail sequencing + battery policy |
+| Shared portable core | C11 | used by every role and the simulator |
+| Simulator (host only) | C++17 | yaml-cpp, world model, host tooling |
+
+C++ target sources compile with `-fno-exceptions -fno-rtti -fno-threadsafe-statics
+-fno-use-cxa-atexit`. The C↔C++ boundary uses explicit `extern "C"` bridges (see
+`controllers/wc/ccu/check_run_c_api.{h,cpp}`).
+
+## 3. Time model
+
+Two clocks are never conflated (`shared/control/time.h`):
+
+- **Monotonic microseconds** (`irr_time_us`): virtual monotonic time for leases,
+  deadlines, event ordering and actuator safety. Never jumps, never derived from
+  wall-clock.
+- **Calendar time** (`irr_calendar_t`): UTC wall-clock with a `valid` flag and a
+  local offset. Drives schedules only; cannot extend an actuator lease.
+
+All saturating arithmetic clamps to `IRR_TIME_NEVER` so a computed deadline can
+never wrap negative. The deterministic engine (`sim/core/engine.h`) advances
+virtual time only when an event is consumed; pause/pacing affect wall-clock only.
+
+## 4. Determinism and at-most-once
+
+- Events are totally ordered by `(time_us, priority, device_id, seq)` — equal
+  timestamps resolve deterministically.
+- The engine tags every scheduled event with a generation; a reset invalidates
+  stale handles.
+- Scheduling is at-most-once: a durable claim is persisted *before* starting a
+  scheduled operation; an in-progress claim surviving reset is treated as
+  uncertain/aborted, never redelivered.
+
+## 5. Key invariants
+
+- **Safe outputs on reset**: every controller powers up with outputs off; leases
+  and faults are latched; a terminal STOP cannot be restarted except by an
+  explicit reset.
+- **No fabricated data**: unsupported checks, unknown measurements, missing
+  history and unavailable battery/tank estimates are reported as unknown/degraded,
+  never as fabricated values.
+- **Bounded everything**: no heap in the portable core; all buffers are fixed-size
+  and overflow is flagged, not corrupted.
+- **Storage is torn-safe**: the CRC of a committed record is the atomic commit
+  point; a torn write leaves the previous generation valid.
+
+## 6. The four MCU roles
+
+| Role | MCU | Flash app | SRAM | Responsibility |
+| --- | --- | --- | --- | --- |
+| WC CCU | RP2350 (Pico 2 W) | 4 MiB XIP | 512 KiB | coordination, WiFi/lwIP, history, HTTP |
+| WC PSU | STM32G030K6 | 14 KiB | 8 KiB | rail sequencing, battery policy |
+| PC | STM32G030K8 | 46 KiB | 8 KiB | pump/valve arbiter, hydraulics protections |
+| VC | STM32G030F6 | 14 KiB | 8 KiB | valve lease, sensor diagnostics |
+
+`wc_ccu` is currently a non-FreeRTOS memory-region placeholder (Pico SDK boot
+stage 2 + lwIP are deferred to hardware bring-up); the other three link FreeRTOS
+(CM0 port) with the application core called from a task.
+
+## 7. Build model
+
+The top-level `CMakeLists.txt` early-returns into `firmware/` when
+`CMAKE_TOOLCHAIN_FILE` is set; otherwise it builds the host stack and tests. See
+`plans/BUILD.md` and `README.md` for exact commands.

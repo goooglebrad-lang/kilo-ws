@@ -1,0 +1,78 @@
+#ifndef IRR_SHARED_CONTROL_SCHEDULER_H
+#define IRR_SHARED_CONTROL_SCHEDULER_H
+
+/*
+ * Recurrence scheduler (S13), shared C11 with explicit contexts.
+ *
+ * Recurrence rules (daily / weekday mask / every-N-days anchored to a start)
+ * are evaluated against UTC civil time. Occurrences are claimed by their epoch
+ * so a reboot at any claim/start/completion boundary never repeats a dose.
+ * A backwards clock change cannot re-claim; a forwards jump skips (and counts)
+ * missed occurrences rather than replaying them.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "shared/control/time.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    IRR_RECUR_NONE = 0,
+    IRR_RECUR_DAILY = 1,
+    IRR_RECUR_WEEKLY = 2,
+    IRR_RECUR_N_DAYS = 3
+} irr_recur_kind_t;
+
+typedef struct {
+    irr_recur_kind_t kind;
+    uint8_t weekday_mask;    /* WEEKLY: bit0=Monday .. bit6=Sunday */
+    uint16_t n_days;         /* N_DAYS: interval, >=1 */
+    int64_t anchor_epoch;    /* N_DAYS: UTC epoch seconds of the anchor start */
+    uint8_t hour;            /* occurrence time-of-day (UTC), 0..23 */
+    uint8_t minute;          /* 0..59 */
+    uint16_t window_minutes; /* delivery window starting at hour:minute */
+} irr_recurrence_t;
+
+/* Civil <-> epoch (UTC) conversions. */
+int64_t irr_calendar_to_epoch(const irr_calendar_t *c);
+void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c);
+
+/* Weekday index for a UTC epoch: 0=Monday .. 6=Sunday. */
+int irr_epoch_weekday(int64_t epoch);
+
+/* True when the recurrence fires on the day containing epoch. */
+bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch);
+
+/* Occurrence epoch (day at hour:minute UTC) for a matching day, or -1. */
+int64_t irr_recur_occurrence_epoch(const irr_recurrence_t *r, int64_t epoch);
+
+typedef struct {
+    irr_recurrence_t rule;
+    int64_t last_claimed_epoch; /* -1 = nothing claimed yet */
+    uint32_t missed_count;
+} irr_scheduler_t;
+
+void irr_scheduler_init(irr_scheduler_t *s, const irr_recurrence_t *rule);
+
+/* Restore a persisted claim (e.g. after reboot). */
+void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch);
+
+/* Advance to now, counting occurrences whose window closed unclaimed. */
+void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch);
+
+/* Is an unclaimed occurrence due now? Fills occurrence epoch + window close. */
+bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
+                       int64_t *occurrence_epoch, int64_t *window_close);
+
+/* Claim an occurrence. Returns false when the epoch is stale/duplicate. */
+bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* IRR_SHARED_CONTROL_SCHEDULER_H */

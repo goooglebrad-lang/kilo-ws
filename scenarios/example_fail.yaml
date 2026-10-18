@@ -1,0 +1,12 @@
+# Example failing scenario: `always pressure_pa > 0` is violated at t=0.
+schema: 1
+id: SC-EXAMPLE-FAIL
+config: default
+seed: 12345
+duration_ms: 1000
+inputs: []
+assertions:
+  - kind: always
+    observation: pressure_pa
+    op: gt
+    value: 0

@@ -13,6 +13,8 @@
 #include "queue.h"
 #include "task.h"
 
+#include <unistd.h>
+
 #include "sim/core/engine.h"
 
 #define EVENT_COUNT 8
@@ -48,7 +50,9 @@ static void vControlTask(void *pvParameters)
     while (irr_engine_advance(&xEngine, &ev) == IRR_ENGINE_OK) {
     }
 
-    vTaskEndScheduler();
+    /* Exit directly with the verdict; the POSIX port's scheduler shutdown is
+     * racy, so do not rely on vTaskEndScheduler() here. */
+    _exit((irr_engine_trace_count(&xEngine) == EVENT_COUNT && g_slow_count != 0) ? 0 : 1);
 }
 
 int main(void)
@@ -77,12 +81,6 @@ int main(void)
 
     vTaskStartScheduler();
 
-    /* Control completed its full workload while the slow task also ran. */
-    if (irr_engine_trace_count(&xEngine) != EVENT_COUNT) {
-        return 1;
-    }
-    if (g_slow_count == 0) {
-        return 1;
-    }
-    return 0;
+    /* Unreachable: vControlTask exits the process with the verdict. */
+    return 1;
 }

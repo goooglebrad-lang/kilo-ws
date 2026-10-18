@@ -843,3 +843,65 @@ watering loop, while keeping every unit/integration/RTOS test passing.
 ### Evidence
 
 - `build/reports/s21-evidence.md` (generated; not committed).
+
+---
+
+## S22 — Fix RTOS Host-Test Shutdown Deadlock
+
+### Goal
+
+The host RTOS tests (`tests/rtos/rtos_{smoke,progress,overflow,stall}.c`)
+intermittently hung under `ctest`. `vTaskEndScheduler()` in the FreeRTOS V11.1.0
+POSIX port has a shutdown race: `vPortCancelThread()` cancels the idle task and
+then `event_signal()` blocks on the idle task's event mutex, while the canceled
+idle thread holds that mutex inside `pthread_cond_wait()` and never releases it.
+The tick thread (`xTimerTickThreadShouldRun`) is therefore never stopped, so
+`main()` stays in `sigwait()` and the test process never exits.
+
+### Results
+
+- All four RTOS tests now terminate by calling `_exit(verdict)` from the
+  worker/monitor task once the pass/fail verdict is known, instead of relying on
+  `vTaskEndScheduler()` to return control to `main()`.
+- `main()` no longer asserts the verdict after `vTaskStartScheduler()`; that code
+  is now unreachable because the task exits the process directly.
+
+### Gate verification
+
+- 30/30 clean runs of `rtos_progress` and `rtos_stall` (previously ~30% hang rate).
+- Host clean rebuild 148/148 in ~9.5 s; no test hangs.
+
+### Outcome
+
+- The tests still assert the same behaviour (queue overflow, progress
+  independence, stalled-worker detection); only the shutdown mechanism changed.
+- The POSIX-port `vTaskEndScheduler()` race itself remains in the vendored
+  FreeRTOS source; a root-cause patch (cancellation-safe `event_wait`) is
+  deferred.
+
+---
+
+## S23 — Browser CORS for the Web UIs
+
+### Goal
+
+The static `webui/` and `testui/` pages call the APIs at `127.0.0.1:8080/8081`
+with absolute URLs. The HTTP layer sent no `Access-Control-Allow-Origin` header
+and did not handle `OPTIONS`, so a stock browser blocked the cross-origin fetch
+from `file://` and the UIs showed "unreachable".
+
+### Results
+
+- `shared/net/http.c` now emits `Access-Control-Allow-Origin: *`,
+  `Access-Control-Allow-Methods: GET, POST, OPTIONS`, and
+  `Access-Control-Allow-Headers: Content-Type` on every response (including SSE).
+- `OPTIONS` preflight is answered with `204 No Content` after the request is
+  fully consumed, without routing, so the connection closes cleanly.
+
+### Gate verification
+
+- `tests/unit/test_http.c` grew `test_cors_headers_present` and
+  `test_options_preflight` (7/7 unit cases pass).
+- Live check: `GET /api/v1/status` and `OPTIONS /api/v1/check-runs` on both
+  servers return the CORS headers with no connection reset.
+- Host clean rebuild 148/148; sanitizer build compiles.

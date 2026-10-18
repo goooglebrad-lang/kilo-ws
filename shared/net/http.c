@@ -103,11 +103,19 @@ static void end_headers(irr_http_response_t *resp)
     resp->headers_sent = true;
 }
 
+static void send_cors_headers(irr_http_response_t *resp)
+{
+    send_header(resp, "Access-Control-Allow-Origin", "*");
+    send_header(resp, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    send_header(resp, "Access-Control-Allow-Headers", "Content-Type");
+}
+
 void irr_http_respond(irr_http_response_t *resp, int status, const char *content_type,
                       const uint8_t *body, size_t body_len)
 {
     irr_http_stream_t *s = resp->stream;
     send_status(resp, status);
+    send_cors_headers(resp);
     send_header(resp, "Content-Type", content_type);
     stream_write_str(s, "Content-Length: ");
     stream_write_u(s, body_len);
@@ -129,6 +137,7 @@ void irr_http_respond_json(irr_http_response_t *resp, int status, const char *js
 void irr_http_sse_begin(irr_http_response_t *resp)
 {
     send_status(resp, 200);
+    send_cors_headers(resp);
     send_header(resp, "Content-Type", "text/event-stream");
     send_header(resp, "Cache-Control", "no-cache");
     send_header(resp, "Connection", "keep-alive");
@@ -309,6 +318,13 @@ int irr_http_serve(irr_http_stream_t *stream, irr_http_request_t *req,
             got += chunk;
         }
         req->body_len = content_length;
+    }
+
+    /* CORS preflight: answer OPTIONS without routing. The request is fully
+     * consumed above so the connection closes cleanly. */
+    if (strcmp(req->method, "OPTIONS") == 0) {
+        irr_http_respond(&resp, 204, "text/plain", NULL, 0);
+        return 0;
     }
 
     /* Dispatch. */

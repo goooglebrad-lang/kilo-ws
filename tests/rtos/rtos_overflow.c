@@ -10,6 +10,8 @@
 #include "queue.h"
 #include "task.h"
 
+#include <unistd.h>
+
 #include "sim/core/engine.h"
 
 #define QUEUE_DEPTH 4
@@ -33,7 +35,10 @@ static void vDrainTask(void *pvParameters)
             g_mismatch = 1;
         }
     }
-    vTaskEndScheduler();
+    /* Exit directly with the verdict; the POSIX port's scheduler shutdown is
+     * racy, so do not rely on vTaskEndScheduler() here. */
+    _exit((g_drained == QUEUE_DEPTH && g_mismatch == 0 &&
+           g_overflow_drops == TOTAL_POSTS - QUEUE_DEPTH) ? 0 : 1);
 }
 
 int main(void)
@@ -60,14 +65,6 @@ int main(void)
 
     vTaskStartScheduler();
 
-    if (g_drained != QUEUE_DEPTH) {
-        return 1;
-    }
-    if (g_mismatch != 0) {
-        return 1;
-    }
-    if (g_overflow_drops != TOTAL_POSTS - QUEUE_DEPTH) {
-        return 1;
-    }
-    return 0;
+    /* Unreachable: vDrainTask exits the process with the verdict. */
+    return 1;
 }

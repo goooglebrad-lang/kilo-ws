@@ -150,6 +150,42 @@ static void test_sse_resnapshot(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "data: {\"state\":\"ready\"}"));
 }
 
+static void test_cors_headers_present(void)
+{
+    const char *req_text =
+        "GET /api/v1/status HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+    uint8_t out[512];
+    script_t s = {(const uint8_t *)req_text, strlen(req_text), 0, out, sizeof(out), 0};
+    irr_http_stream_t stream = {&s, script_read, script_write};
+    irr_http_request_t req;
+    int rc = irr_http_serve(&stream, &req, routes, 1);
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    out[s.out_len] = '\0';
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "Access-Control-Allow-Origin: *"));
+}
+
+static void test_options_preflight(void)
+{
+    const char *req_text =
+        "OPTIONS /api/v1/check-runs HTTP/1.1\r\n"
+        "Origin: http://127.0.0.1\r\n"
+        "Access-Control-Request-Method: POST\r\n"
+        "Access-Control-Request-Headers: content-type\r\n"
+        "\r\n";
+    uint8_t out[512];
+    script_t s = {(const uint8_t *)req_text, strlen(req_text), 0, out, sizeof(out), 0};
+    irr_http_stream_t stream = {&s, script_read, script_write};
+    irr_http_request_t req;
+    int rc = irr_http_serve(&stream, &req, routes, 1);
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    out[s.out_len] = '\0';
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "204 No Content"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "Access-Control-Allow-Methods: GET, POST, OPTIONS"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "Access-Control-Allow-Headers: Content-Type"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -158,5 +194,7 @@ int main(void)
     RUN_TEST(test_unknown_route_404);
     RUN_TEST(test_oversized_body_413);
     RUN_TEST(test_sse_resnapshot);
+    RUN_TEST(test_cors_headers_present);
+    RUN_TEST(test_options_preflight);
     return UNITY_END();
 }

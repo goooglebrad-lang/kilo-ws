@@ -12,6 +12,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include <unistd.h>
+
 static volatile int g_heartbeat = 0;
 static volatile int g_stalled = 0;
 
@@ -35,7 +37,10 @@ static void vMonitorTask(void *pvParameters)
     if (hb1 != 0 && hb1 == hb2) {
         g_stalled = 1;
     }
-    vTaskEndScheduler();
+
+    /* Exit directly with the verdict; the POSIX port's scheduler shutdown is
+     * racy, so do not rely on vTaskEndScheduler() here. */
+    _exit(g_stalled ? 0 : 1);
 }
 
 int main(void)
@@ -49,5 +54,6 @@ int main(void)
 
     vTaskStartScheduler();
 
-    return g_stalled ? 0 : 1;
+    /* Unreachable: vMonitorTask exits the process with the verdict. */
+    return 1;
 }

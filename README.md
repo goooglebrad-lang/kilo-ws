@@ -8,7 +8,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 
 - **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
   `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S21).
+- **What was built so far**: `implementing.md` (S01–S23).
 - **Known limitations**: `docs/blocked-features.md`.
 
 ## Repository layout
@@ -55,10 +55,10 @@ Run a YAML behavioral scenario against a fixture:
 - The machine-readable report is written to `<id>.json` and echoed to stdout.
 - Options: `--config-dir <dir>` (default `configs`), `--workdir <dir>` (default `.`).
 
-### 2. WC product API (Web UI backend)
+### 2. WC product API (main Web UI backend)
 
 ```sh
-./build/host/bin/wc_server 8080
+./build/host/bin/wc_server 8080    # WC product API -> main WebUI backend
 ```
 
 Serves the `/api/v1` product routes (status, devices, check-runs, history, updates,
@@ -69,10 +69,10 @@ curl http://127.0.0.1:8080/api/v1/status
 curl "http://127.0.0.1:8080/api/v1/history/telemetry?start=1000&end=1200&bucket=100"
 ```
 
-### 3. Simulator API
+### 3. Simulator API (debug/test Web UI)
 
 ```sh
-./build/host/bin/sim_server 8081
+./build/host/bin/sim_server 8081   # simulator API -> debug/test WebUI backend
 ```
 
 Serves the host-only simulator routes (world ground truth, fault injection,
@@ -84,6 +84,10 @@ curl http://127.0.0.1:8081/api/v1/world
 
 The two listeners are separate (8080 vs 8081) so the simulator stays available
 with the WC "off". See `plans/API.md` for the full route/JSON contract.
+
+Both servers emit permissive CORS headers (`Access-Control-Allow-Origin: *`) and
+answer `OPTIONS` preflight, so the static `webui/` and `testui/` pages can be
+opened directly (via `file://`) and call the APIs cross-origin.
 
 ## Build instructions
 
@@ -148,6 +152,11 @@ test:
 - Loopback HTTP integration → `irr_add_wc_api_integration_test` /
   `irr_add_sim_api_integration_test` / `irr_add_concurrent_test`.
 - FreeRTOS test → `irr_add_rtos_test(<name> <file>.c)` in `tests/rtos/CMakeLists.txt`.
+
+FreeRTOS host tests terminate by calling `_exit(verdict)` from the worker/monitor
+task once the verdict is known, rather than `vTaskEndScheduler()`. The FreeRTOS
+V11.1.0 POSIX port's scheduler shutdown has a race that can deadlock the test;
+keep this convention in new `irr_add_rtos_test` cases.
 
 See `plans/TESTING.md` for the full matrix of which test covers which behavior.
 
@@ -234,5 +243,5 @@ ticks). See `plans/TESTING.md` for details.
 - `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
 - `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
 - `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S21).
+- `implementing.md` — step-by-step implementation record (S01–S23).
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.

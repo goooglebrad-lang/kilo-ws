@@ -9,6 +9,9 @@
  * pairs, bodies are bounded, unsupported encodings are rejected, and responses
  * are either Content-Length or chunked (for SSE). The byte-stream transport
  * makes the same core portable to lwIP; the host uses a POSIX socket adapter.
+ *
+ * Every response carries permissive CORS headers, and OPTIONS preflight requests
+ * are answered without routing, so the browser UIs can call the API cross-origin.
  */
 
 #include <stdbool.h>

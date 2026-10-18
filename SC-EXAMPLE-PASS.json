@@ -1,9 +1,0 @@
-{
-  "scenario": "SC-EXAMPLE-PASS",
-  "passed": true,
-  "assertions": [
-    {"kind":"eventually_within","observation":"pressure_pa","op":"gt","value":100000,"passed":true,"reason":""},
-    {"kind":"always","observation":"tank_level_ml","op":"ge","value":0,"passed":true,"reason":""},
-    {"kind":"never","observation":"pressure_pa","op":"lt","value":0,"passed":true,"reason":""}
-  ]
-}

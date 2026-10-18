@@ -1,0 +1,44 @@
+# SC098 — End-to-end moisture-driven watering: a dry soil reading drives a
+# bounded dose through the coordinator to the PC/VC cores.
+schema: 1
+id: SC098
+config: default
+seed: 101
+duration_ms: 8000
+actions:
+  - at_ms: 0
+    type: loop.init
+  - at_ms: 0
+    type: loop.add
+    destination: 0
+    vc: vc1
+    pc: pc
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+    moisture_enabled: 1
+    dose_ul: 5000
+    daily_cap_ul: 15000
+    dry_threshold: 300
+    wet_threshold: 600
+    soak_minutes: 30
+  - at_ms: 0
+    type: moist.reading
+    reading: 100
+    quality: 2
+assertions:
+  - kind: eventually_within
+    observation: loop.doses_released
+    op: eq
+    value: 1
+    within_ms: 8000
+  - kind: eventually_within
+    observation: wc.volume
+    op: ge
+    value: 5000
+    within_ms: 8000
+  - kind: eventually_within
+    observation: wc.done
+    op: eq
+    value: 1
+    within_ms: 8000

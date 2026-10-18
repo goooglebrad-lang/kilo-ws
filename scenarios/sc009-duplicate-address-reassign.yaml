@@ -1,0 +1,39 @@
+# SC009 — Duplicate stored address: a duplicate serial is rejected and the
+# device is reassigned a fresh serial/address before arming.
+schema: 1
+id: SC009
+config: default
+seed: 83
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: comm.add
+    serial: 1
+    role: 1
+    address: 16
+  - at_ms: 0
+    type: comm.add
+    serial: 1
+    role: 1
+    address: 17
+  - at_ms: 10
+    type: comm.add
+    serial: 2
+    role: 1
+    address: 17
+  - at_ms: 20
+    type: comm.validate
+assertions:
+  - kind: eventually_within
+    observation: comm.result
+    op: eq
+    value: 0
+    within_ms: 10
+  - kind: finally
+    observation: comm.count
+    op: eq
+    value: 2
+  - kind: finally
+    observation: comm.topology_valid
+    op: eq
+    value: 1

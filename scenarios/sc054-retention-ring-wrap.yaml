@@ -1,0 +1,97 @@
+# SC054 — 100-day telemetry retention: the ring stays within its retention
+# budget, wrapping evicts the oldest samples, and the retained count never
+# exceeds capacity.
+schema: 1
+id: SC054
+config: default
+seed: 78
+duration_ms: 200
+actions:
+  - at_ms: 0
+    type: hist.init
+    capacity_ul: 8
+  - at_ms: 10
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 1
+    value: 1
+  - at_ms: 20
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 2
+    value: 2
+  - at_ms: 30
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 3
+    value: 3
+  - at_ms: 40
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 4
+    value: 4
+  - at_ms: 50
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 5
+    value: 5
+  - at_ms: 60
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 6
+    value: 6
+  - at_ms: 70
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 7
+    value: 7
+  - at_ms: 80
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 8
+    value: 8
+  - at_ms: 90
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 9
+    value: 9
+  - at_ms: 100
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 10
+    value: 10
+  - at_ms: 110
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 11
+    value: 11
+  - at_ms: 120
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 12
+    value: 12
+assertions:
+  - kind: finally
+    observation: hist.capacity
+    op: eq
+    value: 8
+  - kind: finally
+    observation: hist.count
+    op: eq
+    value: 8
+  - kind: finally
+    observation: hist.evicted
+    op: eq
+    value: 4

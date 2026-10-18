@@ -1,0 +1,73 @@
+# SC083 — Historical chart aggregation: peaks reduce to exact min/max, invalid
+# samples show as visible gaps (not averaged), and uncertain-time samples are
+# reported separately and never fabricated into a bucket.
+schema: 1
+id: SC083
+config: default
+seed: 80
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: hist.init
+    capacity_ul: 8
+  - at_ms: 10
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 100
+    value: 10
+  - at_ms: 20
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 101
+    value: 30
+  - at_ms: 30
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 102
+    value: 20
+  - at_ms: 40
+    type: hist.append
+    channel: 0
+    flags: 1
+    ts_epoch: 103
+    value: 99
+  - at_ms: 50
+    type: hist.append
+    channel: 0
+    flags: 2
+    ts_epoch: 104
+    value: 88
+  - at_ms: 60
+    type: query.aggregate
+    channel: 255
+    start_epoch: 100
+    end_epoch: 110
+    bucket_sec: 10
+assertions:
+  - kind: finally
+    observation: query.buckets
+    op: eq
+    value: 1
+  - kind: finally
+    observation: query.count
+    op: eq
+    value: 3
+  - kind: finally
+    observation: query.min
+    op: eq
+    value: 10
+  - kind: finally
+    observation: query.max
+    op: eq
+    value: 30
+  - kind: finally
+    observation: query.gaps
+    op: eq
+    value: 1
+  - kind: finally
+    observation: query.uncertain
+    op: eq
+    value: 1

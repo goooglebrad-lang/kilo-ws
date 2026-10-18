@@ -1,0 +1,26 @@
+# SC47 — Mains loss with an adequate battery: policy-compliant continuity on
+# the battery rail.
+schema: 1
+id: SC047
+config: default
+seed: 60
+duration_ms: 100
+actions:
+  - at_ms: 50
+    type: set
+    signal: psu.mains_present
+    value: 0
+assertions:
+  - kind: eventually_within
+    observation: psu.source
+    op: eq
+    value: 1
+    within_ms: 20
+  - kind: finally
+    observation: psu.source
+    op: eq
+    value: 2
+  - kind: finally
+    observation: psu.rail0
+    op: eq
+    value: 1

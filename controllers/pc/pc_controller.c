@@ -370,7 +370,9 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
             } else {
                 pc->state = IRR_PC_STATE_STOPPED;
                 pc->stop_verified = true;
-                pc->dose_complete = true;
+                /* COMPLETE only when the metered target was reached (§5.5);
+                 * a manual stop before target leaves dose_complete false. */
+                pc->dose_complete = (out->dose_ul >= pc->order.volume_ul);
                 pc->order_active = false;
             }
         }

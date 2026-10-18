@@ -1,0 +1,75 @@
+# SC058 — Update interrupted or wrong image: wrong/unavailable roles and a
+# wrong content hash are rejected, an interrupted transfer resumes from durable
+# progress, and no partial image is ever activated.
+schema: 1
+id: SC058
+config: default
+seed: 79
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: update.init
+    role: 3
+    updatable: 0
+  - at_ms: 10
+    type: update.maintenance
+    value: 1
+  - at_ms: 20
+    type: update.begin
+    role: 3
+    version: 2
+    length: 4
+    hash: 0
+  - at_ms: 30
+    type: update.init
+    role: 0
+    updatable: 1
+  - at_ms: 40
+    type: update.maintenance
+    value: 1
+  - at_ms: 50
+    type: update.begin
+    role: 1
+    version: 2
+    length: 4
+    hash: 0
+  - at_ms: 60
+    type: update.reject
+  - at_ms: 70
+    type: update.begin
+    role: 0
+    version: 2
+    length: 8
+    hash: 3735928559
+  - at_ms: 80
+    type: update.chunk
+    len: 4
+    value: 17
+  - at_ms: 90
+    type: update.recover
+  - at_ms: 100
+    type: update.chunk
+    len: 4
+    value: 21
+  - at_ms: 110
+    type: update.finalize
+assertions:
+  - kind: eventually_within
+    observation: update.state
+    op: eq
+    value: 5
+    within_ms: 30
+  - kind: eventually_within
+    observation: update.state
+    op: eq
+    value: 4
+    within_ms: 60
+  - kind: eventually_within
+    observation: update.received
+    op: eq
+    value: 4
+    within_ms: 100
+  - kind: finally
+    observation: update.state
+    op: eq
+    value: 4

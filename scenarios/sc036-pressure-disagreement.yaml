@@ -1,0 +1,27 @@
+# SC036 — PRESS1/PRESS2 disagreement > 5% full scale trips the integrity fault.
+schema: 1
+id: SC036
+config: default
+seed: 7
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 1600
+    type: set
+    signal: pressure_in_pa
+    value: 300000
+  - at_ms: 1600
+    type: set
+    signal: pressure_out_pa
+    value: 250000
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 2
+    within_ms: 10000

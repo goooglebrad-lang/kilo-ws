@@ -1,0 +1,32 @@
+# SC057 — TEST actuator command exceeds limits: the bounded diagnostic
+# operation clamps to its limit and rejects any further application, even in a
+# diagnostic/test context.
+schema: 1
+id: SC057
+config: default
+seed: 94
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: maint.init
+    capacity_ul: 50000
+  - at_ms: 0
+    type: maint.begin
+    op: blowout
+    limit_ul: 1000
+  - at_ms: 10
+    type: maint.apply
+    volume_ul: 1500
+  - at_ms: 20
+    type: maint.apply
+    volume_ul: 500
+assertions:
+  - kind: eventually_within
+    observation: maint.op_applied_ul
+    op: eq
+    value: 1000
+    within_ms: 20
+  - kind: finally
+    observation: maint.op_applied_ul
+    op: eq
+    value: 1000

@@ -1,0 +1,30 @@
+# SC50 — CCU reboot while the PSU stays powered: rails hold and the CCU may
+# reboot; no premature replay.
+schema: 1
+id: SC050
+config: default
+seed: 62
+duration_ms: 150
+actions:
+  - at_ms: 50
+    type: set
+    signal: psu.ccu_heartbeat
+    value: 0
+  - at_ms: 100
+    type: set
+    signal: psu.ccu_heartbeat
+    value: 1
+assertions:
+  - kind: eventually_within
+    observation: psu.indicator
+    op: eq
+    value: 3
+    within_ms: 80
+  - kind: finally
+    observation: psu.indicator
+    op: eq
+    value: 2
+  - kind: finally
+    observation: psu.rail0
+    op: eq
+    value: 1

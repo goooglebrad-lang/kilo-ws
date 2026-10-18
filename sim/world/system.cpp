@@ -17,6 +17,7 @@ void HydraulicSystem::init(double tank_capacity_l, double pump_max_lps,
     total_outflow_ = 0.0;
     pump_fault_ = false;
     fault_leak_ = 0.0;
+    flow_lps_ = 0.0;
 }
 
 void HydraulicSystem::set_pump(bool on)
@@ -63,6 +64,7 @@ void HydraulicSystem::step(double dt)
     double removed = tank_.remove(flow * dt);
     meter_.step(dt, removed / dt);
     total_outflow_ += removed;
+    flow_lps_ = removed / dt;
 }
 
 double HydraulicSystem::tank_volume() const
@@ -83,6 +85,11 @@ uint64_t HydraulicSystem::pulses() const
 double HydraulicSystem::mass_balance_residual() const
 {
     return (initial_volume_ + total_inflow_) - (tank_.volume() + total_outflow_);
+}
+
+double HydraulicSystem::flow_lps() const
+{
+    return flow_lps_;
 }
 
 } /* namespace irr */

@@ -40,6 +40,9 @@ public:
     uint64_t pulses() const;
     double mass_balance_residual() const;
 
+    /* Continuous flow through the meter during the last step (L/s). */
+    double flow_lps() const;
+
 private:
     Tank tank_;
     Pump pump_;
@@ -52,6 +55,7 @@ private:
     double total_outflow_;
     bool pump_fault_;
     double fault_leak_;
+    double flow_lps_;
 };
 
 } /* namespace irr */

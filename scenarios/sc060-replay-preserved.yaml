@@ -1,0 +1,45 @@
+# SC060 — Simulator used while the CCU is off (data layer): durable config and
+# the recorded run survive the reboot, so the replay is preserved.
+schema: 1
+id: SC060
+config: default
+seed: 98
+duration_ms: 80
+actions:
+  - at_ms: 0
+    type: store.init
+  - at_ms: 0
+    type: store.commit
+    value: 1
+  - at_ms: 10
+    type: hist.init
+    capacity_ul: 8
+  - at_ms: 20
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 100
+    value: 10
+  - at_ms: 30
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 101
+    value: 20
+  - at_ms: 40
+    type: store.recover
+  - at_ms: 50
+    type: hist.recover
+assertions:
+  - kind: finally
+    observation: store.recovered
+    op: eq
+    value: 1
+  - kind: finally
+    observation: store.last_commit
+    op: eq
+    value: 1
+  - kind: finally
+    observation: hist.count
+    op: eq
+    value: 2

@@ -1,0 +1,33 @@
+# SC028 — Main pump verified failed -> one reserve attempt, delivery completes.
+# Exercises the real irr_pc_t core against the hydraulic world.
+schema: 1
+id: SC028
+config: default
+seed: 1
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 1600
+    type: set
+    signal: main_pump_failed
+    value: 1
+assertions:
+  - kind: eventually_within
+    observation: pc.pump_sel
+    op: eq
+    value: 1
+    within_ms: 10000
+  - kind: eventually_within
+    observation: pc.dose_complete
+    op: eq
+    value: 1
+    within_ms: 10000
+  - kind: never
+    observation: pc.fault
+    op: eq
+    value: 9

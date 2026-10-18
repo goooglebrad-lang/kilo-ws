@@ -1,0 +1,27 @@
+# SC037 (PC) — Downstream VC still open with flow during coast -> STUCK_OPEN.
+schema: 1
+id: SC037
+config: default
+seed: 8
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 2100
+    type: set
+    signal: vc_open
+    value: 1
+  - at_ms: 2100
+    type: set
+    signal: flow_lps
+    value: 500
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 6
+    within_ms: 10000

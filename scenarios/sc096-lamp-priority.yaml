@@ -1,0 +1,44 @@
+# SC96 — LED priority: fault > provisioning > running > ready > off.
+schema: 1
+id: SC096
+config: default
+seed: 54
+duration_ms: 200
+actions:
+  - at_ms: 0
+    type: ui.init
+  - at_ms: 0
+    type: ui.set
+    field: ready
+    value: 1
+  - at_ms: 50
+    type: ui.set
+    field: running
+    value: 1
+  - at_ms: 100
+    type: ui.set
+    field: provisioning
+    value: 1
+  - at_ms: 150
+    type: ui.fault
+    value: 1
+assertions:
+  - kind: eventually_within
+    observation: ui.led
+    op: eq
+    value: 3
+    within_ms: 20
+  - kind: eventually_within
+    observation: ui.led
+    op: eq
+    value: 1
+    within_ms: 80
+  - kind: eventually_within
+    observation: ui.led
+    op: eq
+    value: 4
+    within_ms: 130
+  - kind: finally
+    observation: ui.led
+    op: eq
+    value: 2

@@ -17,7 +17,7 @@ below describe the as-built system and are meant to be read together.
 | `plans/TESTING.md` | Suites, labels, adding tests, scenario authoring | adding tests |
 | `FILE-INDEX.md` | File/function index | navigating the tree |
 | `README.md` | Quick start, build/test/debug, manual execution | running the project |
-| `implementing.md` | Step-by-step implementation record (S01–S20) | reviewing history/evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S21) | reviewing history/evidence |
 | `docs/blocked-features.md` | Unsupported/deferred/blocked register | reconciling limitations |
 
 ## Suggested reading order

@@ -1,0 +1,46 @@
+# SC88 — Load a standalone program then disconnect: disconnect/loading alone
+# never enables AUTO; explicit enable is required before AUTO authority.
+schema: 1
+id: SC088
+config: default
+seed: 46
+duration_ms: 300
+actions:
+  - at_ms: 0
+    type: sa.load
+    recur: daily
+    hour: 6
+    minute: 0
+    window_minutes: 30
+    volume_ul: 5000
+  - at_ms: 50
+    type: sa.mode
+    mode: auto
+  - at_ms: 100
+    type: sa.readback
+    match: 1
+  - at_ms: 150
+    type: sa.mode
+    mode: auto
+  - at_ms: 200
+    type: sa.enable
+  - at_ms: 250
+    type: sa.mode
+    mode: auto
+assertions:
+  - kind: finally
+    observation: sa.valid
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.enabled
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.mode
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.mode_rejected
+    op: eq
+    value: 2

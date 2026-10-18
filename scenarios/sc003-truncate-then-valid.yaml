@@ -1,0 +1,37 @@
+# SC03 — Truncated frame then a valid frame: resynchronize and apply only the
+# valid request.
+schema: 1
+id: SC003
+config: default
+seed: 70
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: frame.pack
+    dst: 1
+    src: 0
+    session: 1
+    seq: 1
+  - at_ms: 10
+    type: frame.truncate
+    value: 4
+  - at_ms: 20
+    type: frame.unpack
+  - at_ms: 30
+    type: frame.pack
+    dst: 1
+    src: 0
+    session: 1
+    seq: 1
+  - at_ms: 40
+    type: frame.unpack
+assertions:
+  - kind: eventually_within
+    observation: frame.unpack_status
+    op: eq
+    value: 1
+    within_ms: 30
+  - kind: finally
+    observation: frame.unpack_status
+    op: eq
+    value: 0

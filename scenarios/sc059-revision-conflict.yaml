@@ -1,0 +1,41 @@
+# SC059 — Two web clients / revision conflict (data layer): a conflicting
+# revision commit is rejected and falls back to the safe unarmed state; a
+# subsequent valid revision reconnects and re-arms.
+schema: 1
+id: SC059
+config: default
+seed: 97
+duration_ms: 60
+actions:
+  - at_ms: 0
+    type: rev.init
+  - at_ms: 0
+    type: rev.stage
+    version: 5
+    updatable: 1
+  - at_ms: 0
+    type: rev.fault
+    field: tear_write_after
+    value: 2
+  - at_ms: 0
+    type: rev.commit
+  - at_ms: 20
+    type: rev.stage
+    version: 6
+    updatable: 1
+  - at_ms: 30
+    type: rev.commit
+assertions:
+  - kind: eventually_within
+    observation: rev.commit_result
+    op: lt
+    value: 0
+    within_ms: 20
+  - kind: finally
+    observation: rev.armed
+    op: eq
+    value: 1
+  - kind: finally
+    observation: rev.revision
+    op: eq
+    value: 6

@@ -1,0 +1,46 @@
+# SC42 — Medium self-test: configured controllers pass; a missing device is
+# reported (Fail) and readiness is blocked.
+schema: 1
+id: SC042
+config: default
+seed: 56
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: boot.add
+    id: 1
+    deadline_us: 100000
+  - at_ms: 0
+    type: boot.add
+    id: 2
+    dependency: 1
+    deadline_us: 100000
+  - at_ms: 0
+    type: boot.add
+    id: 3
+    deadline_us: 100000
+  - at_ms: 0
+    type: boot.start
+  - at_ms: 50
+    type: boot.record
+    id: 1
+    pass: 1
+  - at_ms: 50
+    type: boot.record
+    id: 2
+    pass: 1
+  - at_ms: 50
+    type: boot.record
+    id: 3
+    pass: 0
+  - at_ms: 100
+    type: boot.finalize
+assertions:
+  - kind: finally
+    observation: boot.ready
+    op: eq
+    value: 0
+  - kind: finally
+    observation: boot.fail_count
+    op: eq
+    value: 1

@@ -1,0 +1,31 @@
+# SC014 — Weekday schedule: only the selected weekdays are due.
+# 2026-01-01 is a Thursday (selected), 2026-01-02 is a Friday (not selected).
+schema: 1
+id: SC014
+config: default
+seed: 31
+duration_ms: 200
+actions:
+  - at_ms: 0
+    type: sched.init
+    recur: weekly
+    weekday_mask: 9
+    hour: 6
+    minute: 0
+    window_minutes: 30
+  - at_ms: 0
+    type: clock.set
+    epoch: 1767247800
+  - at_ms: 50
+    type: clock.set
+    epoch: 1767334200
+assertions:
+  - kind: eventually_within
+    observation: sched.due
+    op: eq
+    value: 1
+    within_ms: 20
+  - kind: finally
+    observation: sched.due
+    op: eq
+    value: 0

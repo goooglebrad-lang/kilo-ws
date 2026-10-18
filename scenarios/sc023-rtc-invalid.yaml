@@ -1,0 +1,28 @@
+# SC23 — RTC invalid: calendar watering is inhibited.
+schema: 1
+id: SC023
+config: default
+seed: 41
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: sched.init
+    recur: daily
+    hour: 6
+    minute: 0
+    window_minutes: 30
+  - at_ms: 0
+    type: clock.set
+    epoch: 1767247800
+  - at_ms: 0
+    type: clock.valid
+    value: 0
+assertions:
+  - kind: never
+    observation: sched.due
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sched.due
+    op: eq
+    value: 0

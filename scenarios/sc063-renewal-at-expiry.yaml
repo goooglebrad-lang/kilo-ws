@@ -1,0 +1,26 @@
+# SC063 — Renewal arriving exactly at lease expiry is rejected; expiry wins.
+schema: 1
+id: SC063
+config: default
+seed: 11
+duration_ms: 6000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 100000
+    deadline_us: 60000000
+    permit_us: 2000000
+  - at_ms: 2000
+    type: pc.renew
+    renew_us: 5000000
+assertions:
+  - kind: eventually_within
+    observation: pc.terminal_stopped
+    op: eq
+    value: 1
+    within_ms: 6000
+  - kind: never
+    observation: pc.dose_complete
+    op: eq
+    value: 1

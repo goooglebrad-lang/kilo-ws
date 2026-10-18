@@ -1,0 +1,22 @@
+# SC034 — PC enclosure wet latches a fault even from IDLE.
+schema: 1
+id: SC034
+config: default
+seed: 5
+duration_ms: 2000
+actions:
+  - at_ms: 0
+    type: set
+    signal: enclosure_wet
+    value: 1
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 1
+    within_ms: 1000
+  - kind: eventually_within
+    observation: pc.state
+    op: eq
+    value: 6
+    within_ms: 1000

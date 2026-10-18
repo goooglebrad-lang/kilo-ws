@@ -1,0 +1,35 @@
+# SC07 — Discovery replies collide (duplicate serials): serial resolution
+# succeeds with a bounded fault for the duplicate.
+schema: 1
+id: SC007
+config: default
+seed: 65
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: disc.add
+    value: 2863311530
+  - at_ms: 0
+    type: disc.add
+    value: 3149642683
+  - at_ms: 0
+    type: disc.add
+    value: 2863311530
+  - at_ms: 0
+    type: disc.add
+    value: 3435973836
+  - at_ms: 50
+    type: disc.assign
+assertions:
+  - kind: finally
+    observation: disc.status
+    op: eq
+    value: 1
+  - kind: finally
+    observation: disc.assigned
+    op: eq
+    value: 3
+  - kind: finally
+    observation: disc.duplicate_count
+    op: eq
+    value: 1

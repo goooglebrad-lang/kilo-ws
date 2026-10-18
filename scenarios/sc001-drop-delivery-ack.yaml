@@ -1,0 +1,38 @@
+# SC001 — Drop the delivery ACK: the delivery completes exactly once, the
+# outcome is reconciled after the ACK is lost, and it is never re-delivered.
+schema: 1
+id: SC001
+config: default
+seed: 95
+duration_ms: 6000
+actions:
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+  - at_ms: 3500
+    type: wc.link
+    device: pc
+    up: 0
+  - at_ms: 4200
+    type: wc.link
+    device: pc
+    up: 1
+assertions:
+  - kind: finally
+    observation: wc.done
+    op: eq
+    value: 1
+  - kind: finally
+    observation: wc.volume
+    op: eq
+    value: 5000
+  - kind: never
+    observation: wc.aborted
+    op: eq
+    value: 1

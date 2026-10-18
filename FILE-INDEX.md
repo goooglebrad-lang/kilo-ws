@@ -10,7 +10,7 @@ add it here.
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Top-level build: host/sanitizer build, cross-compile early-return into `firmware/` |
-| `implementing.md` | Step-by-step implementation record (S01–S20) with gates and evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S21) with gates and evidence |
 | `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
 
 ## `shared/comm/` — transport, codec, JSON, HTTP (C11, portable)
@@ -77,6 +77,7 @@ add it here.
 | `wc/ccu/wc_coordinator.h/.cpp` | Commissioning/delivery coordinator (C++17) | `irr::wc::CommissioningCoordinator`, `DeviceSupervisor`, `WateringCoordinator`, `irr_wc_coordinator_selfcheck` |
 | `wc/ccu/check_coordinator.h/.cpp` | Boot-integrity + check-run coordinator (C++17) | `irr::wc::BootIntegrityCoordinator`, `CheckRunCoordinator`, `irr_check_coordinator_selfcheck` |
 | `wc/ccu/check_run_c_api.h/.cpp` | extern "C" bridge over `CheckRunCoordinator` | `irr_ccu_checkrun_*` |
+| `wc/ccu/watering_loop.h/.cpp` | End-to-end watering loop: schedule/moisture/manual → coordinator | `irr::wc::WateringLoop`, `WateringEntry`, `manualDeliver`, `entryCount`, `schedulesClaimed`, `dosesReleased` |
 | `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry` |
 | `pc/main.c`, `vc/main.c`, `wc/psu/main.c`, `wc/ccu/main.c` | Target `main` skeletons calling self-checks | `main` |
 
@@ -92,6 +93,7 @@ add it here.
 | `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
 | `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
 | `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
+| `scenario/runtime.h/.cpp` | `ScenarioRuntime`: instantiates real PC/VC/WC controllers + world, applies actions, steps 1 ms, records observations | `irr::ScenarioRuntime` |
 | `scenario/main.cpp` | `irrigation-sim` CLI | `main` |
 | `scenario/yaml_util.h/.cpp` | Strict YAML helpers | — |
 | `api/sim_api.h/.cpp` | Host-only simulator `/api/v1` routes | `irr_sim_api_init/tick/routes` |
@@ -113,7 +115,7 @@ add it here.
 
 | Directory | Contents |
 | --- | --- |
-| `tests/unit/` | One C/C++ unit test per module (`test_<module>`) |
+| `tests/unit/` | One C/C++ unit test per module (`test_<module>`, incl. `test_watering_loop`) |
 | `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_concurrent`) |
 | `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
 | `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |

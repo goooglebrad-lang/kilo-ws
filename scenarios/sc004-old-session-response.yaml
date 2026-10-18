@@ -1,0 +1,26 @@
+# SC04 — Old-session response arrives: the link supervisor ignores it, leaving
+# the current operation unchanged.
+schema: 1
+id: SC004
+config: default
+seed: 68
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: link.init
+  - at_ms: 0
+    type: link.request
+    value: 0
+  - at_ms: 50
+    type: link.accept
+    session: 1
+    seq: 1
+assertions:
+  - kind: finally
+    observation: link.rx_result
+    op: eq
+    value: 1
+  - kind: finally
+    observation: link.stats_stale
+    op: eq
+    value: 1

@@ -34,6 +34,7 @@ add_library(irr_sim STATIC
     scenario/config.cpp
     scenario/scenario.cpp
     scenario/runner.cpp
+    scenario/runtime.cpp
     scenario/yaml_util.cpp
     world/tank.cpp
     world/pipe.cpp
@@ -48,7 +49,7 @@ add_library(irr_sim STATIC
 )
 
 target_include_directories(irr_sim PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(irr_sim PUBLIC irr_host yaml-cpp)
+target_link_libraries(irr_sim PUBLIC irr_host yaml-cpp irr_pc irr_vc irr_wc_ccu irr_wc_psu)
 
 irr_set_project_warnings(irr_sim)
 irr_maybe_warnings_as_errors(irr_sim)

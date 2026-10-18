@@ -1,0 +1,118 @@
+# SC08 — 32 VCs present: unique deterministic bindings with no duplicates.
+schema: 1
+id: SC008
+config: default
+seed: 66
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: disc.add
+    value: 1
+  - at_ms: 0
+    type: disc.add
+    value: 2
+  - at_ms: 0
+    type: disc.add
+    value: 3
+  - at_ms: 0
+    type: disc.add
+    value: 4
+  - at_ms: 0
+    type: disc.add
+    value: 5
+  - at_ms: 0
+    type: disc.add
+    value: 6
+  - at_ms: 0
+    type: disc.add
+    value: 7
+  - at_ms: 0
+    type: disc.add
+    value: 8
+  - at_ms: 0
+    type: disc.add
+    value: 9
+  - at_ms: 0
+    type: disc.add
+    value: 10
+  - at_ms: 0
+    type: disc.add
+    value: 11
+  - at_ms: 0
+    type: disc.add
+    value: 12
+  - at_ms: 0
+    type: disc.add
+    value: 13
+  - at_ms: 0
+    type: disc.add
+    value: 14
+  - at_ms: 0
+    type: disc.add
+    value: 15
+  - at_ms: 0
+    type: disc.add
+    value: 16
+  - at_ms: 0
+    type: disc.add
+    value: 17
+  - at_ms: 0
+    type: disc.add
+    value: 18
+  - at_ms: 0
+    type: disc.add
+    value: 19
+  - at_ms: 0
+    type: disc.add
+    value: 20
+  - at_ms: 0
+    type: disc.add
+    value: 21
+  - at_ms: 0
+    type: disc.add
+    value: 22
+  - at_ms: 0
+    type: disc.add
+    value: 23
+  - at_ms: 0
+    type: disc.add
+    value: 24
+  - at_ms: 0
+    type: disc.add
+    value: 25
+  - at_ms: 0
+    type: disc.add
+    value: 26
+  - at_ms: 0
+    type: disc.add
+    value: 27
+  - at_ms: 0
+    type: disc.add
+    value: 28
+  - at_ms: 0
+    type: disc.add
+    value: 29
+  - at_ms: 0
+    type: disc.add
+    value: 30
+  - at_ms: 0
+    type: disc.add
+    value: 31
+  - at_ms: 0
+    type: disc.add
+    value: 32
+  - at_ms: 50
+    type: disc.assign
+assertions:
+  - kind: finally
+    observation: disc.status
+    op: eq
+    value: 0
+  - kind: finally
+    observation: disc.assigned
+    op: eq
+    value: 32
+  - kind: finally
+    observation: disc.duplicate_count
+    op: eq
+    value: 0

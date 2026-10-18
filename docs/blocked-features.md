@@ -16,7 +16,7 @@ could not be verified or implemented honestly, rather than fabricating success.
 | Item | Reason | Landed at |
 | --- | --- | --- |
 | CCU FreeRTOS + lwIP + Pico SDK | RP2350 needs Pico SDK boot stage 2 and TrustZone setup; the S02 skeleton is a non-FreeRTOS memory-region placeholder | CCU networking step (S02 item 4 compile-level prototype) |
-| STM32 LL peripheral drivers | Skeletons use self-contained startup; LL drivers are added with application logic | S09-S12 |
+| STM32 LL peripheral drivers | Skeletons use self-contained startup; portable controller cores compile but no LL GPIO/UART/I2C/TIM driver is wired to real pins | deferred to hardware bring-up |
 | Real bootloader flash | Only a reserved 16 KiB region is allocated; recovery loader bring-up is a deployment gate | deferred per plan 7.2 |
 
 ## Unsupported-driver policy
@@ -39,7 +39,7 @@ produces the same binaries at `/usr` and is the preferred CI path.
 | Item | Status | Note |
 | --- | --- | --- |
 | Playwright browser + mobile/keyboard acceptance | BLOCKED | Node.js absent in this environment; `webui/` and `testui/` assets are provided and drive the real APIs, but SC59/SC60/SC79-SC84 UI-level gates remain open |
-| 96 file-driven YAML scenario cases | INCOMPLETE | only `scenarios/example_{pass,fail}.yaml` authored; SC behaviors verified by unit/integration suites instead |
+| 96 file-driven YAML scenario cases | COMPLETE (S21) | SC01-SC96 authored and passing (98 files; SC37/SC38 split PC/VC), plus SC097-SC099 end-to-end watering-loop cases |
 | Target high-water-mark / interrupt-latency | DEFERRED | host FreeRTOS stack measurements do not replace target measurements; needs hardware bring-up |
 | CCU lwIP + Pico SDK boot stage 2 | DEFERRED | `wc_ccu` remains a non-FreeRTOS memory placeholder; on-target HTTP/SSE binding lands at hardware bring-up |
 | Host FreeRTOS `configUSE_TIMERS` | LIMITATION | V11.1.0 POSIX port hangs when the software-timer daemon starts first; host keeps `configUSE_TIMERS=0` and uses a software heartbeat monitor for stall detection |

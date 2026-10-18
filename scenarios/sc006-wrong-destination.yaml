@@ -1,0 +1,30 @@
+# SC06 — Wrong destination address: the frame is not for this device, leaving
+# the other device unchanged.
+schema: 1
+id: SC006
+config: default
+seed: 71
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: frame.pack
+    dst: 5
+    src: 0
+    session: 1
+    seq: 1
+  - at_ms: 10
+    type: frame.is_for
+    value: 3
+  - at_ms: 20
+    type: frame.is_for
+    value: 5
+assertions:
+  - kind: eventually_within
+    observation: frame.is_for
+    op: eq
+    value: 0
+    within_ms: 15
+  - kind: finally
+    observation: frame.is_for
+    op: eq
+    value: 1

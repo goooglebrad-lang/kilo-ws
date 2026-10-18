@@ -4,6 +4,8 @@
 #include <map>
 #include <sstream>
 
+#include "sim/scenario/runtime.h"
+
 namespace irr {
 
 namespace {
@@ -18,50 +20,18 @@ bool observationPresent(const Config &cfg, const std::string &name)
     return cfg.observations.count(name) != 0;
 }
 
-} // namespace
-
-RunResult runScenario(const Scenario &scenario, const Config &config)
+bool evaluateAssertions(const Scenario &scenario,
+                        const std::vector<Sample> &samples,
+                        std::vector<AssertionOutcome> &outcomes,
+                        bool &allPassed)
 {
-    RunResult result;
-
-    /* Validate input/assertion observation references. */
-    for (const auto &in : scenario.inputs) {
-        if (!observationPresent(config, in.observation)) {
-            result.error = "input references unknown observation '" + in.observation + "'";
-            return result;
-        }
-    }
-    for (const auto &as : scenario.assertions) {
-        if (!observationPresent(config, as.observation)) {
-            result.error = "assertion references unknown observation '" + as.observation + "'";
-            return result;
-        }
-    }
-
-    /* Build the observation timeline. */
-    std::map<std::string, int64_t> current;
-    for (const auto &kv : config.observations) {
-        current[kv.first] = kv.second.value;
-    }
-
-    std::vector<ScenarioInput> inputs = scenario.inputs;
-    std::sort(inputs.begin(), inputs.end(),
-              [](const ScenarioInput &a, const ScenarioInput &b) { return a.at_ms < b.at_ms; });
-
-    std::vector<Sample> samples;
-    samples.push_back({0, current});
-    for (const auto &in : inputs) {
-        current[in.observation] = in.set;
-        samples.push_back({in.at_ms, current});
-    }
-
-    /* Evaluate assertions. */
-    bool allPassed = true;
+    allPassed = true;
     for (const auto &as : scenario.assertions) {
         AssertionOutcome out;
         out.kind = (as.kind == AssertionKind::ALWAYS) ? "always"
                    : (as.kind == AssertionKind::NEVER) ? "never"
-                                                       : "eventually_within";
+                   : (as.kind == AssertionKind::EVENTUALLY_WITHIN) ? "eventually_within"
+                                                                  : "finally";
         out.observation = as.observation;
         out.value = as.value;
         switch (as.op) {
@@ -92,7 +62,7 @@ RunResult runScenario(const Scenario &scenario, const Config &config)
                     break;
                 }
             }
-        } else { /* EVENTUALLY_WITHIN */
+        } else if (as.kind == AssertionKind::EVENTUALLY_WITHIN) { /* EVENTUALLY_WITHIN */
             out.passed = false;
             for (const auto &s : samples) {
                 if (s.time_ms > as.within_ms) {
@@ -107,38 +77,150 @@ RunResult runScenario(const Scenario &scenario, const Config &config)
             if (!out.passed) {
                 out.reason = "not satisfied within " + std::to_string(as.within_ms) + "ms";
             }
+        } else { /* FINALLY: check the value at the end of the run */
+            out.passed = false;
+            if (!samples.empty()) {
+                auto it = samples.back().values.find(as.observation);
+                if (it != samples.back().values.end() &&
+                    applyCmpOp(as.op, it->second, as.value)) {
+                    out.passed = true;
+                } else {
+                    out.reason = "final value does not satisfy the assertion";
+                }
+            }
         }
 
         if (!out.passed) {
             allPassed = false;
         }
-        result.outcomes.push_back(out);
+        outcomes.push_back(out);
     }
+    return allPassed;
+}
 
-    /* Build the JSON report. */
+std::string buildReport(const Scenario &scenario, bool ok,
+                        const std::vector<AssertionOutcome> &outcomes)
+{
     std::ostringstream json;
     json << "{\n";
     json << "  \"scenario\": \"" << scenario.id << "\",\n";
-    json << "  \"passed\": " << (allPassed ? "true" : "false") << ",\n";
+    json << "  \"passed\": " << (ok ? "true" : "false") << ",\n";
     json << "  \"assertions\": [\n";
-    for (size_t i = 0; i < result.outcomes.size(); ++i) {
-        const auto &o = result.outcomes[i];
+    for (size_t i = 0; i < outcomes.size(); ++i) {
+        const auto &o = outcomes[i];
         json << "    {\"kind\":\"" << o.kind << "\","
              << "\"observation\":\"" << o.observation << "\","
              << "\"op\":\"" << o.op << "\","
              << "\"value\":" << o.value << ","
              << "\"passed\":" << (o.passed ? "true" : "false") << ","
              << "\"reason\":\"" << o.reason << "\"}";
-        if (i + 1 < result.outcomes.size()) {
+        if (i + 1 < outcomes.size()) {
             json << ",";
         }
         json << "\n";
     }
     json << "  ]\n";
     json << "}\n";
+    return json.str();
+}
 
+} // namespace
+
+RunResult runScenario(const Scenario &scenario, const Config &config)
+{
+    RunResult result;
+
+    /* Controller-driven path: a scenario with actions runs the real cores. */
+    if (!scenario.actions.empty()) {
+        for (const auto &as : scenario.assertions) {
+            if (!ScenarioRuntime::knownObservation(as.observation)) {
+                result.error =
+                    "assertion references unknown observation '" + as.observation + "'";
+                return result;
+            }
+        }
+        for (const auto &a : scenario.actions) {
+            if (a.type == ActionType::SetSignal && !ScenarioRuntime::knownSignal(a.signal)) {
+                result.error = "set references unknown signal '" + a.signal + "'";
+                return result;
+            }
+        }
+
+        ScenarioRuntime rt;
+        if (!rt.init(config)) {
+            result.error = rt.error();
+            return result;
+        }
+
+        std::vector<Action> actions = scenario.actions;
+        std::stable_sort(actions.begin(), actions.end(),
+                         [](const Action &a, const Action &b) { return a.at_ms < b.at_ms; });
+
+        std::vector<Sample> samples;
+        size_t ai = 0;
+        for (int64_t t = 0; t <= scenario.duration_ms; ++t) {
+            while (ai < actions.size() && actions[ai].at_ms == t) {
+                if (!rt.apply(actions[ai])) {
+                    result.error = rt.error();
+                    return result;
+                }
+                ++ai;
+            }
+            Sample s;
+            s.time_ms = t;
+            for (const auto &as : scenario.assertions) {
+                int64_t v = 0;
+                if (rt.observation(as.observation, v)) {
+                    s.values[as.observation] = v;
+                }
+            }
+            samples.push_back(std::move(s));
+            if (t < scenario.duration_ms) {
+                rt.step(1000); /* 1 ms virtual step */
+            }
+        }
+
+        bool allPassed = false;
+        evaluateAssertions(scenario, samples, result.outcomes, allPassed);
+        result.ok = allPassed;
+        result.reportJson = buildReport(scenario, allPassed, result.outcomes);
+        return result;
+    }
+
+    /* Legacy path: static observation timeline from the fixture + inputs. */
+    for (const auto &in : scenario.inputs) {
+        if (!observationPresent(config, in.observation)) {
+            result.error = "input references unknown observation '" + in.observation + "'";
+            return result;
+        }
+    }
+    for (const auto &as : scenario.assertions) {
+        if (!observationPresent(config, as.observation)) {
+            result.error = "assertion references unknown observation '" + as.observation + "'";
+            return result;
+        }
+    }
+
+    std::map<std::string, int64_t> current;
+    for (const auto &kv : config.observations) {
+        current[kv.first] = kv.second.value;
+    }
+
+    std::vector<ScenarioInput> inputs = scenario.inputs;
+    std::stable_sort(inputs.begin(), inputs.end(),
+                     [](const ScenarioInput &a, const ScenarioInput &b) { return a.at_ms < b.at_ms; });
+
+    std::vector<Sample> samples;
+    samples.push_back({0, current});
+    for (const auto &in : inputs) {
+        current[in.observation] = in.set;
+        samples.push_back({in.at_ms, current});
+    }
+
+    bool allPassed = false;
+    evaluateAssertions(scenario, samples, result.outcomes, allPassed);
     result.ok = allPassed;
-    result.reportJson = json.str();
+    result.reportJson = buildReport(scenario, allPassed, result.outcomes);
     return result;
 }
 

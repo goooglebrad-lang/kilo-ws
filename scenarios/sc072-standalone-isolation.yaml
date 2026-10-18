@@ -1,0 +1,36 @@
+# SC072 — Standalone PC without isolation locks out and requires manual intervention.
+schema: 1
+id: SC072
+config: default
+seed: 15
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: set
+    signal: standalone_mode
+    value: 1
+  - at_ms: 0
+    type: set
+    signal: isolation_available
+    value: 0
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 10
+    within_ms: 10000
+  - kind: eventually_within
+    observation: pc.needs_manual_intervention
+    op: eq
+    value: 1
+    within_ms: 10000
+  - kind: never
+    observation: pc.dose_complete
+    op: eq
+    value: 1

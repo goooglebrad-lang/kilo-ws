@@ -1,0 +1,22 @@
+# SC52 — Both config slots corrupt: no valid slot recovers, forcing unarmed
+# defaults with an explicit configuration fault.
+schema: 1
+id: SC052
+config: default
+seed: 64
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: store.init
+  - at_ms: 0
+    type: store.commit
+    value: 1
+  - at_ms: 50
+    type: store.corrupt
+  - at_ms: 100
+    type: store.recover
+assertions:
+  - kind: finally
+    observation: store.recovered
+    op: eq
+    value: 0

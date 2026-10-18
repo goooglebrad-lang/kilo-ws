@@ -1,0 +1,38 @@
+# SC066 — Moisture rises only after soak: no premature repeated dose.
+schema: 1
+id: SC066
+config: default
+seed: 40
+duration_ms: 200
+actions:
+  - at_ms: 0
+    type: moist.init
+    volume_ul: 5000
+    daily_cap_ul: 15000
+    dry_threshold: 300
+    wet_threshold: 600
+    soak_minutes: 30
+  - at_ms: 0
+    type: moist.window
+    window: 1
+  - at_ms: 0
+    type: moist.reading
+    reading: 100
+    quality: 2
+  - at_ms: 0
+    type: clock.set
+    epoch: 0
+  - at_ms: 50
+    type: moist.record
+  - at_ms: 100
+    type: clock.advance
+    seconds: 60
+assertions:
+  - kind: finally
+    observation: moist.state
+    op: eq
+    value: 1
+  - kind: finally
+    observation: moist.dose_now
+    op: eq
+    value: 0

@@ -789,11 +789,57 @@ catalog reconciliation and handover documentation.
 
 ### Outcome (reported, not counted as passes)
 
-- 96 file-driven YAML cases not authored (2 examples only); Playwright blocked
-  (Node.js absent); target high-water/interrupt latency, CCU lwIP runtime and
-  datasheet/pin confirmation deferred to hardware bring-up.
+- The 96 file-driven YAML cases and the end-to-end watering loop were completed
+  in the follow-up S21 (see below); Playwright blocked (Node.js absent); target
+  high-water/interrupt latency, CCU lwIP runtime and datasheet/pin confirmation
+  deferred to hardware bring-up.
 
 ### Evidence
 
 - `build/reports/s20-traceability.md` and `build/reports/s20-acceptance.md`
   (generated; not committed).
+
+---
+
+## S21 — Behavioral Scenarios and End-to-End Watering Loop
+
+### Goal
+
+Author all 96 requirement scenarios (SC01-SC96) as file-driven cases against the
+real controller cores, and tie the schedule/moisture/manual decision primitives
+to the `WateringCoordinator` delivery sequencer through a portable end-to-end
+watering loop, while keeping every unit/integration/RTOS test passing.
+
+### Results
+
+- 96 behavioral scenarios (98 files: SC37/SC38 split into PC and VC variants)
+  authored and passing, covering SC01-SC96 in the plan's section 9 and 11.4.
+- `controllers/wc/ccu/watering_loop.{h,cpp}` — `WateringLoop` (portable C++17, no
+  heap/exceptions/RTTI): up to 4 plan entries, one per destination; each entry
+  carries an optional recurrence schedule and/or moisture campaign; `step()`
+  claims a due schedule occurrence or dry-soil dose only after the delivery is
+  enqueued (at-most-once), then advances the coordinator; `manualDeliver()` for
+  one-shot requests.
+- Wired into `irr_wc_ccu` and the `wc_ccu` firmware target; scenario runtime
+  gains `loop.init`/`loop.add`/`loop.manual` actions and `loop.*` observations.
+- Three integration scenarios (SC097 schedule, SC098 moisture, SC099 manual)
+  drive real deliveries to `wc.done` and assert the release counters.
+
+### Gate verification
+
+- Host clean rebuild: 148/148 (40 unit + 3 integration + 4 rtos + 101 scenario
+  files).
+- Sanitizer (ASan+UBSan, rtos excluded): 144/144.
+- Four target ELFs link within memory regions; `watering_loop.cpp` compiles for
+  Cortex-M33 in `wc_ccu`.
+
+### Outcome
+
+- SC097-SC099 are integration cases added on top of the 96 requirement scenarios.
+- The loop is controller-side only: CCU `main.c` remains a self-check placeholder,
+  and exposing manual/schedule/moisture triggers over the HTTP API is a separate
+  on-target integration step (lwIP/Pico SDK deferred to hardware bring-up).
+
+### Evidence
+
+- `build/reports/s21-evidence.md` (generated; not committed).

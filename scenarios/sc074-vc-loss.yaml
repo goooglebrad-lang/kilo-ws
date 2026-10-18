@@ -1,0 +1,36 @@
+# SC074 — Active-VC-only loss while PC is reachable: WC aborts and stops the PC
+# immediately; the VC de-energizes on its own lease expiry.
+schema: 1
+id: SC074
+config: default
+seed: 24
+duration_ms: 15000
+actions:
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+  - at_ms: 1000
+    type: wc.link
+    device: vc1
+    up: 0
+assertions:
+  - kind: eventually_within
+    observation: wc.aborted
+    op: eq
+    value: 1
+    within_ms: 5000
+  - kind: eventually_within
+    observation: pc.terminal_stopped
+    op: eq
+    value: 1
+    within_ms: 5000
+  - kind: finally
+    observation: vc.vc1.valve_energized
+    op: eq
+    value: 0

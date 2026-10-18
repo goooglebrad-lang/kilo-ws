@@ -1,0 +1,34 @@
+# SC089 — Diagnostic computer on the standalone bus: a second (diagnostic)
+# request is rejected while a terminal WC-master command is outstanding, and
+# the diagnostic traffic uses the same frame protocol.
+schema: 1
+id: SC089
+config: default
+seed: 87
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: link.init
+  - at_ms: 0
+    type: link.request
+    value: 1
+  - at_ms: 10
+    type: link.request
+    value: 0
+  - at_ms: 20
+    type: frame.pack
+    dst: 2
+    src: 0
+    session: 1
+    seq: 1
+  - at_ms: 30
+    type: frame.unpack
+assertions:
+  - kind: finally
+    observation: link.state
+    op: eq
+    value: 2
+  - kind: finally
+    observation: frame.unpack_status
+    op: eq
+    value: 0

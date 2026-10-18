@@ -8,7 +8,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 
 - **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
   `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S20).
+- **What was built so far**: `implementing.md` (S01–S21).
 - **Known limitations**: `docs/blocked-features.md`.
 
 ## Repository layout
@@ -140,8 +140,8 @@ ctest --test-dir build/host -L integration --output-on-failure     # loopback HT
 ctest --test-dir build/host -L rtos --output-on-failure            # FreeRTOS
 ```
 
-Labels: `unit`, `integration`, `rtos`. (A `scenario` label is reserved for the
-file-driven cases.) Adding a test:
+Labels: `unit`, `integration`, `rtos`, `scenario` (the file-driven cases). Adding a
+test:
 
 - C unit test → `irr_add_unit_test(<name> unit/<file>.c)` in `tests/CMakeLists.txt`.
 - C++ simulator test → `irr_add_cpp_unit_test`.
@@ -153,28 +153,44 @@ See `plans/TESTING.md` for the full matrix of which test covers which behavior.
 
 ## Test scenario editing
 
-Scenarios and fixtures are versioned YAML. Two examples exist:
-`scenarios/example_pass.yaml`, `scenarios/example_fail.yaml`.
+Scenarios and fixtures are versioned YAML. Two kinds exist:
 
-**Scenario file** (schema `1`):
+1. **Timeline examples** (`scenarios/example_pass.yaml`, `example_fail.yaml`):
+   static observation timeline (`inputs` + `assertions`) — harness demos only.
+2. **Behavioral scenarios** (`scenarios/sc*.yaml`): a timed `actions` list drives
+   the *real* `irr_pc_t` / `irr_vc_t` controller cores against the hydraulic
+   world model, and `assertions` check controller/world observations.
+
+**Behavioral scenario** (schema `1`):
 
 ```yaml
 schema: 1
-id: SC-EXAMPLE-PASS          # unique, machine-readable id
-config: default              # fixture name (configs/<name>.yaml)
-seed: 12345                  # deterministic seed
-duration_ms: 1000
-inputs:                      # timestamped external inputs
-  - at_ms: 500
-    observation: pressure_pa # must exist in the fixture's physical.observations
-    set: 150000
+id: SC028                       # unique, machine-readable id
+config: default                 # fixture name (configs/<name>.yaml)
+seed: 1
+duration_ms: 10000
+actions:                        # timed commands + fault/signal injection
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000            # microlitres
+    deadline_us: 60000000       # relative to at_ms
+    permit_us: 60000000
+  - at_ms: 1600
+    type: set
+    signal: main_pump_failed    # discrete input signal
+    value: 1
 assertions:
-  - kind: eventually_within  # always | never | eventually_within
-    observation: pressure_pa
-    op: gt                   # lt | le | eq | ge | gt
-    value: 100000
-    within_ms: 1000          # eventually_within only
+  - kind: eventually_within     # always | never | eventually_within | finally
+    observation: pc.pump_sel    # pc.* / vc.<id>.* / world.*
+    op: eq                      # lt | le | eq | ge | gt
+    value: 1
+    within_ms: 10000            # eventually_within only
 ```
+
+Action types: `pc.start/stop/renew/reset`, `vc.command/reset`, `fault.inject/clear`,
+`set`, `world.add_water`. See `plans/TESTING.md` §6 for the full observation,
+action and signal vocabulary.
 
 **Config fixture** (`configs/<name>.yaml`):
 
@@ -192,16 +208,20 @@ topology:
 profiles:
   flow_ml_per_min: 750.0
   dose_ml_per_plant: 50.0
+  ul_per_pulse: 500.0           # optional (default 500)
+  prime_ms: 1500.0              # optional (default 1500)
+  coast_ms: 1000.0              # optional (default 1000)
 physical:
   observations:
     tank_level_ml: { value: 50000, unit: ml }
     pressure_pa:   { value: 0, unit: Pa }
 ```
 
-Rules: inputs/assertions may only reference observations present in the fixture;
-duplicate IDs, unknown fields, invalid units and out-of-range values are rejected
-by the strict parser. Assertions use `always`, `never`, `eventually_within` with
-`at_ms`/`within_ms` (never ambiguous ticks). See `plans/TESTING.md` for details.
+Rules: inputs/assertions may only reference observations present in the fixture
+(or, for runtime scenarios, the `pc.*`/`vc.*`/`world.*` observations); duplicate
+IDs, unknown fields, invalid units, unknown signals and out-of-range values are
+rejected by the strict parser. Assertions use `at_ms`/`within_ms` (never ambiguous
+ticks). See `plans/TESTING.md` for details.
 
 ## Documentation index
 
@@ -214,5 +234,5 @@ by the strict parser. Assertions use `always`, `never`, `eventually_within` with
 - `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
 - `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
 - `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S20).
+- `implementing.md` — step-by-step implementation record (S01–S21).
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.

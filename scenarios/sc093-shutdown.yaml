@@ -1,0 +1,29 @@
+# SC93 — Request shutdown during operation: safe stop + durable flush before
+# READY_FOR_POWER_OFF is asserted.
+schema: 1
+id: SC093
+config: default
+seed: 49
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: maint.init
+    capacity_ul: 100000
+  - at_ms: 0
+    type: maint.poweroff
+    stop: 1
+    flush: 0
+  - at_ms: 50
+    type: maint.poweroff
+    stop: 1
+    flush: 1
+assertions:
+  - kind: eventually_within
+    observation: maint.ready_for_power_off
+    op: eq
+    value: 0
+    within_ms: 20
+  - kind: finally
+    observation: maint.ready_for_power_off
+    op: eq
+    value: 1

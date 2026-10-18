@@ -1,0 +1,35 @@
+# SC038 (VC) — Commanded close but mechanical feedback never confirms -> STUCK.
+schema: 1
+id: SC038-VC
+config: default
+seed: 20
+duration_ms: 2000
+actions:
+  - at_ms: 0
+    type: set
+    signal: vc.vc1.feedback_supported
+    value: 1
+  - at_ms: 0
+    type: set
+    signal: vc.vc1.open_feedback
+    value: 1
+  - at_ms: 0
+    type: vc.command
+    vc: vc1
+    cmd: open
+    arg_us: 5000000
+  - at_ms: 100
+    type: vc.command
+    vc: vc1
+    cmd: close
+assertions:
+  - kind: eventually_within
+    observation: vc.vc1.fault
+    op: eq
+    value: 1
+    within_ms: 1500
+  - kind: eventually_within
+    observation: vc.vc1.state
+    op: eq
+    value: 5
+    within_ms: 1500

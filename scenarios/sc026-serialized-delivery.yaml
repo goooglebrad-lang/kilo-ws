@@ -1,0 +1,41 @@
+# SC026 — Two simultaneous trunk requests are serialized with separate accounting.
+schema: 1
+id: SC026
+config: default
+seed: 21
+duration_ms: 12000
+actions:
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+assertions:
+  - kind: eventually_within
+    observation: wc.done
+    op: eq
+    value: 1
+    within_ms: 12000
+  - kind: eventually_within
+    observation: wc.volume
+    op: eq
+    value: 10000
+    within_ms: 12000
+  - kind: eventually_within
+    observation: pc.dose_complete
+    op: eq
+    value: 1
+    within_ms: 12000

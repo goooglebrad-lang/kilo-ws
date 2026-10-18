@@ -1,0 +1,40 @@
+# SC55 — Standalone PC boot with an enabled program: authority reaches AUTO
+# only after load + read-back + explicit enable.
+schema: 1
+id: SC055
+config: default
+seed: 44
+duration_ms: 200
+actions:
+  - at_ms: 0
+    type: sa.load
+    recur: daily
+    hour: 6
+    minute: 0
+    window_minutes: 30
+    volume_ul: 5000
+  - at_ms: 50
+    type: sa.readback
+    match: 1
+  - at_ms: 100
+    type: sa.enable
+  - at_ms: 150
+    type: sa.mode
+    mode: auto
+assertions:
+  - kind: finally
+    observation: sa.valid
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.enabled
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.mode
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.mode_rejected
+    op: eq
+    value: 0

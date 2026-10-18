@@ -1,0 +1,26 @@
+# SC82 — Reboot during a check: the unfinished run is marked incomplete,
+# never PASS.
+schema: 1
+id: SC082
+config: default
+seed: 59
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: check.start
+    plan: "1,2"
+  - at_ms: 50
+    type: check.record
+    id: 1
+    pass: 1
+  - at_ms: 50
+    type: check.incomplete
+assertions:
+  - kind: finally
+    observation: check.status
+    op: eq
+    value: 3
+  - kind: finally
+    observation: check.planned
+    op: eq
+    value: 2

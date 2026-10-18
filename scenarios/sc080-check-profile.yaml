@@ -1,0 +1,57 @@
+# SC080 — User starts a check profile from the WC WebUI: the full planned list
+# is retained, per-subsystem results (pass/fail/skipped/unsupported) are
+# recorded distinctly, and no skipped/unsupported check is fabricated as PASS.
+schema: 1
+id: SC080
+config: default
+seed: 75
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: check.start
+    plan: "1,2,3,4,5"
+  - at_ms: 50
+    type: check.record
+    id: 1
+    pass: 1
+  - at_ms: 50
+    type: check.record
+    id: 2
+    pass: 1
+  - at_ms: 50
+    type: check.record
+    id: 3
+    pass: 0
+  - at_ms: 50
+    type: check.record
+    id: 4
+    pass: 0
+    skipped: 1
+    supported: 1
+  - at_ms: 50
+    type: check.record
+    id: 5
+    pass: 0
+    skipped: 1
+    supported: 0
+assertions:
+  - kind: finally
+    observation: check.planned
+    op: eq
+    value: 5
+  - kind: finally
+    observation: check.results
+    op: eq
+    value: 5
+  - kind: finally
+    observation: check.pass_count
+    op: eq
+    value: 2
+  - kind: finally
+    observation: check.skipped_count
+    op: eq
+    value: 1
+  - kind: finally
+    observation: check.unsupported_count
+    op: eq
+    value: 1

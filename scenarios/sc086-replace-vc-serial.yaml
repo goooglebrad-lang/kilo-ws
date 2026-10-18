@@ -1,0 +1,67 @@
+# SC086 — Replace a VC serial: historical identity and lifetime counters are
+# preserved, calibration/revision is reset, and the replacement must be
+# explicitly re-armed before it can water.
+schema: 1
+id: SC086
+config: default
+seed: 81
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: comm.add
+    serial: 10
+    role: 1
+    address: 100
+  - at_ms: 0
+    type: comm.bind
+    serial: 10
+    destination: 0
+  - at_ms: 0
+    type: comm.arm
+    serial: 10
+  - at_ms: 0
+    type: comm.seed
+    serial: 10
+    lifetime_volume_ul: 123456
+    lifetime_cycles: 7
+  - at_ms: 10
+    type: comm.replace
+    old_serial: 10
+    new_serial: 20
+    address: 101
+  - at_ms: 20
+    type: comm.find
+    serial: 20
+assertions:
+  - kind: finally
+    observation: comm.result
+    op: eq
+    value: 1
+  - kind: finally
+    observation: comm.count
+    op: eq
+    value: 2
+  - kind: finally
+    observation: comm.serial
+    op: eq
+    value: 20
+  - kind: finally
+    observation: comm.destination
+    op: eq
+    value: 0
+  - kind: finally
+    observation: comm.armed
+    op: eq
+    value: 0
+  - kind: finally
+    observation: comm.revision
+    op: eq
+    value: 0
+  - kind: finally
+    observation: comm.lifetime_volume
+    op: eq
+    value: 123456
+  - kind: finally
+    observation: comm.lifetime_cycles
+    op: eq
+    value: 7

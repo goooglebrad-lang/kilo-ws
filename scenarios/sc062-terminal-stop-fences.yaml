@@ -1,0 +1,35 @@
+# SC062 — Terminal STOP fences a delayed START; the operation never restarts.
+schema: 1
+id: SC062
+config: default
+seed: 10
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 2000
+    type: pc.stop
+  - at_ms: 4000
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+assertions:
+  - kind: eventually_within
+    observation: pc.terminal_stopped
+    op: eq
+    value: 1
+    within_ms: 10000
+  - kind: finally
+    observation: pc.state
+    op: eq
+    value: 5
+  - kind: never
+    observation: pc.dose_complete
+    op: eq
+    value: 1

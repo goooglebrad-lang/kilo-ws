@@ -1,0 +1,38 @@
+# SC087 — Change network/feed mapping: a destination already owned by another
+# device is rejected, and the topology remains valid.
+schema: 1
+id: SC087
+config: default
+seed: 82
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: comm.add
+    serial: 10
+    role: 1
+    address: 100
+  - at_ms: 0
+    type: comm.add
+    serial: 11
+    role: 1
+    address: 101
+  - at_ms: 0
+    type: comm.bind
+    serial: 10
+    destination: 0
+  - at_ms: 10
+    type: comm.bind
+    serial: 11
+    destination: 0
+  - at_ms: 20
+    type: comm.validate
+assertions:
+  - kind: eventually_within
+    observation: comm.result
+    op: eq
+    value: 0
+    within_ms: 20
+  - kind: finally
+    observation: comm.topology_valid
+    op: eq
+    value: 1

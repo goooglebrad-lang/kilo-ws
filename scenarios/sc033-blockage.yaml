@@ -1,0 +1,27 @@
+# SC033 — Outlet blockage: high pump-outlet pressure trips the protection.
+schema: 1
+id: SC033
+config: default
+seed: 4
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 1600
+    type: set
+    signal: pressure_in_pa
+    value: 800000
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 3
+    within_ms: 10000
+  - kind: never
+    observation: pc.dose_complete
+    op: eq
+    value: 1

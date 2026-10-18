@@ -1,0 +1,27 @@
+# SC031 — Empty tank inhibits the start; the pump never runs.
+schema: 1
+id: SC031
+config: default
+seed: 3
+duration_ms: 10000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 0
+    type: set
+    signal: tank_level
+    value: 40
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 4
+    within_ms: 10000
+  - kind: never
+    observation: pc.pump_on
+    op: eq
+    value: 1

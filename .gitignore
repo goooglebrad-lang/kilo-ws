@@ -35,3 +35,8 @@ compile_commands.json
 
 # Reports and artifacts (generated evidence)
 build/reports/
+/SC*.json
+
+# Kilo local tooling state
+/.kilo/plans/
+/.kilo/agent-manager.json

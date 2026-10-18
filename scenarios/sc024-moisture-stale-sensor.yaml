@@ -1,0 +1,33 @@
+# SC024 — Missing/stale soil sensor inhibits moisture control.
+schema: 1
+id: SC024
+config: default
+seed: 39
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: moist.init
+    volume_ul: 5000
+    daily_cap_ul: 15000
+    dry_threshold: 300
+    wet_threshold: 600
+    soak_minutes: 30
+  - at_ms: 0
+    type: moist.window
+    window: 1
+  - at_ms: 0
+    type: moist.reading
+    reading: 100
+    quality: 0
+  - at_ms: 0
+    type: clock.set
+    epoch: 0
+assertions:
+  - kind: never
+    observation: moist.dose_now
+    op: eq
+    value: 1
+  - kind: finally
+    observation: moist.state
+    op: eq
+    value: 0

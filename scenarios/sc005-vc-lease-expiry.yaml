@@ -1,0 +1,22 @@
+# SC005 — Bus/CCU loss: the VC lease expires and the valve de-energizes locally.
+schema: 1
+id: SC005
+config: default
+seed: 17
+duration_ms: 4000
+actions:
+  - at_ms: 0
+    type: vc.command
+    vc: vc1
+    cmd: open
+    arg_us: 2000000
+assertions:
+  - kind: eventually_within
+    observation: vc.vc1.valve_energized
+    op: eq
+    value: 1
+    within_ms: 500
+  - kind: finally
+    observation: vc.vc1.valve_energized
+    op: eq
+    value: 0

@@ -104,6 +104,7 @@ irr_add_controller_sim_unit_test(test_pc unit/test_pc.cpp irr_pc)
 irr_add_controller_c_unit_test(test_vc unit/test_vc.c irr_vc)
 irr_add_wc_ccu_unit_test(test_wc_coordinator unit/test_wc_coordinator.cpp)
 irr_add_wc_ccu_unit_test(test_check_coordinator unit/test_check_coordinator.cpp)
+irr_add_wc_ccu_unit_test(test_watering_loop unit/test_watering_loop.cpp)
 
 # WC API integration: loopback HTTP against the real S12-S16 primitives.
 function(irr_add_wc_api_integration_test name source)
@@ -142,3 +143,19 @@ endfunction()
 irr_add_concurrent_test(test_concurrent integration/test_concurrent.c)
 
 add_subdirectory(rtos)
+
+# File-driven behavioral scenarios: each scenario YAML is registered as a CTest
+# case under the `scenario` label and run against the headless runtime
+# (real PC/VC controller cores + hydraulic world model).
+file(GLOB IRR_SCENARIOS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/scenarios/sc*.yaml")
+foreach(scenario_file ${IRR_SCENARIOS})
+    get_filename_component(scenario_name ${scenario_file} NAME_WE)
+    add_test(
+        NAME scenario_${scenario_name}
+        COMMAND $<TARGET_FILE:irrigation-sim> ${scenario_file}
+                --config-dir ${CMAKE_SOURCE_DIR}/configs
+                --workdir ${CMAKE_BINARY_DIR}/scenario-runs
+    )
+    set_tests_properties(scenario_${scenario_name} PROPERTIES LABELS "scenario")
+endforeach()
+

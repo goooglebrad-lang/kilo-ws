@@ -1,0 +1,38 @@
+# SC92 — Selected service-counter reset is audited while lifetime volume is
+# retained.
+schema: 1
+id: SC092
+config: default
+seed: 48
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: maint.init
+    capacity_ul: 100000
+  - at_ms: 0
+    type: maint.seed
+    pump_cycles: 100
+    valve_cycles: 200
+    pump_runtime_s: 3600
+    lifetime_volume_ul: 123456
+  - at_ms: 50
+    type: maint.reset_counters
+    cycles: 1
+    runtime: 1
+assertions:
+  - kind: finally
+    observation: maint.pump_cycles
+    op: eq
+    value: 0
+  - kind: finally
+    observation: maint.valve_cycles
+    op: eq
+    value: 0
+  - kind: finally
+    observation: maint.pump_runtime_s
+    op: eq
+    value: 0
+  - kind: finally
+    observation: maint.lifetime_volume_ul
+    op: eq
+    value: 123456

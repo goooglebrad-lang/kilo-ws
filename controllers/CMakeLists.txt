@@ -15,6 +15,7 @@ add_library(irr_wc_ccu STATIC
     wc/ccu/wc_coordinator.cpp
     wc/ccu/check_coordinator.cpp
     wc/ccu/check_run_c_api.cpp
+    wc/ccu/watering_loop.cpp
 )
 
 add_library(irr_wc_psu STATIC

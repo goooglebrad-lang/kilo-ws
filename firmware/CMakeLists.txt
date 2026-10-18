@@ -119,8 +119,11 @@ add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/persist.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/update.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/maintenance.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/scheduler.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/moisture.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/wc_coordinator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/check_coordinator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/watering_loop.cpp
 )
 
 target_compile_options(wc_ccu PRIVATE -mcpu=cortex-m33 -mthumb -Wall -Wextra)

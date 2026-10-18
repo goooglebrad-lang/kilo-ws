@@ -1,0 +1,35 @@
+# SC43 — Maximum self-test: four check groups recorded in one bounded run.
+schema: 1
+id: SC043
+config: default
+seed: 57
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: check.start
+    plan: "1,2,3,4"
+  - at_ms: 50
+    type: check.record
+    id: 1
+    pass: 1
+  - at_ms: 50
+    type: check.record
+    id: 2
+    pass: 1
+  - at_ms: 50
+    type: check.record
+    id: 3
+    pass: 1
+  - at_ms: 50
+    type: check.record
+    id: 4
+    pass: 1
+assertions:
+  - kind: finally
+    observation: check.planned
+    op: eq
+    value: 4
+  - kind: finally
+    observation: check.pass_count
+    op: eq
+    value: 4

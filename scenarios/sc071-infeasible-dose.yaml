@@ -1,0 +1,22 @@
+# SC071 — Dose below the pulse resolution is rejected before any actuation.
+schema: 1
+id: SC071
+config: default
+seed: 14
+duration_ms: 2000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 100
+    deadline_us: 60000000
+    permit_us: 60000000
+assertions:
+  - kind: never
+    observation: pc.state
+    op: eq
+    value: 2
+  - kind: finally
+    observation: pc.state
+    op: eq
+    value: 1

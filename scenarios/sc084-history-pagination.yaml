@@ -1,0 +1,97 @@
+# SC084 — Long history export: the ring stays bounded and cursor pagination
+# returns non-overlapping pages with correct continuation, so the data layer
+# behind the export/replay UI is correct.
+schema: 1
+id: SC084
+config: default
+seed: 96
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: hist.init
+    capacity_ul: 8
+  - at_ms: 10
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 100
+    value: 10
+  - at_ms: 20
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 101
+    value: 20
+  - at_ms: 30
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 102
+    value: 30
+  - at_ms: 40
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 103
+    value: 40
+  - at_ms: 50
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 104
+    value: 50
+  - at_ms: 60
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 105
+    value: 60
+  - at_ms: 70
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 106
+    value: 70
+  - at_ms: 80
+    type: hist.append
+    channel: 0
+    flags: 3
+    ts_epoch: 107
+    value: 80
+  - at_ms: 90
+    type: query.range
+    channel: 0
+    start_epoch: 100
+    end_epoch: 108
+    out_len: 3
+  - at_ms: 100
+    type: query.range
+    channel: 0
+    start_epoch: 100
+    end_epoch: 108
+    out_len: 3
+    cursor: 3
+  - at_ms: 110
+    type: query.range
+    channel: 0
+    start_epoch: 100
+    end_epoch: 108
+    out_len: 3
+    cursor: 6
+assertions:
+  - kind: finally
+    observation: hist.count
+    op: eq
+    value: 8
+  - kind: finally
+    observation: query.range_count
+    op: eq
+    value: 2
+  - kind: finally
+    observation: query.next_cursor
+    op: eq
+    value: 8
+  - kind: finally
+    observation: query.last_value
+    op: eq
+    value: 80

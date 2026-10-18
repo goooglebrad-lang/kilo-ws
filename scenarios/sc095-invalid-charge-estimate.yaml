@@ -1,0 +1,30 @@
+# SC095 — Invalid charge estimate / missing telemetry: an untrusted battery
+# reading is not fabricated into a battery source; with mains absent the PSU
+# reports Off (unavailable) rather than inventing a percentage.
+schema: 1
+id: SC095
+config: default
+seed: 91
+duration_ms: 20
+actions:
+  - at_ms: 0
+    type: set
+    signal: psu.mains_present
+    value: 0
+  - at_ms: 0
+    type: set
+    signal: psu.battery_mv
+    value: 9000
+  - at_ms: 0
+    type: set
+    signal: psu.battery_quality
+    value: 0
+assertions:
+  - kind: finally
+    observation: psu.source
+    op: eq
+    value: 0
+  - kind: finally
+    observation: psu.ccu_boot_enable
+    op: eq
+    value: 0

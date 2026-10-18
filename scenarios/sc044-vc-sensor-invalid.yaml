@@ -1,0 +1,27 @@
+# SC044 (VC) — Missing electrical sensor: energized VC reports SENSOR fault.
+schema: 1
+id: SC044
+config: default
+seed: 18
+duration_ms: 2000
+actions:
+  - at_ms: 0
+    type: vc.command
+    vc: vc1
+    cmd: open
+    arg_us: 5000000
+  - at_ms: 0
+    type: set
+    signal: vc.vc1.sensor_valid
+    value: 0
+assertions:
+  - kind: eventually_within
+    observation: vc.vc1.fault
+    op: eq
+    value: 3
+    within_ms: 1000
+  - kind: eventually_within
+    observation: vc.vc1.state
+    op: eq
+    value: 5
+    within_ms: 1000

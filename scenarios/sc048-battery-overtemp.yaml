@@ -1,0 +1,25 @@
+# SC48 — Overtemperature: local protection trips and latches the fault.
+schema: 1
+id: SC048
+config: default
+seed: 61
+duration_ms: 100
+actions:
+  - at_ms: 50
+    type: set
+    signal: psu.temp_mc
+    value: 80000
+assertions:
+  - kind: finally
+    observation: psu.fault
+    op: eq
+    value: 1
+  - kind: eventually_within
+    observation: psu.indicator
+    op: eq
+    value: 4
+    within_ms: 80
+  - kind: finally
+    observation: psu.rail0
+    op: eq
+    value: 0

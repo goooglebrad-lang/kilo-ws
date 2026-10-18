@@ -1,0 +1,32 @@
+# SC025 — Four-plant Pyramid portion: the group volume is delivered within one
+# pulse of tolerance (one pulse = 500 ul) and accounted exactly.
+schema: 1
+id: SC025
+config: default
+seed: 47
+duration_ms: 12000
+actions:
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 20000
+    deadline_us: 60000000
+    permit_us: 20000000
+assertions:
+  - kind: eventually_within
+    observation: wc.volume
+    op: eq
+    value: 20000
+    within_ms: 12000
+  - kind: eventually_within
+    observation: pc.lifetime_ul
+    op: ge
+    value: 20000
+    within_ms: 12000
+  - kind: finally
+    observation: pc.lifetime_ul
+    op: le
+    value: 20500

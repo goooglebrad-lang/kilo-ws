@@ -1,0 +1,28 @@
+# SC75 — Lost replies while renewals reach the device: duplicate lease
+# renewals are idempotent and never extend output.
+schema: 1
+id: SC075
+config: default
+seed: 67
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: lease.init
+  - at_ms: 0
+    type: lease.renew
+    value: 7
+  - at_ms: 50
+    type: lease.renew
+    value: 7
+  - at_ms: 100
+    type: lease.renew
+    value: 8
+assertions:
+  - kind: finally
+    observation: lease.renew_count
+    op: eq
+    value: 2
+  - kind: finally
+    observation: lease.duplicate_renew
+    op: eq
+    value: 1

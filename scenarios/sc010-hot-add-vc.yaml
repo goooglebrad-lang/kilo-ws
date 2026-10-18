@@ -1,0 +1,37 @@
+# SC010 — Hot-add VC: the new device is discovered but requires explicit
+# configuration (arming) before it can participate in watering.
+schema: 1
+id: SC010
+config: default
+seed: 84
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: comm.add
+    serial: 1
+    role: 1
+    address: 16
+  - at_ms: 0
+    type: comm.arm
+    serial: 1
+  - at_ms: 10
+    type: comm.add
+    serial: 2
+    role: 1
+    address: 17
+  - at_ms: 20
+    type: comm.find
+    serial: 2
+assertions:
+  - kind: finally
+    observation: comm.count
+    op: eq
+    value: 2
+  - kind: finally
+    observation: comm.serial
+    op: eq
+    value: 2
+  - kind: finally
+    observation: comm.armed
+    op: eq
+    value: 0

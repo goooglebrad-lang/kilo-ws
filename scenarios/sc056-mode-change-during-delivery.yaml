@@ -1,0 +1,42 @@
+# SC56 — AUTO/SLAVE/TEST change during delivery: ownership change is rejected
+# until the delivery stops.
+schema: 1
+id: SC056
+config: default
+seed: 45
+duration_ms: 200
+actions:
+  - at_ms: 0
+    type: sa.load
+    recur: daily
+    hour: 6
+    minute: 0
+    window_minutes: 30
+    volume_ul: 5000
+  - at_ms: 0
+    type: sa.readback
+    match: 1
+  - at_ms: 0
+    type: sa.enable
+  - at_ms: 50
+    type: sa.delivery
+    active: 1
+  - at_ms: 100
+    type: sa.mode
+    mode: auto
+  - at_ms: 150
+    type: sa.mode
+    mode: test
+assertions:
+  - kind: finally
+    observation: sa.mode
+    op: eq
+    value: 0
+  - kind: finally
+    observation: sa.delivery_active
+    op: eq
+    value: 1
+  - kind: finally
+    observation: sa.mode_rejected
+    op: eq
+    value: 2

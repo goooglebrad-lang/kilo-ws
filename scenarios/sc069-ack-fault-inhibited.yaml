@@ -1,0 +1,32 @@
+# SC69 — Fault acknowledged while the physical condition persists: actuation
+# remains inhibited; acknowledgement never clears the condition.
+schema: 1
+id: SC069
+config: default
+seed: 53
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: ui.init
+  - at_ms: 0
+    type: ui.fault
+    value: 1
+  - at_ms: 50
+    type: ui.ack
+assertions:
+  - kind: finally
+    observation: ui.fault
+    op: eq
+    value: 1
+  - kind: finally
+    observation: ui.acknowledged
+    op: eq
+    value: 1
+  - kind: finally
+    observation: ui.inhibited
+    op: eq
+    value: 1
+  - kind: finally
+    observation: ui.led
+    op: eq
+    value: 2

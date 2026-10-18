@@ -1,0 +1,39 @@
+# SC077 — Transient loss followed by reconnection: the link clears only, and the
+# aborted dose never resumes.
+schema: 1
+id: SC077
+config: default
+seed: 26
+duration_ms: 8000
+actions:
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+  - at_ms: 1000
+    type: wc.link
+    device: pc
+    up: 0
+  - at_ms: 3000
+    type: wc.link
+    device: pc
+    up: 1
+assertions:
+  - kind: eventually_within
+    observation: wc.aborted
+    op: eq
+    value: 1
+    within_ms: 8000
+  - kind: never
+    observation: wc.done
+    op: eq
+    value: 1
+  - kind: finally
+    observation: wc.phase
+    op: eq
+    value: 0

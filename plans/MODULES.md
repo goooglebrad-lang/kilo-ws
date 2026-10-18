@@ -178,6 +178,17 @@ no automatic hydraulic test) and `CheckRunCoordinator` (run IDs, BUSY, cancel +
 verify-stop, incomplete-on-reboot, full planned list incl. skipped/unsupported).
 C bridge in `check_run_c_api.{h,cpp}`.
 
+### Watering loop — `wc/ccu/watering_loop.{h,cpp}` (C++17)
+
+`WateringLoop` ties the schedule/moisture/manual decision primitives to the real
+`WateringCoordinator`: up to 4 plan entries (`WateringEntry`, one per destination),
+each carrying an optional `irr_recurrence_t` schedule and an optional
+`irr_moisture_config_t` campaign. `step(now_us, epoch_s, feedback, moisture,
+day_index)` claims a due schedule occurrence or dry-soil dose *only after* the
+delivery is actually enqueued (at-most-once), then advances the coordinator.
+`manualDeliver(...)` issues a one-shot request. Accessors: `entryCount`, `entry`,
+`busy`, `accounted(destination)`, `schedulesClaimed`, `dosesReleased`.
+
 ### WC API — `wc/api/wc_api.{h,c}` (C11)
 
 `/api/v1` route handlers over the real primitives: status/devices, check-runs

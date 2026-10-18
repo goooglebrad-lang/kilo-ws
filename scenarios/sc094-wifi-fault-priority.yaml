@@ -1,0 +1,39 @@
+# SC094 — WiFi credentials change with local buttons: local operation stays
+# safe — a physical fault during provisioning still inhibits actuation and
+# takes LED priority over the provisioning pattern.
+schema: 1
+id: SC094
+config: default
+seed: 88
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: ui.init
+  - at_ms: 0
+    type: ui.set
+    field: provisioning
+    value: 1
+  - at_ms: 0
+    type: ui.set
+    field: wifi_connected
+    value: 0
+  - at_ms: 10
+    type: ui.fault
+    value: 1
+assertions:
+  - kind: finally
+    observation: ui.fault
+    op: eq
+    value: 1
+  - kind: finally
+    observation: ui.provisioning
+    op: eq
+    value: 1
+  - kind: finally
+    observation: ui.inhibited
+    op: eq
+    value: 1
+  - kind: finally
+    observation: ui.led
+    op: eq
+    value: 2

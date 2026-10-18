@@ -23,7 +23,7 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 | --- | --- | --- |
 | `irr_shared_c` | C11 | `shared/comm`, `shared/data`, `shared/control`, `shared/net` |
 | `irr_pc`, `irr_vc` | C11 | `controllers/pc`, `controllers/vc` |
-| `irr_wc_ccu` | C++17 | `wc_coordinator`, `check_coordinator`, `check_run_c_api` |
+| `irr_wc_ccu` | C++17 | `wc_coordinator`, `check_coordinator`, `check_run_c_api`, `watering_loop` |
 | `irr_wc_psu` | C++17 | `psu_controller` |
 | `irr_wc_api` | C11 | `wc/api/wc_api.c` (links `irr_wc_ccu` for the C bridge) |
 | `irr_host` | C | `sim/core/engine.c` |

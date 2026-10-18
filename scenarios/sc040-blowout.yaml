@@ -1,0 +1,30 @@
+# SC40 — Blow-out with air setup: bounded maintenance, no dose accounting.
+schema: 1
+id: SC040
+config: default
+seed: 43
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: maint.init
+    capacity_ul: 100000
+  - at_ms: 0
+    type: maint.begin
+    op: blowout
+    limit_ul: 50000
+  - at_ms: 50
+    type: maint.apply
+    volume_ul: 50000
+assertions:
+  - kind: finally
+    observation: maint.commissioned_ul
+    op: eq
+    value: 0
+  - kind: finally
+    observation: maint.lifetime_consumed_ul
+    op: eq
+    value: 0
+  - kind: finally
+    observation: maint.op_applied_ul
+    op: eq
+    value: 50000

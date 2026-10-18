@@ -1,0 +1,35 @@
+# SC068 — A flow sensor fails during a Trunk delivery: the affected operation
+# stops locally within its deadline and never claims a successful volume.
+schema: 1
+id: SC068
+config: default
+seed: 71
+duration_ms: 12000
+actions:
+  - at_ms: 0
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 10000
+    deadline_us: 60000000
+    permit_us: 20000000
+  - at_ms: 2500
+    type: set
+    signal: flow_sensor_ok
+    value: 0
+assertions:
+  - kind: eventually_within
+    observation: pc.fault
+    op: eq
+    value: 8
+    within_ms: 12000
+  - kind: never
+    observation: pc.dose_complete
+    op: eq
+    value: 1
+  - kind: finally
+    observation: pc.pump_on
+    op: eq
+    value: 0

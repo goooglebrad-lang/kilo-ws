@@ -129,6 +129,7 @@ static void test_terminal_stop_fences_restart(void)
     in.flow_lps = mk(0, -3, IRR_QUALITY_VALID);
     irr_pc_step(&pc, &in, &out);
     TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, out.state);
+    TEST_ASSERT_FALSE(out.dose_complete); /* stopped before target (SC062) */
 
     /* A stale START after terminal stop is fenced (SC62). */
     TEST_ASSERT_FALSE(irr_pc_start(&pc, &o, COAST_US + 1));

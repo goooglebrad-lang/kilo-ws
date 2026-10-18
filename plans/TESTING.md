@@ -11,7 +11,7 @@ headless YAML scenario runner for behavioral cases.
 | `unit` | per-module C/C++ unit tests | `tests/unit/test_<module>` |
 | `integration` | loopback HTTP integration | `tests/integration/test_{wc_api,sim_api,concurrent}` |
 | `rtos` | FreeRTOS POSIX integration | `tests/rtos/rtos_{smoke,progress,overflow,stall}` |
-| `scenario` | (reserved) file-driven YAML cases | `irrigation-sim` + `scenarios/*.yaml` |
+| `scenario` | file-driven YAML cases (drive the real PC/VC cores) | `irrigation-sim` + `scenarios/sc*.yaml` |
 
 Run everything:
 
@@ -72,6 +72,170 @@ software heartbeat monitor for stall detection.
 Scenario and fixture schemas are versioned (`schema: 1`) and parsed strictly
 (unknown fields, duplicate IDs, bad references and units are rejected).
 
+There are two kinds of scenario:
+
+- **Timeline scenarios** (no `actions`): the runner builds a static observation
+  timeline from the fixture's `physical.observations` plus `inputs`, and checks
+  `assertions`. These are harness demonstrations only.
+- **Runtime scenarios** (with `actions`): the runner instantiates the *real*
+  `irr_pc_t` / `irr_vc_t` controller cores and the hydraulic world model, applies
+  the timed `actions`, and steps the system 1 ms at a time. Assertions reference
+  controller/world **observations** below. This is how behavioral acceptance
+  cases are expressed.
+
+### Runtime observations
+
+| Group | Names |
+| --- | --- |
+| `pc.` | `state`, `fault`, `pump_on`, `valve_open`, `pump_sel`, `dose_ul`, `dose_pulses`, `lifetime_pulses`, `lifetime_ul`, `dose_complete`, `stop_verified`, `resource_locked`, `needs_manual_intervention`, `fault_latched`, `terminal_stopped` |
+| `vc.<id>.` | `state`, `fault`, `valve_energized`, `valve_open`, `lease_active`, `mechanical_open`, `mechanical_mismatch`, `cycles_this_boot` |
+| `wc.` | `phase`, `active`, `done`, `aborted`, `volume` |
+| `sched.` | `due`, `missed_count`, `occ_epoch`, `window_close`, `last_claimed` |
+| `moist.` | `state`, `dose_now`, `reserved_ul`, `doses_today` |
+| `sa.` | `mode`, `valid`, `enabled`, `count`, `delivery_active`, `mode_rejected` |
+| `maint.` | `op`, `available_ul`, `commissioned_ul`, `lifetime_consumed_ul`, `op_applied_ul`, `empty_tank`, `ready_for_power_off`, `pump_cycles`, `valve_cycles`, `pump_runtime_s`, `lifetime_volume_ul` |
+| `cal.` | `dry_permille`, `wet_permille`, `max_pressure_pa`, `dose_ul`, `revision`, `rejected` |
+| `ui.` | `fault`, `acknowledged`, `inhibited`, `led`, `running`, `ready`, `provisioning` |
+| `boot.` | `ready`, `count`, `finalized`, `pass_count`, `fail_count`, `degraded_count` |
+| `check.` | `status`, `running`, `planned`, `results`, `pass_count`, `skipped_count`, `unsupported_count`, `busy_rejected` |
+| `psu.` | `source`, `fault`, `indicator`, `ccu_boot_enable`, `rail0`, `rail1`, `rail2`, `rail3` |
+| `store.` | `last_commit`, `active_slot`, `recovered`, `commit_result` |
+| `disc.` | `status`, `assigned`, `duplicate_count` |
+| `lease.` | `last_lease_id`, `have_lease`, `renew_count`, `duplicate_renew` |
+| `link.` | `state`, `rx_result`, `stats_stale`, `stats_duplicate` |
+| `frame.` | `pack_status`, `unpack_status`, `is_for` |
+| `hist.` | `count`, `capacity`, `evicted`, `gaps`, `next_seq` |
+| `update.` | `state`, `received`, `in_progress`, `role`, `role_updatable` |
+| `query.` | `buckets`, `count`, `min`, `max`, `gaps`, `uncertain`, `range_count`, `next_cursor`, `first_value`, `last_value` |
+| `comm.` | `count`, `result`, `topology_valid`, `serial`, `role`, `destination`, `armed`, `revision`, `lifetime_volume`, `lifetime_cycles` |
+| `sup.` | `permit_result` |
+| `rev.` | `revision`, `armed`, `commit_result`, `reconciled` |
+| `loop.` | `entry_count`, `schedules_claimed`, `doses_released` |
+| `world.` | `tank_ml`, `outflow_ul`, `pulses` |
+
+State/fault values are the controller enum ints (e.g. PC `state`: 0 OFF, 1 IDLE,
+2 PRIMING, 3 DELIVERING, 4 COASTING, 5 STOPPED, 6 FAULT). WC `phase`: 0 Idle,
+1 PrepareVc, 2 AwaitVcAck, 3 StartPc, 4 Delivering, 5 StopRequested, 6 Isolating,
+7 Done, 8 Aborted.
+
+### Actions (each has `at_ms`)
+
+| `type` | Fields | Effect |
+| --- | --- | --- |
+| `pc.start` | `valve`, `volume_ul`, `deadline_us`, `permit_us` | start a delivery order (`*_us` are relative to `at_ms`) |
+| `pc.stop` / `pc.reset` | — | terminal stop / re-arm to IDLE |
+| `pc.renew` | `renew_us` | extend the permit (`renew_us` relative to `at_ms`) |
+| `vc.command` | `vc`, `cmd` (`open`/`close`/`renew`/`stop`/`identify`), `arg_us` | addressed VC command (`arg_us` = lease) |
+| `vc.reset` | `vc` | re-arm a VC from FAULT |
+| `fault.inject` / `fault.clear` | `scope` (`electrical`/`hydraulic`/`communication`/`storage`), `id` | world fault injection |
+| `set` | `signal`, `value` | override a discrete input signal (see below) |
+| `world.add_water` | `ml` | refill the tank |
+| `wc.enqueue` | `destination`, `vc`, `pc`, `valve`, `volume_ul`, `deadline_us`, `permit_us` | enqueue a WC delivery request |
+| `wc.link` | `device`, `up` | set a device link up (`1`) / down (`0`) |
+| `wc.abort` | — | manual WC delivery abort |
+| `wc.inhibit` | `destination` | inhibit a destination (uncertain isolation) |
+| `clock.set` | `epoch` | set the virtual calendar clock (UTC epoch s) |
+| `clock.advance` | `seconds` | advance the calendar clock by seconds |
+| `sched.init` | `recur` (`daily`/`weekly`/`n_days`), `hour`, `minute`, `window_minutes`, `weekday_mask?`, `n_days?`, `anchor_epoch?` | initialize the recurrence scheduler |
+| `sched.claim` | — | claim the currently-due occurrence |
+| `sched.advance` | — | advance the scheduler, counting missed occurrences |
+| `moist.init` | `volume_ul`, `daily_cap_ul`, `dry_threshold`, `wet_threshold`, `soak_minutes` | initialize the moisture campaign |
+| `moist.reading` | `reading`, `quality?` (2 valid/1 stale/0 invalid) | set the soil moisture reading |
+| `moist.window` | `window` (1 open / 0 closed) | open/close the watering window |
+| `moist.record` | — | record a released dose (uses the last `dose_now` volume) |
+| `clock.valid` | `value` | set the RTC validity flag (0 invalid, 1 valid) |
+| `sa.load` | `recur`, `hour`, `minute`, `window_minutes`, `volume_ul`, `weekday_mask?`, `n_days?`, `anchor_epoch?` | load a single-entry standalone program |
+| `sa.readback` | `match?` (1 match / 0 mismatch) | read-back verify the loaded program |
+| `sa.enable` / `sa.disable` | — | enable/disable standalone authority |
+| `sa.mode` | `mode` (`slave`/`auto`/`test`) | change AUTO/SLAVE/TEST mode |
+| `sa.delivery` | `active` (1/0) | mark delivery started/stopped |
+| `maint.init` | `capacity_ul` | initialize maintenance state |
+| `maint.set_available` | `volume_ul` | set the available tank volume (initial state) |
+| `maint.begin` | `op` (`fill`/`blowout`), `limit_ul` | begin a bounded fill/blow-out |
+| `maint.apply` | `volume_ul` | apply a bounded volume |
+| `maint.end` | — | end the maintenance operation |
+| `maint.refill` | `volume_ul` | tank refill (reconcile + clear empty fault) |
+| `maint.record` | `volume_ul` | record consumed water |
+| `maint.seed` | `pump_cycles`, `valve_cycles`, `pump_runtime_s`, `lifetime_volume_ul` | seed service counters |
+| `maint.reset_counters` | `cycles?`, `runtime?` | selected service-counter reset |
+| `maint.poweroff` | `stop?`, `flush?` | ready-for-power-off |
+| `maint.set_empty` | `value` | set the empty-tank fault flag |
+| `sched.restore` | `epoch` | restore a persisted scheduler claim (reboot) |
+| `moist.restore` | `reserved_ul`, `day_index`, `state`, `soak_epoch`, `doses` | restore durable moisture state (reboot) |
+| `cal.init` | — | initialize calibration setpoints |
+| `cal.set` | `field` (`dry`/`wet`/`max_pressure`/`dose`), `value` | apply a validated calibration edit |
+| `ui.init` | — | initialize local UI state |
+| `ui.fault` | `value` | report the physical fault condition |
+| `ui.ack` | — | acknowledge the fault |
+| `ui.set` | `field` (`running`/`ready`/`provisioning`/`wifi_connected`/`url_available`), `value` | set a local UI flag |
+| `boot.add` | `id`, `deadline_us`, `dependency?`, `blocking?` | add a boot integrity check |
+| `boot.start` | — | start boot integrity |
+| `boot.record` | `id`, `pass` | record a boot check result |
+| `boot.finalize` | — | finalize boot integrity (resolve timeouts/dependencies) |
+| `check.start` | `plan` (comma-separated ids) | start a manual check-run |
+| `check.record` | `id`, `pass`, `skipped?`, `supported?` | record a check-run result |
+| `check.cancel` | — | request check-run cancellation |
+| `check.verify` | — | verify outputs stopped (release ownership) |
+| `check.incomplete` | — | mark the running run incomplete (reboot) |
+| `store.init` | — | initialize the two-slot config store (FRAM) |
+| `store.commit` | `value` (version) | commit a config generation |
+| `store.recover` | — | recover the last valid generation |
+| `store.fault` | `field` (`tear_write_after`/`fail_erase_off`/`fail_write_off`), `value` | inject a media fault |
+| `store.corrupt` | — | corrupt both config slots |
+| `disc.add` | `value` (serial) | add a device to discovery |
+| `disc.assign` | — | run serial-based address assignment |
+| `lease.init` | — | initialize the idempotent lease |
+| `lease.renew` | `value` (lease id) | renew the lease |
+| `link.init` | — | initialize the link supervisor |
+| `link.request` | `value` (terminal 0/1) | issue a link request |
+| `link.accept` | `session`, `seq` | accept an incoming response |
+| `link.new_session` | — | bump the session (reboot/rekey) |
+| `frame.pack` | `dst`, `src`, `session`, `seq` | pack a link frame |
+| `frame.unpack` | — | unpack the stored frame |
+| `frame.corrupt` | `value` (byte offset) | corrupt a byte of the stored frame |
+| `frame.truncate` | `value` (length) | truncate the stored frame |
+| `frame.is_for` | `value` (addr) | test address match |
+| `hist.init` | `capacity_ul` (ring slots) | initialize the bounded ring history |
+| `hist.append` | `channel`, `flags`, `ts_epoch`, `value` | append a sample (assigns next seq) |
+| `hist.recover` | — | recover the ring from the medium |
+| `hist.fault` | `field` (`tear_write_after`/`fail_write_off`/`fail_read_off`), `value` (offset) | inject a media fault |
+| `update.init` | `role`, `updatable` | initialize the update workflow |
+| `update.maintenance` | `value` (held) | declare maintenance ownership |
+| `update.begin` | `role`, `version`, `length`, `hash` | begin a chunked image transfer |
+| `update.chunk` | `len`, `value` (byte pattern seed) | stage the next chunk |
+| `update.finalize` | — | verify length + content hash |
+| `update.activate` | — | commit activation |
+| `update.reject` | — | discard the staged image |
+| `update.recover` | — | reload durable progress |
+| `update.fault` | `field` (`tear_write_after`/`fail_write_off`), `value` (offset) | inject a media fault |
+| `query.aggregate` | `channel` (255 = any), `start_epoch`, `end_epoch`, `bucket_sec` | bucket aggregation over the ring |
+| `query.range` | `channel`, `start_epoch`, `end_epoch`, `out_len`, `cursor` | cursor-paginated range query |
+| `comm.add` | `serial`, `role` (0 PC/1 VC/2 PSU/3 CCU), `address` | add a device |
+| `comm.bind` | `serial`, `destination` | bind a serial to a destination |
+| `comm.replace` | `old_serial`, `new_serial`, `address` | replace a serial (preserves history) |
+| `comm.arm` / `comm.disarm` | `serial` | arm / disarm |
+| `comm.find` | `serial` | select a device for observation |
+| `comm.validate` | — | validate topology |
+| `comm.seed` | `serial`, `lifetime_volume_ul`, `lifetime_cycles` | seed lifetime counters |
+| `sup.link` | `serial`, `up` | set device link up/down |
+| `sup.lease` | `serial`, `expiry_us` | set device lease expiry |
+| `sup.permit` | `serial`, `pc_permit_us`, `margin_us` | test the permit inequality |
+| `rev.init` | — | initialize revision staging |
+| `rev.stage` | `version` (revision), `updatable` (armed) | stage a revision |
+| `rev.commit` | — | commit + reconcile |
+| `rev.unarm` | — | safe unarmed fallback |
+| `rev.fault` | `field` (`tear_write_after`/`fail_write_off`), `value` (offset) | inject a media fault |
+| `loop.init` | — | enable the end-to-end watering loop |
+| `loop.add` | `destination`, `vc`, `pc`, `volume_ul`, `deadline_us`, `permit_us`, `schedule_enabled`, `recur`/`hour`/`minute`/`window_minutes`, `moisture_enabled`, `dose_ul`/`dry_threshold`/`wet_threshold`/`soak_minutes`/`daily_cap_ul` | add a schedule/moisture plan entry |
+| `loop.manual` | `destination`, `vc`, `pc`, `volume_ul`, `deadline_us`, `permit_us` | manual one-shot delivery |
+
+`set` signals: `pressure_in_pa`, `pressure_out_pa`, `flow_lps`, `tank_level`,
+`enclosure_wet`, `main_pump_failed`, `reserve_pump_failed`,
+`reserve_pump_installed`, `flow_sensor_ok`, `isolation_available`,
+`isolation_verified`, `vc_open`, `valve_open_feedback`, `standalone_mode`,
+per-VC `vc.<id>.<feedback_supported|open_feedback|closed_feedback|coil_ok|supply_ok|sensor_valid>`,
+and per-PSU `psu.<mains_present|ccu_heartbeat|battery_mv|temp_mc|shutdown_requested|update_in_progress|pc_externally_powered|rail_quality|temp_quality|battery_quality>`.
+
 ### Scenario (`scenarios/*.yaml`)
 
 ```yaml
@@ -80,17 +244,28 @@ id: SC-<unique-id>
 config: <fixture-name>      # configs/<name>.yaml
 seed: <uint64>
 duration_ms: <int>
-inputs:
-  - at_ms: <int>
-    observation: <name>     # must exist in fixture physical.observations
-    set: <int>
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 50000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 1600
+    type: set
+    signal: main_pump_failed
+    value: 1
 assertions:
-  - kind: always | never | eventually_within
+  - kind: always | never | eventually_within | finally
     observation: <name>
     op: lt | le | eq | ge | gt
     value: <int>
     within_ms: <int>        # eventually_within only
 ```
+
+Assertion kinds: `always`/`never` hold across every sample, `eventually_within`
+holds once before `within_ms`, and `finally` checks the value at the end of the
+run.
 
 ### Config fixture (`configs/*.yaml`)
 
@@ -103,6 +278,9 @@ topology:
 profiles:
   flow_ml_per_min: <double>
   dose_ml_per_plant: <double>
+  ul_per_pulse: <double>     # optional; default 500
+  prime_ms: <double>         # optional; default 1500
+  coast_ms: <double>         # optional; default 1000
 physical:
   observations:
     <name>: { value: <int>, unit: <unit> }
@@ -112,7 +290,8 @@ physical:
 
 ```sh
 ./build/host/bin/irrigation-sim scenarios/example_pass.yaml
-./build/host/bin/irrigation-sim scenarios/example_pass.yaml --config-dir configs --workdir /tmp/run
+./build/host/bin/irrigation-sim scenarios/sc028-reserve-once.yaml --config-dir configs --workdir /tmp/run
+ctest --test-dir build/host -L scenario --output-on-failure   # all scenario cases
 ```
 
 Exit codes: `0` pass, `1` assertion failure, `2` schema/parse error. The report

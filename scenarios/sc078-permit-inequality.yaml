@@ -1,0 +1,42 @@
+# SC078 — Maximum bus load / asymmetric clock drift: the permit inequality is
+# enforced — a too-short confirmed VC lease rejects the PC permit, and only a
+# lease exceeding the PC permit plus stop/clock margins is allowed.
+schema: 1
+id: SC078
+config: default
+seed: 85
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: comm.add
+    serial: 1
+    role: 1
+    address: 100
+  - at_ms: 0
+    type: sup.lease
+    serial: 1
+    expiry_us: 3000
+  - at_ms: 0
+    type: sup.permit
+    serial: 1
+    pc_permit_us: 3000
+    margin_us: 1000
+  - at_ms: 10
+    type: sup.lease
+    serial: 1
+    expiry_us: 100000
+  - at_ms: 10
+    type: sup.permit
+    serial: 1
+    pc_permit_us: 3000
+    margin_us: 1000
+assertions:
+  - kind: eventually_within
+    observation: sup.permit_result
+    op: eq
+    value: 0
+    within_ms: 10
+  - kind: finally
+    observation: sup.permit_result
+    op: eq
+    value: 1

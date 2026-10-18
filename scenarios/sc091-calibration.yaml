@@ -1,0 +1,39 @@
+# SC91 — Edit calibration/setpoints: valid changes commit with a monotonic
+# revision; infeasible/out-of-order edits are rejected.
+schema: 1
+id: SC091
+config: default
+seed: 52
+duration_ms: 150
+actions:
+  - at_ms: 0
+    type: cal.init
+  - at_ms: 0
+    type: cal.set
+    field: dry
+    value: 700
+  - at_ms: 50
+    type: cal.set
+    field: dry
+    value: 250
+  - at_ms: 100
+    type: cal.set
+    field: dose
+    value: 8000
+assertions:
+  - kind: finally
+    observation: cal.revision
+    op: eq
+    value: 2
+  - kind: finally
+    observation: cal.dry_permille
+    op: eq
+    value: 250
+  - kind: finally
+    observation: cal.dose_ul
+    op: eq
+    value: 8000
+  - kind: finally
+    observation: cal.rejected
+    op: eq
+    value: 1

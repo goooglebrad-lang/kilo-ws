@@ -1,0 +1,24 @@
+# SC02 — Corrupt control frame: no actuation; the CRC error is detected and
+# the frame is rejected.
+schema: 1
+id: SC002
+config: default
+seed: 69
+duration_ms: 100
+actions:
+  - at_ms: 0
+    type: frame.pack
+    dst: 1
+    src: 0
+    session: 1
+    seq: 1
+  - at_ms: 10
+    type: frame.corrupt
+    value: 2
+  - at_ms: 20
+    type: frame.unpack
+assertions:
+  - kind: finally
+    observation: frame.unpack_status
+    op: eq
+    value: 3

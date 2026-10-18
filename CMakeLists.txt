@@ -25,6 +25,26 @@ option(IRR_WARNINGS_AS_ERRORS "Treat project-code warnings as errors" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+# Third-party dependencies are vendored into third_party/ and committed to git.
+# Pointing FetchContent at these local sources makes builds offline and
+# reproducible (no network fetch on configure). The variable names are the
+# uppercased FetchContent_Declare() names.
+set(IRR_THIRD_PARTY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+
+set(FETCHCONTENT_SOURCE_DIR_UNITY                "${IRR_THIRD_PARTY_DIR}/unity")
+set(FETCHCONTENT_SOURCE_DIR_YAML_CPP             "${IRR_THIRD_PARTY_DIR}/yaml-cpp")
+set(FETCHCONTENT_SOURCE_DIR_FREERTOS_KERNEL      "${IRR_THIRD_PARTY_DIR}/freertos-kernel")
+set(FETCHCONTENT_SOURCE_DIR_FREERTOS_KERNEL_RTOS "${IRR_THIRD_PARTY_DIR}/freertos-kernel")
+
+foreach(_irr_dep IN ITEMS UNITY YAML_CPP FREERTOS_KERNEL FREERTOS_KERNEL_RTOS)
+    if(NOT EXISTS "${FETCHCONTENT_SOURCE_DIR_${_irr_dep}}")
+        message(FATAL_ERROR
+            "Vendored dependency '${_irr_dep}' is missing at "
+            "${FETCHCONTENT_SOURCE_DIR_${_irr_dep}} (run: git submodule update --init, "
+            "or restore third_party/).")
+    endif()
+endforeach()
+
 # Cross-compiled firmware builds are a separate build directory configured with
 # -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi.cmake. The host build
 # below is skipped in that case.

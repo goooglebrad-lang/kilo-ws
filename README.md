@@ -37,8 +37,9 @@ ctest --test-dir build/host --output-on-failure --no-tests=error
 ```
 
 Requirements: Linux, CMake 3.20+, a C11/C++17 compiler (GCC or Clang), Make or
-Ninja, and network access on first configure (FetchContent downloads pinned
-FreeRTOS V11.1.0 and yaml-cpp 0.8.0).
+Ninja. No network access is needed: the third-party dependencies (Unity v2.6.1,
+yaml-cpp 0.8.0, FreeRTOS V11.1.0) are vendored under `third_party/` and consumed
+via `FETCHCONTENT_SOURCE_DIR_*` overrides.
 
 ## Manual execution
 

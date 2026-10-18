@@ -15,6 +15,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/jbeder/yaml-cpp.git
     GIT_TAG        ${IRR_YAMLCPP_VERSION}
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  sed -i "s/cmake_minimum_required(VERSION 3.4)/cmake_minimum_required(VERSION 3.10)/" CMakeLists.txt
 )
 FetchContent_MakeAvailable(yaml_cpp)
 

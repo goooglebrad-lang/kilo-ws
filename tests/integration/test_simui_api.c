@@ -1,0 +1,276 @@
+#define _DEFAULT_SOURCE 1
+
+#include "unity.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "hal/host/socket.h"
+#include "sim/api/sim_api.h"
+#include "shared/net/http.h"
+
+void setUp(void) {}
+void tearDown(void) {}
+
+#define TEST_PORT 18082
+
+static void *server_thread(void *arg)
+{
+    (void)arg;
+    size_t route_count = 0;
+    const irr_http_route_t *routes = irr_sim_api_routes(&route_count);
+    int lfd = irr_socket_listen(TEST_PORT);
+    if (lfd < 0) {
+        return (void *)1;
+    }
+    for (;;) {
+        int cfd = irr_socket_accept(lfd);
+        if (cfd < 0) {
+            continue;
+        }
+        irr_http_stream_t stream;
+        irr_socket_stream_init(&stream, cfd);
+        irr_http_request_t req;
+        (void)irr_http_serve(&stream, &req, routes, route_count);
+        irr_socket_close(cfd);
+    }
+}
+
+static size_t raw_request(const char *text, uint8_t *out, size_t cap)
+{
+    int fd = irr_socket_connect(TEST_PORT);
+    TEST_ASSERT_TRUE(fd >= 0);
+    size_t tl = strlen(text);
+    size_t off = 0;
+    while (off < tl) {
+        ssize_t n = send(fd, text + off, tl - off, 0);
+        TEST_ASSERT_TRUE(n > 0);
+        off += (size_t)n;
+    }
+    size_t total = 0;
+    for (;;) {
+        ssize_t n = recv(fd, out + total, cap - total - 1u, 0);
+        if (n <= 0) {
+            break;
+        }
+        total += (size_t)n;
+        if (total >= cap - 1u) {
+            break;
+        }
+    }
+    out[total] = '\0';
+    irr_socket_close(fd);
+    return total;
+}
+
+static size_t get(const char *path, uint8_t *out, size_t cap)
+{
+    char req[512];
+    snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", path);
+    return raw_request(req, out, cap);
+}
+
+static size_t post(const char *path, const char *body, uint8_t *out, size_t cap)
+{
+    char req[8192];
+    snprintf(req, sizeof(req),
+             "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             path, strlen(body), body);
+    return raw_request(req, out, cap);
+}
+
+static void reset_topo(void)
+{
+    uint8_t out[512];
+    (void)post("/api/v1/control", "{\"action\":\"reset\"}", out, sizeof(out));
+}
+
+static void test_topology_shape(void)
+{
+    reset_topo();
+    uint8_t out[65536];
+    size_t n = get("/api/v1/topology", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"physical_sim\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"wc\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pcs\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"lines\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"vcs\""));
+}
+
+static void test_settings_roundtrip(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    size_t n = post("/api/v1/topology/settings", "{\"physical_sim\":false}",
+                    out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"physical_sim\":false"));
+}
+
+static void test_wc_mutation(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    size_t n = post("/api/v1/topology/wc", "{\"tank_water_ml\":12345}",
+                    out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"wc\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"tank_water_ml\":12345"));
+}
+
+static void test_pc_mutation(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    size_t n = post("/api/v1/topology/pc", "{\"pc\":1,\"pump_on\":true}",
+                    out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pc\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pump_on\":true"));
+}
+
+static void test_line_mutation(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    size_t n = post("/api/v1/topology/line",
+                    "{\"pc\":1,\"line\":1,\"valve_open\":true}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"line\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"valve_open\":true"));
+}
+
+static void test_vc_mutation(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    size_t n = post("/api/v1/topology/vc",
+                    "{\"pc\":1,\"line\":1,\"vc\":1,\"moisture_pct\":42}",
+                    out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"vc\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"moisture_pct\":42"));
+}
+
+static void test_vc_add_remove_renumber(void)
+{
+    reset_topo();
+    uint8_t out[512];
+
+    /* line 4 starts empty: add yields id 1 */
+    (void)post("/api/v1/topology/vc/add", "{\"pc\":1,\"line\":4}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":1"));
+
+    /* remove the first VC from line 1 (default 2 VCs) */
+    (void)post("/api/v1/topology/vc/remove", "{\"pc\":1,\"line\":1,\"vc\":1}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
+
+    /* former vc 2 is now vc 1 */
+    (void)post("/api/v1/topology/vc",
+               "{\"pc\":1,\"line\":1,\"vc\":1,\"moisture_pct\":55}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+
+    /* vc 2 no longer exists */
+    (void)post("/api/v1/topology/vc",
+               "{\"pc\":1,\"line\":1,\"vc\":2,\"moisture_pct\":55}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+}
+
+static void test_vc_bound_30(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    for (int i = 0; i < 30; i++) {
+        (void)post("/api/v1/topology/vc/add", "{\"pc\":1,\"line\":4}",
+                   out, sizeof(out));
+    }
+    (void)post("/api/v1/topology/vc/add", "{\"pc\":1,\"line\":4}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_unknown_ids_404(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    (void)post("/api/v1/topology/pc", "{\"pc\":9,\"pump_on\":true}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    (void)post("/api/v1/topology/line", "{\"pc\":1,\"line\":5,\"valve_open\":true}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    (void)post("/api/v1/topology/vc",
+               "{\"pc\":1,\"line\":1,\"vc\":99,\"moisture_pct\":1}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+}
+
+static void test_malformed_400(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    (void)post("/api/v1/topology/settings", "{\"bogus\":true}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_save_load_roundtrip(void)
+{
+    reset_topo();
+    uint8_t out[512];
+
+    (void)post("/api/v1/topology/settings", "{\"physical_sim\":false}",
+               out, sizeof(out));
+    (void)post("/api/v1/topology/save", "{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
+
+    /* mutate in-memory away from the saved state */
+    (void)post("/api/v1/topology/settings", "{\"physical_sim\":true}",
+               out, sizeof(out));
+
+    (void)post("/api/v1/topology/load", "{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
+
+    uint8_t topo[65536];
+    (void)get("/api/v1/topology", topo, sizeof(topo));
+    TEST_ASSERT_NOT_NULL(strstr((char *)topo, "\"physical_sim\":false"));
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+
+    char fixture[128];
+    snprintf(fixture, sizeof(fixture), "/tmp/irr_simui_%d.json", (int)getpid());
+    unlink(fixture); /* ensure a fresh default-topology start */
+    irr_sim_api_set_fixture_path(fixture);
+    irr_sim_api_init();
+
+    pthread_t tid;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&tid, NULL, server_thread, NULL));
+    usleep(200000);
+
+    RUN_TEST(test_topology_shape);
+    RUN_TEST(test_settings_roundtrip);
+    RUN_TEST(test_wc_mutation);
+    RUN_TEST(test_pc_mutation);
+    RUN_TEST(test_line_mutation);
+    RUN_TEST(test_vc_mutation);
+    RUN_TEST(test_vc_add_remove_renumber);
+    RUN_TEST(test_vc_bound_30);
+    RUN_TEST(test_unknown_ids_404);
+    RUN_TEST(test_malformed_400);
+    RUN_TEST(test_save_load_roundtrip);
+
+    unlink(fixture);
+    return UNITY_END();
+}

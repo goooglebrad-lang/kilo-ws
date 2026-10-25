@@ -10,51 +10,37 @@
 <header>
   <h1>Simulator</h1>
   <p id="status-line" role="status">Connecting…</p>
+  <div id="toolbar" role="toolbar" aria-label="Simulation controls">
+    <button id="c-pause" type="button">Pause</button>
+    <button id="c-resume" type="button">Resume</button>
+    <button id="c-step" type="button">Step</button>
+    <button id="c-reset" type="button">Reset</button>
+    <label class="toolbar-field">Speed
+      <input id="c-speed" type="number" min="0.1" step="0.1" value="1">
+    </label>
+    <label class="toolbar-field">
+      <input id="t-physical" type="checkbox" checked> Physical sim
+    </label>
+    <button id="t-save" type="button">Save</button>
+    <button id="t-load" type="button">Load</button>
+    <button id="s-run" type="button">Run scenario</button>
+    <span id="engine-status" role="status"></span>
+  </div>
 </header>
 
-<main>
-  <section aria-labelledby="h-world">
-    <h2 id="h-world">Ground truth</h2>
-    <dl id="world"></dl>
-    <form id="world-form">
-      <label for="w-add">Add water (ml)</label>
-      <input id="w-add" type="number" value="500">
-      <button type="submit">Apply</button>
-    </form>
-  </section>
+<div id="layout">
+  <aside id="tree" aria-labelledby="h-tree">
+    <h2 id="h-tree">Devices</h2>
+  </aside>
+  <main id="properties" aria-labelledby="h-properties">
+    <h2 id="h-properties">Properties</h2>
+    <p class="placeholder">Select a device to view its properties.</p>
+  </main>
+</div>
 
-  <section aria-labelledby="h-faults">
-    <h2 id="h-faults">Faults</h2>
-    <form id="fault-form">
-      <label for="f-scope">Scope</label>
-      <input id="f-scope" type="number" value="1" min="0" max="3">
-      <label for="f-id">ID</label>
-      <input id="f-id" type="number" value="1" min="0" max="7">
-      <label for="f-active">Active</label>
-      <input id="f-active" type="checkbox" checked>
-      <button type="submit">Set fault</button>
-    </form>
-    <p id="fault-status" role="status"></p>
-  </section>
-
-  <section aria-labelledby="h-control">
-    <h2 id="h-control">Execution control</h2>
-    <div>
-      <button id="c-pause">Pause</button>
-      <button id="c-resume">Resume</button>
-      <button id="c-step">Step</button>
-      <button id="c-reset">Reset</button>
-    </div>
-    <dl id="engine"></dl>
-  </section>
-
-  <section aria-labelledby="h-scenario">
-    <h2 id="h-scenario">Scenario</h2>
-    <button id="s-run">Run built-in scenario</button>
-    <p id="scenario-status" role="status"></p>
-  </section>
-</main>
-
-<script src="app.js"></script>
+<script src="js/api.js"></script>
+<script src="js/tree.js"></script>
+<script src="js/properties.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>

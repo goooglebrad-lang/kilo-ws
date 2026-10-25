@@ -20,6 +20,11 @@ extern "C" {
 
 void irr_sim_api_init(void);
 
+/* Set the topology fixture path (default "configs/simui_topology.json"). Must
+ * be called before irr_sim_api_init so init can load it; a missing/invalid file
+ * falls back to the default topology. */
+void irr_sim_api_set_fixture_path(const char *path);
+
 /* Advance the world one step (unless paused). Called from the sim server loop. */
 void irr_sim_api_tick(void);
 

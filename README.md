@@ -8,7 +8,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 
 - **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
   `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S23).
+- **What was built so far**: `implementing.md` (S01–S26).
 - **Known limitations**: `docs/blocked-features.md`.
 
 ## Repository layout
@@ -93,24 +93,68 @@ All mutations are `POST` and identifiers ride in the JSON body or query string
 ### 3. Simulator API (debug/test Web UI)
 
 ```sh
-./build/host/bin/sim_server 8081   # simulator API -> debug/test WebUI backend
+./build/host/bin/sim_server 8081                  # simulator API -> debug/test WebUI backend
+./build/host/bin/sim_server 8081 --fixture path   # optional: topology fixture path
 ```
 
-Serves the host-only simulator routes (world ground truth, fault injection,
-execution control, scenario runs). Open `testui/index.html`, or:
+Serves the host-only simulator routes and the `testui/` page on the same
+listener. Open `testui/index.html` in a browser (via `file://`), or query
+directly:
 
 ```sh
 curl http://127.0.0.1:8081/api/v1/world
+curl http://127.0.0.1:8081/api/v1/topology
+curl -X POST http://127.0.0.1:8081/api/v1/topology/pc -d '{"pc":1,"pump_on":true}'
 ```
 
 The two listeners are separate (8080 vs 8081) so the simulator stays available
 with the WC "off". See `plans/API.md` for the full route/JSON contract.
+
+The simulator UI is a two-panel page: the left panel shows the configurable
+device tree (a mandatory **WC** → **PCs** → four irrigation **lines** each →
+0–30 **VCs**), and the right panel shows the properties of the selected object.
+Each object exposes editable simulation parameters and per-object fault
+checkboxes (e.g. WC peripheral faults, PC leak/pump/valve faults, line break, VC
+sensor/valve faults). The backend also simulates the hydraulic environment by
+default: a VC reports pressure only when its PC pump is on, the line valve is
+open and the line is not broken — unless `physical_sim` is disabled.
+
+The configured structure is persisted as `configs/simui_topology.json`
+(CWD-relative default, overridable via `--fixture`); it is loaded on startup
+(falling back to the default WC + 1 PC + 4 lines, 2/1/1/0 VCs) and round-tripped
+by the `POST /api/v1/topology/save` and `/load` routes. The legacy ground-truth
+(`/world`), numeric fault-injection (`/faults`), execution-control (`/control`),
+engine and scenario routes remain unchanged.
 
 Both servers emit permissive CORS headers (`Access-Control-Allow-Origin: *`) and
 answer `OPTIONS` preflight, so the static `webui/` and `testui/` pages can be
 opened directly (via `file://`) and call the APIs cross-origin.
 
 ## Build instructions
+
+There are two build options, exposed as CMake presets:
+
+- **`sim`** — the simulation platform (host): WC/sim servers, the shared
+  watering-schedule / RS-485 codec / config / history cores, and all tests. It
+  **also** runs the cross-compiled firmware build + RAM/FLASH size gate as a
+  build step (see below), so one command covers both platforms.
+- **`target`** — the target firmware (cross-compile): STM32G0 (`pc`, `vc`,
+  `wc_psu`) **and** RP2350 (`wc_ccu`) ELFs, each RAM/FLASH size-gated.
+
+```sh
+# Simulation platform (host) + firmware size gate
+cmake --preset sim && cmake --build --preset sim
+ctest --test-dir build/host --output-on-failure --no-tests=error
+
+# Target firmware only (cross-compiled, STM32G0 + RP2350)
+cmake --preset target && cmake --build --preset target
+```
+
+The `sim` build's `firmware` step (enabled by `IRR_BUILD_TARGET=ON`, default)
+configures and builds `build/target`. Every firmware target runs a post-build
+RAM/FLASH gate: on failure the build stops and prints the sizes plus the reason,
+e.g. `size_check[pc]: SIZE GATE FAILED - flash 11812/47104 B (25%), ram
+4512/5000 B (90%), ram headroom 9% - RAM headroom 9% < required 20%`.
 
 ### Host (debug)
 
@@ -142,8 +186,14 @@ cmake -S . -B build/target \
 cmake --build build/target --parallel
 ```
 
-Artifacts: `build/target/bin/<role>.elf`, plus `.map`, `.hex`, `.bin`. The Arm
-GNU toolchain resolves from `~/.local/arm-none-eabi-toolchain` first, then `/usr`.
+Artifacts: `build/target/bin/<role>.elf`, plus `.map`, `.hex`, `.bin` and a
+`<role>.size.json` report. Every target runs a post-build RAM/FLASH gate
+(`cmake/size_check.cmake`): it fails the build when RAM headroom drops below 20%
+or a binary overflows its region. The `wc_ccu` image links the full Pico SDK +
+FreeRTOS + lwIP + cyw43 stack (see `firmware/CMakeLists.txt`); the Arm GNU
+toolchain resolves from `~/.local/arm-none-eabi-toolchain` first, then `/usr`.
+The Pico SDK is vendored under `third_party/pico-sdk` (tag 2.1.1, with the
+`cyw43-driver` and `lwip` submodules initialized).
 
 ### Debugging
 
@@ -264,5 +314,5 @@ ticks). See `plans/TESTING.md` for details.
 - `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
 - `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
 - `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S23).
+- `implementing.md` — step-by-step implementation record (S01–S26).
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.

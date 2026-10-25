@@ -94,10 +94,19 @@ void handle_static(const irr_http_request_t *req, irr_http_response_t *resp)
 int main(int argc, char **argv)
 {
     uint16_t port = 8081;
-    if (argc > 1) {
-        port = (uint16_t)atoi(argv[1]);
+    const char *fixture = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--fixture") == 0 && i + 1 < argc) {
+            fixture = argv[i + 1];
+            i++;
+        } else {
+            port = (uint16_t)atoi(argv[i]);
+        }
     }
 
+    if (fixture != nullptr) {
+        irr_sim_api_set_fixture_path(fixture);
+    }
     irr_sim_api_init();
 
     int lfd = irr_socket_listen(port);

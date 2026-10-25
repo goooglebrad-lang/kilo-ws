@@ -535,13 +535,16 @@ void irr_json_skip_value(irr_json_reader_t *r)
     r_fail(r, IRR_JSON_R_ERR_BAD_TYPE);
 }
 
+bool irr_json_end_object_value(irr_json_reader_t *r)
+{
+    return expect_char(r, '}');
+}
+
 bool irr_json_end_object(irr_json_reader_t *r)
 {
-    skip_ws(r);
-    if (r->p >= r->end || *r->p != '}') {
-        return r_fail(r, IRR_JSON_R_ERR_MALFORMED);
+    if (!irr_json_end_object_value(r)) {
+        return false;
     }
-    r->p++;
     skip_ws(r);
     if (r->p != r->end) {
         return r_fail(r, IRR_JSON_R_ERR_TRAILING);

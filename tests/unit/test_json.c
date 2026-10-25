@@ -137,6 +137,38 @@ static void test_parse_skip_nested(void)
     TEST_ASSERT_EQUAL_INT64(7, v);
 }
 
+static void test_parse_nested_object(void)
+{
+    const char *doc = "{\"outer\":{\"a\":1,\"b\":true},\"v\":7}";
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, doc, strlen(doc));
+    TEST_ASSERT_TRUE(irr_json_begin_object(&r));
+
+    char key[16];
+    int64_t a = 0, v = 0;
+    bool b = false;
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "outer") == 0) {
+            TEST_ASSERT_TRUE(irr_json_begin_object(&r));
+            char ikey[8];
+            while (irr_json_next_key(&r, ikey, sizeof(ikey))) {
+                if (strcmp(ikey, "a") == 0) {
+                    TEST_ASSERT_TRUE(irr_json_read_int(&r, &a));
+                } else if (strcmp(ikey, "b") == 0) {
+                    TEST_ASSERT_TRUE(irr_json_read_bool(&r, &b));
+                }
+            }
+            TEST_ASSERT_TRUE(irr_json_end_object_value(&r));
+        } else if (strcmp(key, "v") == 0) {
+            TEST_ASSERT_TRUE(irr_json_read_int(&r, &v));
+        }
+    }
+    TEST_ASSERT_TRUE(irr_json_end_object(&r));
+    TEST_ASSERT_EQUAL_INT64(1, a);
+    TEST_ASSERT_TRUE(b);
+    TEST_ASSERT_EQUAL_INT64(7, v);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -147,5 +179,6 @@ int main(void)
     RUN_TEST(test_parse_trailing_rejected);
     RUN_TEST(test_parse_malformed_rejected);
     RUN_TEST(test_parse_skip_nested);
+    RUN_TEST(test_parse_nested_object);
     return UNITY_END();
 }

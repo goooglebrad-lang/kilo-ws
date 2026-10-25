@@ -1,9 +1,17 @@
-/* CCU (communication/control unit) memory-feasibility placeholder main.
+/* WC/CCU firmware entry point (RP2350 / Pico 2 W).
  *
- * This skeleton only proves that a Cortex-M33 image links within the RP2350
- * regions. The real CCU startup uses the Pico SDK boot stage 2, FreeRTOS and
- * lwIP; those are integrated at the CCU networking step, not in S02.
+ * Links the full target stack — Pico SDK + cyw43 + lwIP + FreeRTOS — together
+ * with the portable WC cores (codec/link/scheduler/history/coordinators).
+ * This is a compile + size-check image: the WiFi/lwIP bring-up below
+ * initializes the stack, but on-target connectivity (SSID credentials, HTTP
+ * bind) is completed at the hardware bring-up step.
  */
+
+#include "pico/stdlib.h"
+#include "pico/cyw43_arch.h"
+
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "hal/mcu/codec_exercise.h"
 #include "hal/mcu/link_exercise.h"
@@ -16,26 +24,52 @@ extern int irr_persist_selfcheck(void);
 extern int irr_hash_selfcheck(void);
 extern int irr_update_selfcheck(void);
 
+static void run_selfchecks(void)
+{
+    (void)irr_codec_selfcheck();
+    (void)irr_link_selfcheck();
+    (void)irr_wc_coordinator_selfcheck();
+    (void)irr_check_coordinator_selfcheck();
+    (void)irr_history_selfcheck();
+    (void)irr_query_selfcheck();
+    (void)irr_persist_selfcheck();
+    (void)irr_hash_selfcheck();
+    (void)irr_update_selfcheck();
+}
+
+static void ccu_main_task(__unused void *params)
+{
+    /* The real CCU task set (bus master, storage worker, HTTP/SSE server) is
+     * created here at the networking step. Keep the scheduler alive now. */
+    run_selfchecks();
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+    (void)xTask;
+    (void)pcTaskName;
+    for (;;) {
+    }
+}
+
 int main(void)
 {
-    volatile int codec_ok = irr_codec_selfcheck();
-    volatile int link_ok = irr_link_selfcheck();
-    volatile int ccu_ok = irr_wc_coordinator_selfcheck();
-    volatile int check_ok = irr_check_coordinator_selfcheck();
-    volatile int history_ok = irr_history_selfcheck();
-    volatile int query_ok = irr_query_selfcheck();
-    volatile int persist_ok = irr_persist_selfcheck();
-    volatile int hash_ok = irr_hash_selfcheck();
-    volatile int update_ok = irr_update_selfcheck();
-    (void)codec_ok;
-    (void)link_ok;
-    (void)ccu_ok;
-    (void)check_ok;
-    (void)history_ok;
-    (void)query_ok;
-    (void)persist_ok;
-    (void)hash_ok;
-    (void)update_ok;
+    stdio_init_all();
+
+    if (cyw43_arch_init() != 0) {
+        return 1;
+    }
+
+    /* Link the lwIP/cyw43 arch hooks; STA mode + credentials are hardware
+     * bring-up concerns, not part of this compile/size image. */
+    cyw43_arch_enable_sta_mode();
+
+    xTaskCreate(ccu_main_task, "ccu", 2048, NULL, 1, NULL);
+    vTaskStartScheduler();
 
     for (;;) {
     }

@@ -117,6 +117,66 @@ Host-only; ground truth is separate from the WC listener.
 - `GET /api/v1/engine` → `{"now_us":<n>,"paused":bool,"generation":<n>,"steps":<n>}`
 - `POST /api/v1/scenarios/run` → `{"ok":bool,"id":"builtin-reach"}`
 
+### Topology (configurable device tree)
+
+A separate in-memory model — one mandatory WC, a list of PCs (seeded with one),
+each with exactly four irrigation lines, each line holding 0–30 VCs — with
+per-object named faults and a derived hydraulic-pressure pass. All mutations are
+`POST` and identifiers ride in the JSON body (the router is exact method+path, so
+there are no path parameters). `GET /topology` recomputes pressure before
+serializing; per-object mutations recompute it too.
+
+- `GET /api/v1/topology` → full tree (schema below).
+- `POST /api/v1/topology/settings` — `{"physical_sim":bool}` → `200 {"physical_sim":bool}`.
+- `POST /api/v1/topology/wc` — any subset of WC props (schema below) → `200 {"wc":{...}}` / `400`.
+- `POST /api/v1/topology/pc` — `{"pc":<n>,...props}` → `200 {"pc":{...}}` / `400` / `404`.
+- `POST /api/v1/topology/line` — `{"pc":<n>,"line":<n>,"valve_open":bool,"fault_break":bool}` → `200 {"line":{...}}` / `400` / `404`.
+- `POST /api/v1/topology/vc` — `{"pc":<n>,"line":<n>,"vc":<n>,...props}` → `200 {"vc":{...}}` / `400` / `404`.
+- `POST /api/v1/topology/vc/add` — `{"pc":<n>,"line":<n>}` → `200 {"vc":{...}}` / `400` when the line already has 30 VCs.
+- `POST /api/v1/topology/vc/remove` — `{"pc":<n>,"line":<n>,"vc":<n>}` → `200 {"ok":true}` / `404`; renumbers the remaining VCs to 1..n.
+- `POST /api/v1/topology/save` — `{}` → `200 {"ok":true}` / `500` (writes the fixture file).
+- `POST /api/v1/topology/load` — `{}` → `200 {"ok":true}` / `400` (replaces in-memory state from the fixture file).
+
+Validation: `pc`/`line`/`vc` ids are 1-based and in range; the PC `pressure_pa`
+(setpoint) and the WC `tank_water_ml`/`tank_capacity_ml` are ≥ 0; `moisture_pct`
+is 0..100; `address` ≥ 1. Unknown/duplicate/out-of-range fields → `400`.
+
+The fixture is `configs/simui_topology.json` (CWD-relative default, overridable:
+`irr_sim_api_set_fixture_path()` for embedders, or the server's
+`--fixture <path>` argument). It is written with direct file I/O, not the HTTP
+body, so it is not subject to `IRR_HTTP_MAX_BODY`. `irr_sim_api_init` loads it
+when present and falls back to the default topology otherwise; `POST /control`
+`{"action":"reset"}` resets the topology to defaults (Load is the explicit
+fixture action).
+
+#### Topology GET schema (also the fixture file format)
+
+```json
+{
+  "physical_sim": true,
+  "wc": { "serial":"WC-0001", "irrigation_active":false,
+          "datetime":{"y":2026,"mo":10,"d":25,"h":9,"mi":0,"s":0},
+          "schedule":{"start_min":0,"duration_min":0},
+          "tank_water_ml":50000, "tank_capacity_ml":50000,
+          "faults":{"rs485":false,"config_flash":false,"oled":false,"buzzer":false} },
+  "pcs": [ { "id":1, "serial":"PC-0001", "address":2, "pump_on":false,
+             "pressure_pa":200000,
+             "faults":{"leak":false,"config_storage":false,"pump":false,
+                       "valve":false,"water_meter":false,"rs485":false},
+             "lines":[ { "id":1, "valve_open":false, "fault_break":false,
+                         "vcs":[ { "id":1, "serial":"VC-0001", "light_lux":0,
+                                    "temp_mc":22000, "moisture_pct":30,
+                                    "pressure_pa":0, "pressure_valid":true,
+                                    "faults":{"valve":false,"pressure_sensor":false,
+                                              "temp":false,"light":false} } ] } ] } ]
+}
+```
+
+`temp_mc` is milli-°C and `pressure_pa`/`light_lux`/`tank_*_ml` are integer-scaled
+(the bounded JSON writer has no float type). A VC's `pressure_pa`/`pressure_valid`
+are derived, recomputed on every read and after every mutation; the master toggle
+is `physical_sim`.
+
 ## 3. Conventions
 
 - Same-origin mutations; no wildcard CORS; no password (per requirements).

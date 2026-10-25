@@ -40,3 +40,5 @@ build/reports/
 # Kilo local tooling state
 /.kilo/plans/
 /.kilo/agent-manager.json
+
+/.run/

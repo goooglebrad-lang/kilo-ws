@@ -3,16 +3,39 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-echo "==> Removing existing build directory"
-rm -rf build
+# Default build option is `sim` (simulation platform + firmware size gate).
+# Pass `target` to build only the cross-compiled firmware.
+PRESET="${1:-sim}"
 
-echo "==> Configuring host build (Debug)"
-cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug
+case "$PRESET" in
+    sim|target) ;;
+    *)
+        echo "usage: $0 [sim|target]   (default: sim)" >&2
+        exit 2
+        ;;
+esac
 
-echo "==> Building host"
-cmake --build build/host --parallel
+if [ "$PRESET" = "sim" ]; then
+    BUILD_DIR="build/host"
+else
+    BUILD_DIR="build/target"
+fi
 
-echo "==> Running tests"
-ctest --test-dir build/host --output-on-failure --no-tests=error
+echo "==> Removing existing build directory ($BUILD_DIR)"
+rm -rf "$BUILD_DIR"
 
-echo "==> Rebuild complete"
+echo "==> Configuring ($PRESET)"
+cmake --preset "$PRESET"
+
+echo "==> Building ($PRESET)"
+cmake --build --preset "$PRESET"
+
+if [ "$PRESET" = "sim" ]; then
+    echo "==> Running tests"
+    ctest --test-dir "$BUILD_DIR" --output-on-failure --no-tests=error
+
+    echo "==> Size gate summary"
+    cmake --build "$BUILD_DIR" --target size-summary
+fi
+
+echo "==> Rebuild complete ($PRESET)"

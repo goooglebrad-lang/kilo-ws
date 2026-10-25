@@ -47,6 +47,9 @@ add_library(irr_sim STATIC
     world/fault.cpp
     world/recorder.cpp
     world/system.cpp
+    world/topology.cpp
+    world/environment.cpp
+    world/topology_io.cpp
 )
 
 target_include_directories(irr_sim PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -42,9 +42,20 @@ set(IRR_NEWLIB_INCLUDE "${ARM_BIN_DIR}/../include/newlib")
 # so <cstdint> and friends resolve without a full libstdc++ link.
 set(IRR_CXX_INCLUDE "${IRR_NEWLIB_INCLUDE}/c++/14.2.1")
 
-# Common bare-metal flags; per-MCU -mcpu/-mfloat-abi are added by each target.
-set(IRR_TARGET_C_FLAGS   "-ffreestanding -fno-builtin -fdata-sections -ffunction-sections")
-set(IRR_TARGET_CXX_FLAGS "-ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fdata-sections -ffunction-sections")
+# The Debian cross-gcc keeps the newlib libraries and specs files under
+# .../arm-none-eabi/newlib (not .../arm-none-eabi/lib). The Pico SDK links with
+# `-specs=nosys.specs`; a repo-local copy of that specs file is exposed via -B
+# (pointing -B at the newlib dir would also add the armv4t default libc to the
+# library search path, which conflicts with the Cortex-M33 multilib). Library
+# paths are set per-target to the correct multilib subdir.
+set(IRR_NEWLIB_LIB_DIR "${ARM_BIN_DIR}/../lib/arm-none-eabi/newlib")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-B${CMAKE_CURRENT_LIST_DIR}/specs/ -L${IRR_NEWLIB_LIB_DIR}/thumb/v8-m.main/nofp/")
+
+# Common bare-metal flags. The `-ffreestanding -fno-builtin` pair is applied
+# per-target by the STM32G0 firmware (which links -nostdlib); the Pico SDK CCU
+# links full newlib and must NOT inherit it, so it stays out of the global set.
+set(IRR_TARGET_C_FLAGS   "-fdata-sections -ffunction-sections")
+set(IRR_TARGET_CXX_FLAGS "-fno-exceptions -fno-rtti -fdata-sections -ffunction-sections")
 
 set(CMAKE_C_FLAGS_INIT   "${IRR_TARGET_C_FLAGS}")
 set(CMAKE_CXX_FLAGS_INIT "${IRR_TARGET_CXX_FLAGS}")

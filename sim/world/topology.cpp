@@ -1,0 +1,125 @@
+#include "sim/world/topology.h"
+
+#include <cstring>
+
+namespace irr {
+
+namespace {
+
+void set_serial(char dst[16], const char *src)
+{
+    std::strncpy(dst, src, 15);
+    dst[15] = '\0';
+}
+
+} /* namespace */
+
+SimTopology makeDefaultTopology()
+{
+    SimTopology topo{};
+    topo.physical_sim_enabled = true;
+
+    set_serial(topo.wc.serial, "WC-0001");
+    topo.wc.irrigation_active = false;
+    topo.wc.year = 2026;
+    topo.wc.month = 10;
+    topo.wc.day = 25;
+    topo.wc.hour = 9;
+    topo.wc.minute = 0;
+    topo.wc.second = 0;
+    topo.wc.schedule_start_min = 0;
+    topo.wc.schedule_duration_min = 0;
+    topo.wc.tank_water_ml = 50000;
+    topo.wc.tank_capacity_ml = 50000;
+
+    PcState pc{};
+    pc.id = 1;
+    set_serial(pc.serial, "PC-0001");
+    pc.address = 2;
+    pc.pump_on = false;
+    pc.pressure_setpoint_pa = 200000;
+
+    const int vcs_per_line[kLinesPerPc] = {2, 1, 1, 0};
+    for (int li = 0; li < kLinesPerPc; li++) {
+        LineState line{};
+        line.id = li + 1;
+        line.valve_open = false;
+        line.fault_break = false;
+        for (int vi = 0; vi < vcs_per_line[li]; vi++) {
+            VcState vc{};
+            vc.id = vi + 1;
+            set_serial(vc.serial, "VC-0001");
+            vc.light_lux = 0;
+            vc.temp_mc = 22000;
+            vc.moisture_pct = 30;
+            vc.pressure_pa = 0;
+            vc.pressure_valid = true;
+            line.vcs.push_back(vc);
+        }
+        pc.lines.push_back(line);
+    }
+
+    topo.pcs.push_back(pc);
+    return topo;
+}
+
+LineState *findLine(SimTopology &topo, int pcId, int lineId)
+{
+    for (PcState &pc : topo.pcs) {
+        if (pc.id != pcId) {
+            continue;
+        }
+        for (LineState &line : pc.lines) {
+            if (line.id == lineId) {
+                return &line;
+            }
+        }
+        return nullptr;
+    }
+    return nullptr;
+}
+
+VcState *findVc(SimTopology &topo, int pcId, int lineId, int vcId)
+{
+    LineState *line = findLine(topo, pcId, lineId);
+    if (line == nullptr) {
+        return nullptr;
+    }
+    for (VcState &vc : line->vcs) {
+        if (vc.id == vcId) {
+            return &vc;
+        }
+    }
+    return nullptr;
+}
+
+VcState *addVc(LineState &line)
+{
+    if ((int)line.vcs.size() >= kMaxVcPerLine) {
+        return nullptr;
+    }
+    VcState vc{};
+    vc.id = (int)line.vcs.size() + 1;
+    set_serial(vc.serial, "VC-0001");
+    vc.light_lux = 0;
+    vc.temp_mc = 22000;
+    vc.moisture_pct = 30;
+    vc.pressure_pa = 0;
+    vc.pressure_valid = true;
+    line.vcs.push_back(vc);
+    return &line.vcs.back();
+}
+
+bool removeVc(LineState &line, int vcId)
+{
+    if (vcId < 1 || vcId > (int)line.vcs.size()) {
+        return false;
+    }
+    line.vcs.erase(line.vcs.begin() + (vcId - 1));
+    for (int i = 0; i < (int)line.vcs.size(); i++) {
+        line.vcs[(size_t)i].id = i + 1;
+    }
+    return true;
+}
+
+} /* namespace irr */

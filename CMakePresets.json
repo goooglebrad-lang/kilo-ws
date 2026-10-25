@@ -1,0 +1,38 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Default (simulation platform)",
+      "description": "Default build: simulation platform + firmware size gate (same as 'sim').",
+      "inherits": "sim"
+    },
+    {
+      "name": "sim",
+      "displayName": "Simulation platform (host)",
+      "description": "Host build: WC/sim servers, shared control cores, tests; also runs the cross-compiled firmware RAM/FLASH size gate.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/host",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "IRR_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "target",
+      "displayName": "Target firmware (cross-compile)",
+      "description": "Cross build: STM32G0 (pc/vc/wc_psu) + RP2350 (wc_ccu) ELFs, RAM/FLASH size-gated.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/target",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "sim", "configurePreset": "sim" },
+    { "name": "target", "configurePreset": "target" }
+  ]
+}

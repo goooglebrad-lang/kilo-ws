@@ -92,6 +92,11 @@ bool irr_json_read_null(irr_json_reader_t *r);
 /* Skip the current value (object/array/scalar) without interpreting it. */
 void irr_json_skip_value(irr_json_reader_t *r);
 
+/* Consume an object's closing '}' (no end-of-input check). Use this for nested
+ * objects; irr_json_end_object is the whole-document variant that also requires
+ * only whitespace to remain. */
+bool irr_json_end_object_value(irr_json_reader_t *r);
+
 /* Verify the object close and that only whitespace remains. */
 bool irr_json_end_object(irr_json_reader_t *r);
 

@@ -10,7 +10,7 @@ add it here.
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Top-level build: host/sanitizer build, cross-compile early-return into `firmware/` |
-| `implementing.md` | Step-by-step implementation record (S01–S21) with gates and evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S26) with gates and evidence |
 | `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
 
 ## `shared/comm/` — transport, codec, JSON, HTTP (C11, portable)
@@ -90,13 +90,27 @@ add it here.
 | `world/system.h/.cpp` | Closed hydraulic path (tank→pump→valve→meter) | `irr::HydraulicSystem` |
 | `world/{tank,pump,valve,flow_meter,soil,sensors,pipe}.{h,cpp}` | Physical sub-models | each class's `init/step` |
 | `world/recorder.h/.cpp` | Frame recording + integral diagnostics | `irr::Recorder` |
+| `world/topology.h/.cpp` | Configurable device topology (WC/PC/lines/VCs) + defaults | `irr::SimTopology`, `makeDefaultTopology`, `findLine`, `findVc`, `addVc`, `removeVc` |
+| `world/environment.h/.cpp` | Hydraulic pressure-propagation pass | `irr::SimEnvironment::propagate` |
+| `world/topology_io.h/.cpp` | Topology JSON (de)serialization + fixture file I/O | `irr::serializeTopology`, `deserializeTopology`, `loadTopologyFile`, `saveTopologyFile` |
 | `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
 | `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
 | `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
 | `scenario/runtime.h/.cpp` | `ScenarioRuntime`: instantiates real PC/VC/WC controllers + world, applies actions, steps 1 ms, records observations | `irr::ScenarioRuntime` |
 | `scenario/main.cpp` | `irrigation-sim` CLI | `main` |
 | `scenario/yaml_util.h/.cpp` | Strict YAML helpers | — |
-| `api/sim_api.h/.cpp` | Host-only simulator `/api/v1` routes | `irr_sim_api_init/tick/routes` |
+| `api/sim_api.h/.cpp` | Host-only simulator `/api/v1` routes | `irr_sim_api_init/tick/routes`, `irr_sim_api_set_fixture_path` |
+
+## `testui/` — simulator Web UI (static, no build step)
+
+| File | Purpose |
+| --- | --- |
+| `index.html` | Two-panel shell: header/toolbar, device-tree `<aside>`, properties `<main>` |
+| `style.css` | Two-column layout, tree indentation, form styling |
+| `js/api.js` | `API` base + `getJson`/`postJson`/`setStatus`/`report` |
+| `js/tree.js` | Device-tree render, selection, expand/collapse, VC add/remove |
+| `js/properties.js` | Per-object property forms (WC/PC/line/VC) + mutation wiring |
+| `js/app.js` | Boot, toolbar (pause/step/reset/speed, physical_sim, save/load, scenario) + polling |
 
 ## `hal/`, `apps/`, `firmware/`
 
@@ -115,8 +129,8 @@ add it here.
 
 | Directory | Contents |
 | --- | --- |
-| `tests/unit/` | One C/C++ unit test per module (`test_<module>`, incl. `test_watering_loop`) |
-| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_concurrent`) |
+| `tests/unit/` | One C/C++ unit test per module (`test_<module>`, incl. `test_watering_loop`, `test_simui_topology`) |
+| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_simui_api`, `test_concurrent`) |
 | `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
 | `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |
 

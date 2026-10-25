@@ -3,6 +3,9 @@
 # Builds one ELF per MCU role. Safe-output skeletons link FreeRTOS plus the
 # per-MCU startup and stay within the real device Flash/SRAM regions.
 
+# The Pico SDK's RP2350 boot stage 2 is written in assembly.
+enable_language(ASM)
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/deps_target.cmake)
 
 set(IRR_STM32G0_RAM_ORIGIN "0x20000000")
@@ -25,7 +28,7 @@ function(irr_add_stm32g0_firmware name app_length heap_size main_src flash_len r
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/link.c
     )
 
-    target_compile_options(${name} PRIVATE -mcpu=cortex-m0plus -mthumb -Wall -Wextra)
+    target_compile_options(${name} PRIVATE -mcpu=cortex-m0plus -mthumb -ffreestanding -fno-builtin -Wall -Wextra)
     target_compile_definitions(${name} PRIVATE configTOTAL_HEAP_SIZE=${heap_size})
 
     target_include_directories(${name} PRIVATE
@@ -109,12 +112,15 @@ target_sources(vc PRIVATE
 )
 
 # CCU: RP2350 (Pico 2 W), Cortex-M33, XIP 4 MiB flash / 520 KiB SRAM.
-# Minimal non-FreeRTOS placeholder proving the memory regions; FreeRTOS + Pico
-# SDK boot stage 2 integration is deferred to the CCU networking step.
+# Full target stack for the compile + RAM/FLASH check: Pico SDK + cyw43 + lwIP
+# + FreeRTOS, plus the portable WC cores.
+set(PICO_SDK_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pico-sdk")
+set(PICO_BOARD pico2_w CACHE STRING "Pico board (RP2350 + CYW43)")
+include("${PICO_SDK_PATH}/external/pico_sdk_import.cmake")
+pico_sdk_init()
+
 add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/main.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/rp2350/startup_rp2350.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/mem.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/crc24.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/codec.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/link.c
@@ -134,7 +140,29 @@ add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/watering_loop.cpp
 )
 
-target_compile_options(wc_ccu PRIVATE -mcpu=cortex-m33 -mthumb -Wall -Wextra)
+# The Pico SDK sources use GNU C extensions (typeof, etc.).
+set_target_properties(wc_ccu PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+
+# FreeRTOS kernel (Cortex-M33 non-secure port) + CCU-specific FreeRTOSConfig.h.
+irr_attach_freertos(wc_ccu CM33_NTZ)
+target_include_directories(wc_ccu PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/rp2350/freertos
+)
+
+target_compile_options(wc_ccu PRIVATE -Wall -Wextra)
+# The relocated newlib <stdatomic.h> assumes <stdint.h> was included first; the
+# Pico SDK's pico_atomic includes <stdatomic.h> first, so force-include it for C.
+target_compile_options(wc_ccu PRIVATE $<$<COMPILE_LANGUAGE:C>:-include;stdint.h>)
+# RP2350 (Cortex-M33) arch flags; the Pico SDK applies these via its own
+# toolchain pre-load, but our CMAKE_TOOLCHAIN_FILE supplies a generic CFLAGS_INIT
+# first, so add them explicitly for the FreeRTOS/WC sources too.
+target_compile_options(wc_ccu PRIVATE
+    -mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mfloat-abi=softfp
+)
+target_link_options(wc_ccu PRIVATE
+    -mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mfloat-abi=softfp
+    -nostartfiles
+)
 target_compile_options(wc_ccu PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-use-cxa-atexit>
 )
@@ -143,17 +171,15 @@ target_include_directories(wc_ccu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/include
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${IRR_NEWLIB_INCLUDE}
+    ${IRR_CXX_INCLUDE}
+    ${IRR_CXX_INCLUDE}/arm-none-eabi
+    ${IRR_CXX_INCLUDE}/arm-none-eabi/thumb/v8-m.main/nofp
 )
 
-target_link_options(wc_ccu PRIVATE
-    -mcpu=cortex-m33 -mthumb
-    -nostdlib
-    -Wl,--gc-sections
-    -Wl,--print-memory-usage
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.map"
-    "-T${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/rp2350/rp2350.ld"
+target_link_libraries(wc_ccu
+    pico_cyw43_arch_lwip_sys_freertos
+    pico_stdlib
 )
-target_link_libraries(wc_ccu PRIVATE gcc)
 
 add_custom_command(TARGET wc_ccu POST_BUILD
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:wc_ccu> --format=berkeley
@@ -165,7 +191,5 @@ add_custom_command(TARGET wc_ccu POST_BUILD
         -DRAM_LEN=524288
         -DOUT=${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.size.json
         -P ${CMAKE_SOURCE_DIR}/cmake/size_check.cmake
-    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:wc_ccu> ${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.hex
-    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:wc_ccu> ${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.bin
-    COMMENT "size/size-check/objcopy for wc_ccu"
+    COMMENT "size/size-check for wc_ccu"
 )

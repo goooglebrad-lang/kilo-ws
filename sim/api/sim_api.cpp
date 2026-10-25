@@ -6,12 +6,16 @@
 
 #include "shared/comm/json.h"
 #include "sim/scenario/runner.h"
+#include "sim/world/environment.h"
 #include "sim/world/fault.h"
 #include "sim/world/system.h"
+#include "sim/world/topology.h"
+#include "sim/world/topology_io.h"
 
 using irr::FaultInjector;
 using irr::FaultScope;
 using irr::HydraulicSystem;
+using irr::SimTopology;
 
 namespace {
 
@@ -28,9 +32,797 @@ struct SimState {
 
 SimState g_sim;
 
+/* Configurable device topology + its persistence fixture path. */
+SimTopology g_topo;
+std::string g_fixture_path = "configs/simui_topology.json";
+
 void write_json_body(irr_http_response_t *resp, int status, irr_json_writer_t *w)
 {
     irr_http_respond_json(resp, status, w->buf, w->len);
+}
+
+void bad_request(irr_http_response_t *resp)
+{
+    irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                          sizeof("{\"error\":\"bad_request\"}") - 1u);
+}
+
+void not_found(irr_http_response_t *resp)
+{
+    irr_http_respond_json(resp, 404, "{\"error\":\"not_found\"}",
+                          sizeof("{\"error\":\"not_found\"}") - 1u);
+}
+
+void server_error(irr_http_response_t *resp)
+{
+    irr_http_respond_json(resp, 500, "{\"error\":\"internal\"}",
+                          sizeof("{\"error\":\"internal\"}") - 1u);
+}
+
+/* ---- topology patch parsing (subset-of-props, strict) ----------------- */
+
+bool read_wc_faults_obj(irr_json_reader_t *r, irr::WcState *wc)
+{
+    if (!irr_json_begin_object(r)) {
+        return false;
+    }
+    bool s1 = false, s2 = false, s3 = false, s4 = false;
+    char key[32];
+    while (irr_json_next_key(r, key, sizeof(key))) {
+        if (strcmp(key, "rs485") == 0) {
+            if (s1 || !irr_json_read_bool(r, &wc->fault_rs485)) return false;
+            s1 = true;
+        } else if (strcmp(key, "config_flash") == 0) {
+            if (s2 || !irr_json_read_bool(r, &wc->fault_config_flash)) return false;
+            s2 = true;
+        } else if (strcmp(key, "oled") == 0) {
+            if (s3 || !irr_json_read_bool(r, &wc->fault_oled)) return false;
+            s3 = true;
+        } else if (strcmp(key, "buzzer") == 0) {
+            if (s4 || !irr_json_read_bool(r, &wc->fault_buzzer)) return false;
+            s4 = true;
+        } else {
+            return false;
+        }
+    }
+    if (!irr_json_end_object_value(r)) {
+        return false;
+    }
+    return s1 && s2 && s3 && s4;
+}
+
+bool read_pc_faults_obj(irr_json_reader_t *r, irr::PcState *pc)
+{
+    if (!irr_json_begin_object(r)) {
+        return false;
+    }
+    bool s1 = false, s2 = false, s3 = false, s4 = false, s5 = false, s6 = false;
+    char key[32];
+    while (irr_json_next_key(r, key, sizeof(key))) {
+        if (strcmp(key, "leak") == 0) {
+            if (s1 || !irr_json_read_bool(r, &pc->fault_leak)) return false;
+            s1 = true;
+        } else if (strcmp(key, "config_storage") == 0) {
+            if (s2 || !irr_json_read_bool(r, &pc->fault_config_storage)) return false;
+            s2 = true;
+        } else if (strcmp(key, "pump") == 0) {
+            if (s3 || !irr_json_read_bool(r, &pc->fault_pump)) return false;
+            s3 = true;
+        } else if (strcmp(key, "valve") == 0) {
+            if (s4 || !irr_json_read_bool(r, &pc->fault_valve)) return false;
+            s4 = true;
+        } else if (strcmp(key, "water_meter") == 0) {
+            if (s5 || !irr_json_read_bool(r, &pc->fault_water_meter)) return false;
+            s5 = true;
+        } else if (strcmp(key, "rs485") == 0) {
+            if (s6 || !irr_json_read_bool(r, &pc->fault_rs485)) return false;
+            s6 = true;
+        } else {
+            return false;
+        }
+    }
+    if (!irr_json_end_object_value(r)) {
+        return false;
+    }
+    return s1 && s2 && s3 && s4 && s5 && s6;
+}
+
+bool read_vc_faults_obj(irr_json_reader_t *r, irr::VcState *vc)
+{
+    if (!irr_json_begin_object(r)) {
+        return false;
+    }
+    bool s1 = false, s2 = false, s3 = false, s4 = false;
+    char key[32];
+    while (irr_json_next_key(r, key, sizeof(key))) {
+        if (strcmp(key, "valve") == 0) {
+            if (s1 || !irr_json_read_bool(r, &vc->fault_valve)) return false;
+            s1 = true;
+        } else if (strcmp(key, "pressure_sensor") == 0) {
+            if (s2 || !irr_json_read_bool(r, &vc->fault_pressure_sensor)) return false;
+            s2 = true;
+        } else if (strcmp(key, "temp") == 0) {
+            if (s3 || !irr_json_read_bool(r, &vc->fault_temp_sensor)) return false;
+            s3 = true;
+        } else if (strcmp(key, "light") == 0) {
+            if (s4 || !irr_json_read_bool(r, &vc->fault_light_sensor)) return false;
+            s4 = true;
+        } else {
+            return false;
+        }
+    }
+    if (!irr_json_end_object_value(r)) {
+        return false;
+    }
+    return s1 && s2 && s3 && s4;
+}
+
+bool read_datetime_obj(irr_json_reader_t *r, irr::WcState *wc)
+{
+    if (!irr_json_begin_object(r)) {
+        return false;
+    }
+    bool sy = false, smo = false, sd = false, sh = false, smi = false, ss = false;
+    char key[32];
+    while (irr_json_next_key(r, key, sizeof(key))) {
+        if (strcmp(key, "y") == 0) {
+            int64_t v;
+            if (sy || !irr_json_read_int(r, &v) || v < 2000 || v > 2100) return false;
+            wc->year = (int)v;
+            sy = true;
+        } else if (strcmp(key, "mo") == 0) {
+            int64_t v;
+            if (smo || !irr_json_read_int(r, &v) || v < 1 || v > 12) return false;
+            wc->month = (int)v;
+            smo = true;
+        } else if (strcmp(key, "d") == 0) {
+            int64_t v;
+            if (sd || !irr_json_read_int(r, &v) || v < 1 || v > 31) return false;
+            wc->day = (int)v;
+            sd = true;
+        } else if (strcmp(key, "h") == 0) {
+            int64_t v;
+            if (sh || !irr_json_read_int(r, &v) || v < 0 || v > 23) return false;
+            wc->hour = (int)v;
+            sh = true;
+        } else if (strcmp(key, "mi") == 0) {
+            int64_t v;
+            if (smi || !irr_json_read_int(r, &v) || v < 0 || v > 59) return false;
+            wc->minute = (int)v;
+            smi = true;
+        } else if (strcmp(key, "s") == 0) {
+            int64_t v;
+            if (ss || !irr_json_read_int(r, &v) || v < 0 || v > 59) return false;
+            wc->second = (int)v;
+            ss = true;
+        } else {
+            return false;
+        }
+    }
+    if (!irr_json_end_object_value(r)) {
+        return false;
+    }
+    return sy && smo && sd && sh && smi && ss;
+}
+
+bool read_schedule_obj(irr_json_reader_t *r, irr::WcState *wc)
+{
+    if (!irr_json_begin_object(r)) {
+        return false;
+    }
+    bool s1 = false, s2 = false;
+    char key[32];
+    while (irr_json_next_key(r, key, sizeof(key))) {
+        if (strcmp(key, "start_min") == 0) {
+            int64_t v;
+            if (s1 || !irr_json_read_int(r, &v) || v < 0 || v > 1439) return false;
+            wc->schedule_start_min = (int)v;
+            s1 = true;
+        } else if (strcmp(key, "duration_min") == 0) {
+            int64_t v;
+            if (s2 || !irr_json_read_int(r, &v) || v < 0 || v > 1440) return false;
+            wc->schedule_duration_min = (int)v;
+            s2 = true;
+        } else {
+            return false;
+        }
+    }
+    if (!irr_json_end_object_value(r)) {
+        return false;
+    }
+    return s1 && s2;
+}
+
+/* ---- topology route handlers ------------------------------------------ */
+
+void handle_topology_get(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    irr::SimEnvironment::propagate(g_topo);
+    char buf[irr::kTopologyJsonBufSize];
+    size_t n = irr::serializeTopology(g_topo, buf, sizeof(buf));
+    if (n == 0) {
+        server_error(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, buf, n);
+}
+
+void handle_topology_settings(const irr_http_request_t *req,
+                              irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    bool seen = false, val = false;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "physical_sim") == 0) {
+            if (seen || !irr_json_read_bool(&r, &val)) {
+                bad_request(resp);
+                return;
+            }
+            seen = true;
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r) || !seen) {
+        bad_request(resp);
+        return;
+    }
+    g_topo.physical_sim_enabled = val;
+    irr::SimEnvironment::propagate(g_topo);
+
+    char buf[64];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "physical_sim");
+    irr_json_w_bool(&w, g_topo.physical_sim_enabled);
+    irr_json_w_obj_end(&w);
+    write_json_body(resp, 200, &w);
+}
+
+void handle_topology_wc(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    irr::WcState wc = g_topo.wc;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "serial") == 0) {
+            if (!irr_json_read_string(&r, wc.serial, sizeof(wc.serial))) {
+                bad_request(resp);
+                return;
+            }
+        } else if (strcmp(key, "irrigation_active") == 0) {
+            if (!irr_json_read_bool(&r, &wc.irrigation_active)) {
+                bad_request(resp);
+                return;
+            }
+        } else if (strcmp(key, "datetime") == 0) {
+            if (!read_datetime_obj(&r, &wc)) {
+                bad_request(resp);
+                return;
+            }
+        } else if (strcmp(key, "schedule") == 0) {
+            if (!read_schedule_obj(&r, &wc)) {
+                bad_request(resp);
+                return;
+            }
+        } else if (strcmp(key, "tank_water_ml") == 0) {
+            int64_t v;
+            if (!irr_json_read_int(&r, &v) || v < 0) {
+                bad_request(resp);
+                return;
+            }
+            wc.tank_water_ml = v;
+        } else if (strcmp(key, "tank_capacity_ml") == 0) {
+            int64_t v;
+            if (!irr_json_read_int(&r, &v) || v < 0) {
+                bad_request(resp);
+                return;
+            }
+            wc.tank_capacity_ml = v;
+        } else if (strcmp(key, "faults") == 0) {
+            if (!read_wc_faults_obj(&r, &wc)) {
+                bad_request(resp);
+                return;
+            }
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    g_topo.wc = wc;
+    irr::SimEnvironment::propagate(g_topo);
+
+    char obj[irr::kTopologyJsonBufSize];
+    size_t n = irr::serializeWc(g_topo.wc, obj, sizeof(obj));
+    if (n == 0) {
+        server_error(resp);
+        return;
+    }
+    char buf[irr::kTopologyJsonBufSize];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "wc");
+    irr_json_w_raw(&w, obj);
+    irr_json_w_obj_end(&w);
+    write_json_body(resp, 200, &w);
+}
+
+void handle_topology_pc(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    int pc_id = -1;
+    irr::PcState patch{};
+    bool have_serial = false, have_address = false, have_pump = false,
+         have_pressure = false, have_faults = false;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pc") == 0) {
+            int64_t v;
+            if (pc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            pc_id = (int)v;
+        } else if (strcmp(key, "serial") == 0) {
+            if (have_serial || !irr_json_read_string(&r, patch.serial, sizeof(patch.serial))) {
+                bad_request(resp);
+                return;
+            }
+            have_serial = true;
+        } else if (strcmp(key, "address") == 0) {
+            int64_t v;
+            if (have_address || !irr_json_read_int(&r, &v) || v < 1) {
+                bad_request(resp);
+                return;
+            }
+            patch.address = (int)v;
+            have_address = true;
+        } else if (strcmp(key, "pump_on") == 0) {
+            if (have_pump || !irr_json_read_bool(&r, &patch.pump_on)) {
+                bad_request(resp);
+                return;
+            }
+            have_pump = true;
+        } else if (strcmp(key, "pressure_pa") == 0) {
+            int64_t v;
+            if (have_pressure || !irr_json_read_int(&r, &v) || v < 0) {
+                bad_request(resp);
+                return;
+            }
+            patch.pressure_setpoint_pa = v;
+            have_pressure = true;
+        } else if (strcmp(key, "faults") == 0) {
+            if (have_faults || !read_pc_faults_obj(&r, &patch)) {
+                bad_request(resp);
+                return;
+            }
+            have_faults = true;
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    irr::PcState *pc = nullptr;
+    for (irr::PcState &p : g_topo.pcs) {
+        if (p.id == pc_id) {
+            pc = &p;
+        }
+    }
+    if (pc == nullptr) {
+        not_found(resp);
+        return;
+    }
+    if (have_serial) {
+        std::memcpy(pc->serial, patch.serial, sizeof(pc->serial));
+    }
+    if (have_address) {
+        pc->address = patch.address;
+    }
+    if (have_pump) {
+        pc->pump_on = patch.pump_on;
+    }
+    if (have_pressure) {
+        pc->pressure_setpoint_pa = patch.pressure_setpoint_pa;
+    }
+    if (have_faults) {
+        pc->fault_leak = patch.fault_leak;
+        pc->fault_config_storage = patch.fault_config_storage;
+        pc->fault_pump = patch.fault_pump;
+        pc->fault_valve = patch.fault_valve;
+        pc->fault_water_meter = patch.fault_water_meter;
+        pc->fault_rs485 = patch.fault_rs485;
+    }
+    irr::SimEnvironment::propagate(g_topo);
+
+    char obj[irr::kTopologyJsonBufSize];
+    size_t n = irr::serializePc(*pc, obj, sizeof(obj));
+    if (n == 0) {
+        server_error(resp);
+        return;
+    }
+    char buf[irr::kTopologyJsonBufSize];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "pc");
+    irr_json_w_raw(&w, obj);
+    irr_json_w_obj_end(&w);
+    write_json_body(resp, 200, &w);
+}
+
+void handle_topology_line(const irr_http_request_t *req,
+                          irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    int pc_id = -1, line_id = -1;
+    bool have_vo = false, have_break = false, valve_open = false,
+         fault_break = false;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pc") == 0) {
+            int64_t v;
+            if (pc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            pc_id = (int)v;
+        } else if (strcmp(key, "line") == 0) {
+            int64_t v;
+            if (line_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            line_id = (int)v;
+        } else if (strcmp(key, "valve_open") == 0) {
+            if (have_vo || !irr_json_read_bool(&r, &valve_open)) {
+                bad_request(resp);
+                return;
+            }
+            have_vo = true;
+        } else if (strcmp(key, "fault_break") == 0) {
+            if (have_break || !irr_json_read_bool(&r, &fault_break)) {
+                bad_request(resp);
+                return;
+            }
+            have_break = true;
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    irr::LineState *line = irr::findLine(g_topo, pc_id, line_id);
+    if (line == nullptr) {
+        not_found(resp);
+        return;
+    }
+    if (have_vo) {
+        line->valve_open = valve_open;
+    }
+    if (have_break) {
+        line->fault_break = fault_break;
+    }
+    irr::SimEnvironment::propagate(g_topo);
+
+    char obj[irr::kTopologyJsonBufSize];
+    size_t n = irr::serializeLine(*line, obj, sizeof(obj));
+    if (n == 0) {
+        server_error(resp);
+        return;
+    }
+    char buf[irr::kTopologyJsonBufSize];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "line");
+    irr_json_w_raw(&w, obj);
+    irr_json_w_obj_end(&w);
+    write_json_body(resp, 200, &w);
+}
+
+void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    int pc_id = -1, line_id = -1, vc_id = -1;
+    irr::VcState patch{};
+    bool have_serial = false, have_light = false, have_temp = false,
+         have_moist = false, have_faults = false;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pc") == 0) {
+            int64_t v;
+            if (pc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            pc_id = (int)v;
+        } else if (strcmp(key, "line") == 0) {
+            int64_t v;
+            if (line_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            line_id = (int)v;
+        } else if (strcmp(key, "vc") == 0) {
+            int64_t v;
+            if (vc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            vc_id = (int)v;
+        } else if (strcmp(key, "serial") == 0) {
+            if (have_serial || !irr_json_read_string(&r, patch.serial, sizeof(patch.serial))) {
+                bad_request(resp);
+                return;
+            }
+            have_serial = true;
+        } else if (strcmp(key, "light_lux") == 0) {
+            int64_t v;
+            if (have_light || !irr_json_read_int(&r, &v) || v < 0) {
+                bad_request(resp);
+                return;
+            }
+            patch.light_lux = v;
+            have_light = true;
+        } else if (strcmp(key, "temp_mc") == 0) {
+            if (have_temp || !irr_json_read_int(&r, &patch.temp_mc)) {
+                bad_request(resp);
+                return;
+            }
+            have_temp = true;
+        } else if (strcmp(key, "moisture_pct") == 0) {
+            int64_t v;
+            if (have_moist || !irr_json_read_int(&r, &v) || v < 0 || v > 100) {
+                bad_request(resp);
+                return;
+            }
+            patch.moisture_pct = v;
+            have_moist = true;
+        } else if (strcmp(key, "faults") == 0) {
+            if (have_faults || !read_vc_faults_obj(&r, &patch)) {
+                bad_request(resp);
+                return;
+            }
+            have_faults = true;
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    irr::VcState *vc = irr::findVc(g_topo, pc_id, line_id, vc_id);
+    if (vc == nullptr) {
+        not_found(resp);
+        return;
+    }
+    if (have_serial) {
+        std::memcpy(vc->serial, patch.serial, sizeof(vc->serial));
+    }
+    if (have_light) {
+        vc->light_lux = patch.light_lux;
+    }
+    if (have_temp) {
+        vc->temp_mc = patch.temp_mc;
+    }
+    if (have_moist) {
+        vc->moisture_pct = patch.moisture_pct;
+    }
+    if (have_faults) {
+        vc->fault_valve = patch.fault_valve;
+        vc->fault_pressure_sensor = patch.fault_pressure_sensor;
+        vc->fault_temp_sensor = patch.fault_temp_sensor;
+        vc->fault_light_sensor = patch.fault_light_sensor;
+    }
+    irr::SimEnvironment::propagate(g_topo);
+
+    char obj[irr::kTopologyJsonBufSize];
+    size_t n = irr::serializeVc(*vc, obj, sizeof(obj));
+    if (n == 0) {
+        server_error(resp);
+        return;
+    }
+    char buf[irr::kTopologyJsonBufSize];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "vc");
+    irr_json_w_raw(&w, obj);
+    irr_json_w_obj_end(&w);
+    write_json_body(resp, 200, &w);
+}
+
+void handle_topology_vc_add(const irr_http_request_t *req,
+                            irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    int pc_id = -1, line_id = -1;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pc") == 0) {
+            int64_t v;
+            if (pc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            pc_id = (int)v;
+        } else if (strcmp(key, "line") == 0) {
+            int64_t v;
+            if (line_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            line_id = (int)v;
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    irr::LineState *line = irr::findLine(g_topo, pc_id, line_id);
+    if (line == nullptr) {
+        not_found(resp);
+        return;
+    }
+    irr::VcState *vc = irr::addVc(*line);
+    if (vc == nullptr) {
+        bad_request(resp);
+        return;
+    }
+    irr::SimEnvironment::propagate(g_topo);
+
+    char obj[irr::kTopologyJsonBufSize];
+    size_t n = irr::serializeVc(*vc, obj, sizeof(obj));
+    if (n == 0) {
+        server_error(resp);
+        return;
+    }
+    char buf[irr::kTopologyJsonBufSize];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "vc");
+    irr_json_w_raw(&w, obj);
+    irr_json_w_obj_end(&w);
+    write_json_body(resp, 200, &w);
+}
+
+void handle_topology_vc_remove(const irr_http_request_t *req,
+                               irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    int pc_id = -1, line_id = -1, vc_id = -1;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pc") == 0) {
+            int64_t v;
+            if (pc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            pc_id = (int)v;
+        } else if (strcmp(key, "line") == 0) {
+            int64_t v;
+            if (line_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            line_id = (int)v;
+        } else if (strcmp(key, "vc") == 0) {
+            int64_t v;
+            if (vc_id != -1 || !irr_json_read_int(&r, &v)) {
+                bad_request(resp);
+                return;
+            }
+            vc_id = (int)v;
+        } else {
+            bad_request(resp);
+            return;
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    irr::LineState *line = irr::findLine(g_topo, pc_id, line_id);
+    if (line == nullptr) {
+        not_found(resp);
+        return;
+    }
+    if (!irr::removeVc(*line, vc_id)) {
+        not_found(resp);
+        return;
+    }
+    irr::SimEnvironment::propagate(g_topo);
+    irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
+}
+
+void handle_topology_save(const irr_http_request_t *req,
+                          irr_http_response_t *resp)
+{
+    (void)req;
+    std::string err;
+    if (!irr::saveTopologyFile(g_topo, g_fixture_path, &err)) {
+        server_error(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
+}
+
+void handle_topology_load(const irr_http_request_t *req,
+                          irr_http_response_t *resp)
+{
+    (void)req;
+    SimTopology tmp;
+    std::string err;
+    if (!irr::loadTopologyFile(tmp, g_fixture_path, &err)) {
+        bad_request(resp);
+        return;
+    }
+    g_topo = tmp;
+    irr::SimEnvironment::propagate(g_topo);
+    irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
 }
 
 /* ---- route handlers --------------------------------------------------- */
@@ -216,6 +1008,8 @@ void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
         g_sim.paused = false;
         g_sim.speed = 1.0;
         g_sim.generation++; /* a reset starts a new generation */
+        g_topo = irr::makeDefaultTopology(); /* topology resets to defaults */
+        irr::SimEnvironment::propagate(g_topo);
     } else if (action == "speed" && have_speed && speed > 0.0) {
         g_sim.speed = speed;
     } else {
@@ -295,6 +1089,16 @@ const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/control", handle_control},
     {"GET", "/api/v1/engine", handle_engine},
     {"POST", "/api/v1/scenarios/run", handle_scenario_run},
+    {"GET", "/api/v1/topology", handle_topology_get},
+    {"POST", "/api/v1/topology/settings", handle_topology_settings},
+    {"POST", "/api/v1/topology/wc", handle_topology_wc},
+    {"POST", "/api/v1/topology/pc", handle_topology_pc},
+    {"POST", "/api/v1/topology/line", handle_topology_line},
+    {"POST", "/api/v1/topology/vc", handle_topology_vc},
+    {"POST", "/api/v1/topology/vc/add", handle_topology_vc_add},
+    {"POST", "/api/v1/topology/vc/remove", handle_topology_vc_remove},
+    {"POST", "/api/v1/topology/save", handle_topology_save},
+    {"POST", "/api/v1/topology/load", handle_topology_load},
 };
 
 } /* namespace */
@@ -307,6 +1111,21 @@ void irr_sim_api_init(void)
     g_sim.hydraulic.init(10.0 /* L */, 0.5 /* L/s */, 0.2 /* s */, 0.1 /* s */,
                          0.001 /* L/pulse */);
     g_sim.generation = 1;
+
+    g_topo = irr::makeDefaultTopology();
+    std::string err;
+    if (!irr::loadTopologyFile(g_topo, g_fixture_path, &err)) {
+        g_topo = irr::makeDefaultTopology(); /* missing/invalid -> defaults */
+    }
+    irr::SimEnvironment::propagate(g_topo);
+}
+
+void irr_sim_api_set_fixture_path(const char *path)
+{
+    if (path == nullptr || path[0] == '\0') {
+        return;
+    }
+    g_fixture_path = path;
 }
 
 void irr_sim_api_tick(void)
@@ -319,6 +1138,7 @@ void irr_sim_api_tick(void)
     g_sim.hydraulic.step(dt_s);
     g_sim.now_us += (int64_t)((double)g_sim.step_dt_us * g_sim.speed);
     g_sim.step_count++;
+    irr::SimEnvironment::propagate(g_topo);
 }
 
 const irr_http_route_t *irr_sim_api_routes(size_t *count)

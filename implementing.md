@@ -960,3 +960,118 @@ and an in-memory host model (never fabricated device reads).
 - The host API remains a stub over an in-memory host model; invalid readings degrade
   to `null`/`unknown`. Zone editing and watering-config persistence (`config_store`)
   are deliberately deferred to later steps.
+
+---
+
+## S25 — Two WC Build Options (Sim + Target) and Pico SDK CCU
+
+### Goal
+
+Split the project into two build options: (1) a **simulation platform** on the
+host (watering-schedule core, Web UI, RS-485 codec, configs, logs, simulated
+hardware) and (2) a **target firmware** build with the full HAL + SDK stack for
+compile and RAM/FLASH checks — the RP2350 CCU now links the Pico SDK, FreeRTOS,
+lwIP and the cyw43 WiFi driver instead of the previous non-FreeRTOS placeholder.
+
+### Results
+
+- **Two CMake presets** (`CMakePresets.json`): `sim` (host, Debug, tests) and
+  `target` (cross, MinSizeRel, size-gated). `README.md` documents both.
+- **Pico SDK vendored** into `third_party/pico-sdk` (tag 2.1.1) with the
+  `cyw43-driver` and `lwip` submodules initialized (`git submodule update --init`).
+- **CCU rebuilt on the real stack** (`firmware/CMakeLists.txt`): `wc_ccu` is now
+  an `add_executable` under `pico_sdk_init()` linking `pico_cyw43_arch_lwip_sys_freertos`
+  + `pico_stdlib`, with `irr_attach_freertos(wc_ccu CM33_NTZ)`, a CCU
+  `FreeRTOSConfig.h` (`hal/mcu/rp2350/freertos/`), `lwipopts.h`
+  (`hal/mcu/rp2350/lwipopts.h`) and a `controllers/wc/ccu/main.c` that inits
+  stdio/cyw43/FreeRTOS and runs the WC core self-checks.
+- **Toolchain relocation fixes** (`cmake/toolchains/arm-none-eabi.cmake` +
+  `cmake/toolchains/specs/nosys.specs`): the Debian cross-gcc keeps newlib under
+  `.../arm-none-eabi/newlib`, so the specs file is exposed via a repo-local `-B`
+  dir and the Cortex-M33 multilib `-L` is added for the Pico SDK link; the
+  `-ffreestanding -fno-builtin` pair moved from the shared toolchain flags into
+  the STM32G0 targets so the Pico SDK (hosted newlib) does not inherit it.
+
+### Gate verification
+
+- `cmake --preset sim && cmake --build --preset sim` clean; `ctest` 149/149.
+- `cmake --preset target && cmake --build --preset target` clean. Size gate:
+
+  | Target | Flash | RAM | headroom |
+  | --- | --- | --- | --- |
+  | pc | 11812 / 47104 B (25%) | 4512 / 8192 B (55%) | 44% |
+  | vc | 9040 / 14336 B (63%) | 4640 / 8192 B (56%) | 43% |
+  | wc_psu | 7472 / 14336 B (52%) | 4532 / 8192 B (55%) | 44% |
+  | wc_ccu | 304900 / 4194304 B (7%) | 275492 / 524288 B (52%) | 47% |
+
+### Outcome / deferred
+
+- The CCU image now proves the full stack compiles and links within the RP2350
+  regions; on-target WiFi credentials and the lwIP-bound HTTP/SSE server remain
+  hardware bring-up work (the main task is a compile-level init only).
+- TinyUSB and btstack submodules are intentionally not initialized (USB/BLE
+  unused); the RP2350 FreeRTOS integration needs a later pass for the real task
+  set (bus master, storage worker, HTTP/SSE).
+
+---
+
+## S26 — Simulator Web UI
+
+### Goal
+
+Rebuild `testui/` into the two-panel device-tree / properties simulator described
+by `input_documents/simui.md`, back it with a new host-only in-memory topology +
+hydraulic pressure-propagation model, extend the simulator API to expose and mutate
+that model, and persist the configured structure to a JSON fixture. Update
+`README.md`, `implementing.md`, `plans/API.md` and `FILE-INDEX.md`.
+
+### Results
+
+- `sim/world/topology.{h,cpp}` — configurable topology (mandatory WC, up to 4 PCs
+  seeded with one, four fixed irrigation lines each, 0–30 VCs per line) with
+  `makeDefaultTopology()`, `findLine`/`findVc`, `addVc`/`removeVc` (contiguous
+  1-based renumbering on remove).
+- `sim/world/environment.{h,cpp}` — `SimEnvironment::propagate`: a VC reports
+  pressure only when its PC pump is on (and not pump-faulted), its line valve is
+  open, the line is not broken, and `physical_sim` is enabled.
+- `sim/world/topology_io.{h,cpp}` — strict JSON (de)serialization over the bounded
+  shared writer/parser plus host-only `fopen` fixture I/O (not subject to
+  `IRR_HTTP_MAX_BODY`). Added `irr_json_end_object_value` to the shared reader for
+  nested objects.
+- `sim/api/sim_api.{h,cpp}` — 10 new `/api/v1/topology*` routes (GET, settings,
+  wc/pc/line/vc mutations, vc add/remove, save/load); `irr_sim_api_set_fixture_path`;
+  pressure recomputed on read, after each mutation and in `tick`; `reset` also resets
+  the topology to defaults. `apps/sim_server.cpp` gains an optional `--fixture <path>`
+  argument.
+- `testui/` rebuilt into a two-panel tree/properties UI (`index.html`, `style.css`,
+  `js/{api,tree,properties,app}.js`): toolbar (pause/step/reset/speed, physical_sim,
+  save/load, scenario), device tree with expand/collapse and per-line VC add/remove,
+  and per-object property forms + fault checkboxes; no build step, `file://`-safe.
+- Tests: `tests/unit/test_simui_topology.cpp` (seeding, VC bounds/renumbering,
+  pressure matrix, JSON round-trip, malformed/out-of-range rejection, file round-trip)
+  and `tests/integration/test_simui_api.c` (route shape, mutation→GET round-trips,
+  vc add/remove + 30-VC bound, unknown-id 404, malformed 400, save→load).
+- Docs: `plans/API.md` §2 (routes + fixture schema), `README.md` §3, `FILE-INDEX.md`,
+  and this entry.
+
+### Gate verification
+
+- `cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_WARNINGS_AS_ERRORS=ON`
+  and `cmake --build build/host --parallel` clean.
+- `ctest -L unit` 42/42, `ctest -L integration` 4/4; full suite 151/151
+  (42 unit + 4 integration + 4 rtos + 101 scenario files).
+- `cmake --preset target && cmake --build --preset target` clean — no topology/
+  simulator symbols leak into target ELFs (the new code is `irr_sim`/`irr_sim_api`,
+  host-only).
+
+### Outcome
+
+- The topology + pressure model is an approximation (pressure presence, not flow
+  conservation); the mass-balance `HydraulicSystem` remains the source of truth for
+  scenario physics. Adding more than one PC is deferred (per simui §4). Browser/
+  Playwright acceptance remains blocked (Node.js absent), covered by the C
+  integration suite plus manual `file://` checks.
+
+### Evidence
+
+- `build/reports/s26-evidence.md` (generated; not committed).

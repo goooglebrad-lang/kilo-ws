@@ -96,5 +96,8 @@ file(WRITE "${OUT}"
 "}\n")
 
 if(_fail_reason)
-    message(FATAL_ERROR "size_check[${NAME}]: ${_fail_reason}")
+    message(FATAL_ERROR "size_check[${NAME}]: SIZE GATE FAILED - "
+        "flash ${FLASH_USED}/${FLASH_LEN} B (${FLASH_PCT}%), "
+        "ram ${RAM_USED}/${RAM_LEN} B (${RAM_PCT}%), "
+        "ram headroom ${RAM_HEADROOM_PCT_CALC}% - ${_fail_reason}")
 endif()

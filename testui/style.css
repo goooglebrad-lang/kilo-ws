@@ -3,39 +3,208 @@
   font-family: system-ui, sans-serif;
 }
 
+* {
+  box-sizing: border-box;
+}
+
 body {
-  max-width: 60rem;
-  margin: 0 auto;
-  padding: 1rem;
-  line-height: 1.5;
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
-section {
-  margin-top: 1.5rem;
-  padding: 0.75rem;
-  border: 1px solid #999;
+header {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid #999;
+}
+
+h1 {
+  font-size: 1.2rem;
+  margin: 0 0 0.25rem;
+}
+
+#status-line {
+  margin: 0 0 0.5rem;
+  color: #666;
+  font-size: 0.85rem;
+}
+
+#toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.toolbar-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+}
+
+#engine-status {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: #666;
+}
+
+#layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+#tree {
+  width: 320px;
+  min-width: 260px;
+  overflow: auto;
+  border-right: 1px solid #999;
+  padding: 0.5rem;
+}
+
+#properties {
+  flex: 1;
+  overflow: auto;
+  padding: 0.5rem 1rem;
+}
+
+h2 {
+  font-size: 1rem;
+  margin: 0.25rem 0 0.5rem;
+}
+
+h3 {
+  font-size: 0.9rem;
+  margin: 0.75rem 0 0.25rem;
+}
+
+.placeholder {
+  color: #888;
+}
+
+.note {
+  color: #888;
+  font-size: 0.85rem;
+}
+
+/* Tree */
+ul.tree {
+  list-style: none;
+  margin: 0;
+  padding-left: 0.5rem;
+}
+
+ul.tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+li.collapsed > ul {
+  display: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.1rem 0;
+}
+
+.twist {
+  width: 1.1rem;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.twist.leaf {
+  cursor: default;
+}
+
+.node-label {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid transparent;
   border-radius: 0.25rem;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-h1 { font-size: 1.4rem; }
-h2 { font-size: 1.1rem; }
-
-form, div > button {
-  margin: 0.5rem 0;
+.node-label .title {
+  font-weight: 600;
 }
 
-label { margin-inline-end: 0.25rem; }
+.node-label .meta {
+  font-size: 0.8rem;
+  color: #777;
+}
 
-input { padding: 0.25rem; font: inherit; }
+.node-label.selected {
+  background: #d0e7ff;
+  border-color: #2684ff;
+}
+
+.mini {
+  padding: 0.05rem 0.35rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+/* Properties forms */
+.field {
+  margin: 0.35rem 0;
+}
+
+.field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.field .readonly {
+  color: #444;
+}
+
+input {
+  padding: 0.2rem;
+  font: inherit;
+}
+
+input[type="number"] {
+  width: 8rem;
+}
 
 button {
   padding: 0.35rem 0.75rem;
   font: inherit;
   cursor: pointer;
-  margin-inline-end: 0.35rem;
 }
 
 :focus-visible {
   outline: 2px solid #2684ff;
   outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  #layout {
+    flex-direction: column;
+  }
+
+  #tree {
+    width: auto;
+    border-right: none;
+    border-bottom: 1px solid #999;
+    max-height: 40vh;
+  }
 }

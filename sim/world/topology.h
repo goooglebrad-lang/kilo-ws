@@ -85,8 +85,9 @@ SimTopology makeDefaultTopology();
 LineState *findLine(SimTopology &topo, int pcId, int lineId);
 VcState *findVc(SimTopology &topo, int pcId, int lineId, int vcId);
 
-/* Append a VC with the next contiguous id; null if the line is full. */
-VcState *addVc(LineState &line);
+/* Append a VC with the next contiguous id and a globally-unique serial
+ * (VC-%04d); null if the line is full. */
+VcState *addVc(SimTopology &topo, LineState &line);
 
 /* Remove a VC by 1-based id and renumber the remainder to 1..n. */
 bool removeVc(LineState &line, int vcId);

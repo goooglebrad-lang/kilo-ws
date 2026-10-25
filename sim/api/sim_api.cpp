@@ -900,13 +900,11 @@ void handle_topology_vc_add(const irr_http_request_t *req,
         not_found(resp);
         return;
     }
-    int next_serial = irr::nextVcSerial(g_topo);
-    irr::VcState *vc = irr::addVc(*line);
+    irr::VcState *vc = irr::addVc(g_topo, *line);
     if (vc == nullptr) {
         bad_request(resp);
         return;
     }
-    snprintf(vc->serial, sizeof(vc->serial), "VC-%04d", next_serial);
     irr::SimEnvironment::propagate(g_topo);
     g_network.resync(g_topo);
 

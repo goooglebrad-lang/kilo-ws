@@ -35,9 +35,11 @@ function setState(patch) {
  * stream every 2 s on error/close so "live" refresh is reconnect-driven. */
 function connectSSE() {
   const es = new EventSource(API + "/events");
+  let gotSnapshot = false;
   es.addEventListener("snapshot", (e) => {
     try {
       const snap = JSON.parse(e.data);
+      gotSnapshot = true;
       setState({
         connected: true,
         status: Object.assign({}, state.status, {
@@ -53,7 +55,9 @@ function connectSSE() {
   });
   es.onerror = () => {
     es.close();
-    setState({ connected: false });
+    if (!gotSnapshot) {
+      setState({ connected: false });
+    }
     setTimeout(connectSSE, 2000);
   };
 }

@@ -98,14 +98,16 @@ VcState *findVc(SimTopology &topo, int pcId, int lineId, int vcId)
     return nullptr;
 }
 
-VcState *addVc(LineState &line)
+VcState *addVc(SimTopology &topo, LineState &line)
 {
     if ((int)line.vcs.size() >= kMaxVcPerLine) {
         return nullptr;
     }
     VcState vc{};
     vc.id = (int)line.vcs.size() + 1;
-    set_serial(vc.serial, "VC-0001");
+    char serial[16];
+    snprintf(serial, sizeof(serial), "VC-%04d", nextVcSerial(topo));
+    set_serial(vc.serial, serial);
     vc.light_lux = 0;
     vc.temp_mc = 22000;
     vc.moisture_pct = 30;

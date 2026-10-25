@@ -44,24 +44,30 @@ static void test_default_seeding(void)
 
 static void test_add_vc_bound(void)
 {
-    LineState line{};
-    line.id = 1;
+    SimTopology t = makeDefaultTopology();
+    LineState &line = t.pcs[0].lines[0];
+    line.vcs.clear();
     for (int i = 0; i < kMaxVcPerLine; i++) {
-        VcState *vc = addVc(line);
+        VcState *vc = addVc(t, line);
         TEST_ASSERT_NOT_NULL(vc);
         TEST_ASSERT_EQUAL_INT(i + 1, vc->id);
     }
-    TEST_ASSERT_NULL(addVc(line));
+    TEST_ASSERT_NULL(addVc(t, line));
     TEST_ASSERT_EQUAL_INT(kMaxVcPerLine, (int)line.vcs.size());
+
+    /* added VCs get globally-unique serials (default seeds VC-0002..VC-0004) */
+    TEST_ASSERT_EQUAL_STRING("VC-0005", line.vcs[0].serial);
+    TEST_ASSERT_EQUAL_STRING("VC-0006", line.vcs[1].serial);
 }
 
 static void test_remove_vc_renumbering(void)
 {
-    LineState line{};
-    line.id = 1;
-    addVc(line);
-    addVc(line);
-    addVc(line);
+    SimTopology t = makeDefaultTopology();
+    LineState &line = t.pcs[0].lines[0];
+    line.vcs.clear();
+    addVc(t, line);
+    addVc(t, line);
+    addVc(t, line);
     TEST_ASSERT_EQUAL_INT(3, (int)line.vcs.size());
 
     TEST_ASSERT_TRUE(removeVc(line, 2));
@@ -94,7 +100,7 @@ static SimTopology single_vc_topology(void)
             line.vcs.clear();
         }
     }
-    VcState *vc = addVc(t.pcs[0].lines[0]);
+    VcState *vc = addVc(t, t.pcs[0].lines[0]);
     TEST_ASSERT_NOT_NULL(vc);
     t.pcs[0].lines[0].valve_open = true;
     t.pcs[0].pump_on = true;

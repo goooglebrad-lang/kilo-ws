@@ -103,6 +103,9 @@ void Rs485Network::resync(const SimTopology &topo)
     std::memset(&bus_, 0, sizeof(bus_));
     irr_bus_init(&bus_);
     (void)irr_bus_add_node(&bus_, IRR_LINK_ADDR_MASTER);
+    irr_bus_byte_link_init(&master_link_, &master_link_ctx_, &bus_,
+                           IRR_LINK_ADDR_MASTER);
+    irr_master_init(&master_, &master_link_, IRR_LINK_ADDR_MASTER);
     for (PcNode &pc : pcs_) {
         if (pc.address != 0) {
             (void)irr_bus_add_node(&bus_, pc.address);
@@ -118,6 +121,12 @@ void Rs485Network::resync(const SimTopology &topo)
         irr_vc_config_default(&cfg);
         irr_vc_init(&vc.core, &cfg);
         irr_vc_boot(&vc.core, vc.address, 0);
+        vc.node_ctx.core = &vc.core;
+        vc.node_ctx.serial = vc.serial;
+        vc.node_ctx.lease_us = kLeaseUs;
+        irr_bus_byte_link_init(&vc.link, &vc.link_ctx, &bus_, vc.address);
+        irr_node_init(&vc.node, &vc.link, vc.address, irr_vc_node_apply,
+                      &vc.node_ctx);
     }
     ran_ = true;
 }
@@ -354,64 +363,23 @@ void Rs485Network::advance(VcNode &vc, int64_t now_us)
 
 bool Rs485Network::sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us)
 {
-    /* Inter-frame idle gap so listeners reset their RX buffers for the new
-     * frame (irr_bus_step resets listeners only on a fresh frame start). */
+    /* Inter-frame idle gap so listeners reset their RX buffers (and the node's
+     * stream parser re-synchronizes) before the new frame. */
     for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
         irr_bus_step(&bus_);
     }
 
-    uint8_t payload[IRR_CODEC_MAX_SIZE];
-    uint8_t payload_len = 0;
-    pack_msg(type, payload, &payload_len);
-
-    irr_link_frame_t f;
-    std::memset(&f, 0, sizeof(f));
-    f.dst = vc.address;
-    f.src = IRR_LINK_ADDR_MASTER;
-    std::memcpy(f.payload, payload, payload_len);
-    f.payload_len = payload_len;
-
-    uint8_t frame[IRR_LINK_FRAME_MAX];
-    size_t frame_len = 0;
-    if (irr_link_frame_pack(&f, frame, sizeof(frame), &frame_len) != IRR_LINK_OK) {
-        return false;
-    }
-    if (!irr_bus_send(&bus_, IRR_LINK_ADDR_MASTER, frame, (uint8_t)frame_len)) {
+    if (!irr_master_send(&master_, vc.address, type)) {
         return false;
     }
 
-    irr_bus_node_t *n = irr_bus_node(&bus_, vc.address);
-    for (int i = 0; i < 100 && n != nullptr && n->rx_state != IRR_BUS_RX_FRAME;
-         i++) {
+    /* Drive the wire and the target node until it dispatches the command. */
+    uint32_t before = vc.node.rx_frames;
+    for (int i = 0; i < 100 && vc.node.rx_frames == before; i++) {
         irr_bus_step(&bus_);
+        irr_node_tick(&vc.node, now_us);
     }
-    if (n == nullptr || n->rx_state != IRR_BUS_RX_FRAME) {
-        return false;
-    }
-
-    irr_link_frame_t rf;
-    if (irr_link_frame_unpack(n->rx_buf, n->rx_len, &rf) != IRR_LINK_OK ||
-        !irr_link_frame_is_for(&rf, vc.address)) {
-        n->rx_state = IRR_BUS_RX_IDLE;
-        return false;
-    }
-    irr_msg_t rm;
-    if (irr_msg_unpack(rf.payload, rf.payload_len, &rm) != IRR_CODEC_OK) {
-        n->rx_state = IRR_BUS_RX_IDLE;
-        return false;
-    }
-    n->rx_state = IRR_BUS_RX_IDLE;
-
-    switch (rm.type) {
-    case IRR_MSG_OPEN:
-        return irr_vc_command(&vc.core, (uint32_t)vc.address, IRR_VC_CMD_OPEN,
-                              kLeaseUs, now_us);
-    case IRR_MSG_CLOSE:
-        return irr_vc_command(&vc.core, (uint32_t)vc.address, IRR_VC_CMD_CLOSE,
-                              0, now_us);
-    default:
-        return false;
-    }
+    return vc.node.rx_frames > before;
 }
 
 bool Rs485Network::applyOpen(uint32_t serial, int64_t now_us)

@@ -25,6 +25,11 @@ typedef enum {
     IRR_MSG_CLOSE = 5,       /* master -> VC: close valve (no payload) */
     IRR_MSG_STATUS = 6,      /* master -> VC: report valve state (no payload) */
     IRR_MSG_STATUS_ACK = 7,  /* VC -> master: valve state */
+    IRR_MSG_PC_START = 8,        /* master -> PC: start a dose */
+    IRR_MSG_PC_STOP = 9,         /* master -> PC: terminal stop */
+    IRR_MSG_PC_RENEW = 10,       /* master -> PC: extend the permit */
+    IRR_MSG_PC_STATUS = 11,      /* master -> PC: report delivery state */
+    IRR_MSG_PC_STATUS_ACK = 12,  /* PC -> master: delivery state */
     IRR_MSG_COUNT
 } irr_msg_type_t;
 
@@ -55,6 +60,25 @@ typedef struct {
     bool open;
 } irr_msg_status_ack_t;
 
+/* PC delivery order: start a dose on one outlet with an absolute deadline and
+ * permit (mirrors irr_pc_order_t without depending on the controller). */
+typedef struct {
+    uint8_t valve_index;  /* 0..3 outlet */
+    uint64_t volume_ul;   /* target dose, microlitres */
+    int64_t deadline_us;  /* absolute completion deadline */
+    int64_t permit_us;    /* absolute permit expiry */
+} irr_msg_pc_start_t;
+
+typedef struct {
+    int64_t permit_us;    /* new absolute permit expiry */
+} irr_msg_pc_renew_t;
+
+typedef struct {
+    uint8_t state;        /* irr_pc_state_t value */
+    uint8_t fault;        /* irr_pc_fault_t value */
+    uint8_t dose_complete;/* bool */
+} irr_msg_pc_status_ack_t;
+
 typedef struct {
     irr_msg_type_t type;
     union {
@@ -62,6 +86,9 @@ typedef struct {
         irr_msg_telemetry_t telemetry;
         irr_msg_hello_ack_t hello_ack;
         irr_msg_status_ack_t status_ack;
+        irr_msg_pc_start_t pc_start;
+        irr_msg_pc_renew_t pc_renew;
+        irr_msg_pc_status_ack_t pc_status_ack;
     } u;
 } irr_msg_t;
 

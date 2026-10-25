@@ -10,6 +10,7 @@
 
 #include "hal/mcu/codec_exercise.h"
 #include "hal/mcu/link_exercise.h"
+#include "hal/mcu/node_exercise.h"
 
 extern int irr_psu_selfcheck(void);
 
@@ -18,9 +19,11 @@ static void vApplicationTask(void *pvParameters)
     (void)pvParameters;
     volatile int codec_ok = irr_codec_selfcheck();
     volatile int link_ok = irr_link_selfcheck();
+    volatile int node_ok = irr_node_runtime_selfcheck();
     volatile int psu_ok = irr_psu_selfcheck();
     (void)codec_ok;
     (void)link_ok;
+    (void)node_ok;
     (void)psu_ok;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));

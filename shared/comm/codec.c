@@ -32,6 +32,13 @@ static void put_i64(uint8_t *p, int64_t v)
     }
 }
 
+static void put_u64(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; i++) {
+        p[i] = (uint8_t)((v >> (8 * i)) & 0xFF);
+    }
+}
+
 static uint8_t get_u8(const uint8_t *p)
 {
     return p[0];
@@ -57,6 +64,15 @@ static int64_t get_i64(const uint8_t *p)
     return (int64_t)u;
 }
 
+static uint64_t get_u64(const uint8_t *p)
+{
+    uint64_t u = 0;
+    for (int i = 7; i >= 0; i--) {
+        u = (u << 8) | p[i];
+    }
+    return u;
+}
+
 /* ---- byte budgets ------------------------------------------------------ */
 
 size_t irr_msg_payload_size(irr_msg_type_t type)
@@ -75,6 +91,15 @@ size_t irr_msg_payload_size(irr_msg_type_t type)
         return 4 + 1; /* serial + role */
     case IRR_MSG_STATUS_ACK:
         return 1; /* open */
+    case IRR_MSG_PC_START:
+        return 1 + 8 + 8 + 8; /* valve_index + volume + deadline + permit */
+    case IRR_MSG_PC_STOP:
+    case IRR_MSG_PC_STATUS:
+        return 0;
+    case IRR_MSG_PC_RENEW:
+        return 8; /* permit */
+    case IRR_MSG_PC_STATUS_ACK:
+        return 1 + 1 + 1; /* state + fault + dose_complete */
     default:
         return 0;
     }
@@ -112,6 +137,23 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
     case IRR_MSG_STATUS_ACK:
         put_u8(p, msg->u.status_ack.open ? 1u : 0u);
         return 1;
+    case IRR_MSG_PC_START:
+        put_u8(p, msg->u.pc_start.valve_index);
+        put_u64(p + 1, msg->u.pc_start.volume_ul);
+        put_i64(p + 9, msg->u.pc_start.deadline_us);
+        put_i64(p + 17, msg->u.pc_start.permit_us);
+        return 25;
+    case IRR_MSG_PC_STOP:
+    case IRR_MSG_PC_STATUS:
+        return 0;
+    case IRR_MSG_PC_RENEW:
+        put_i64(p, msg->u.pc_renew.permit_us);
+        return 8;
+    case IRR_MSG_PC_STATUS_ACK:
+        put_u8(p, msg->u.pc_status_ack.state);
+        put_u8(p + 1, msg->u.pc_status_ack.fault);
+        put_u8(p + 2, msg->u.pc_status_ack.dose_complete);
+        return 3;
     default:
         return 0;
     }
@@ -171,6 +213,23 @@ static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
         return IRR_CODEC_OK;
     case IRR_MSG_STATUS_ACK:
         msg->u.status_ack.open = get_u8(p) != 0u;
+        return IRR_CODEC_OK;
+    case IRR_MSG_PC_START:
+        msg->u.pc_start.valve_index = get_u8(p);
+        msg->u.pc_start.volume_ul = get_u64(p + 1);
+        msg->u.pc_start.deadline_us = get_i64(p + 9);
+        msg->u.pc_start.permit_us = get_i64(p + 17);
+        return IRR_CODEC_OK;
+    case IRR_MSG_PC_STOP:
+    case IRR_MSG_PC_STATUS:
+        return IRR_CODEC_OK;
+    case IRR_MSG_PC_RENEW:
+        msg->u.pc_renew.permit_us = get_i64(p);
+        return IRR_CODEC_OK;
+    case IRR_MSG_PC_STATUS_ACK:
+        msg->u.pc_status_ack.state = get_u8(p);
+        msg->u.pc_status_ack.fault = get_u8(p + 1);
+        msg->u.pc_status_ack.dose_complete = get_u8(p + 2);
         return IRR_CODEC_OK;
     default:
         return IRR_CODEC_ERR_UNKNOWN_TYPE;

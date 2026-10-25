@@ -26,6 +26,8 @@ function(irr_add_stm32g0_firmware name app_length heap_size main_src flash_len r
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/crc24.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/codec.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/link.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/stream_parser.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/node_runtime.c
     )
 
     target_compile_options(${name} PRIVATE -mcpu=cortex-m0plus -mthumb -ffreestanding -fno-builtin -Wall -Wextra)
@@ -124,6 +126,8 @@ add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/crc24.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/codec.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/link.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/stream_parser.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/node_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/hash.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/record.c

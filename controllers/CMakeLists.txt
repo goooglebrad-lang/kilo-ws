@@ -7,9 +7,11 @@
 
 add_library(irr_pc STATIC
     pc/pc_controller.c
+    pc/pc_node.c
 )
 add_library(irr_vc STATIC
     vc/vc_controller.c
+    vc/vc_node.c
 )
 add_library(irr_wc_ccu STATIC
     wc/ccu/wc_coordinator.cpp

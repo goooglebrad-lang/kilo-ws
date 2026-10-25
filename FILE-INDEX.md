@@ -22,9 +22,13 @@ add it here.
 | `codec.h/.c` | Versioned packed binary codec (v1) | `irr_msg_pack`, `irr_msg_unpack`, `irr_msg_payload_size`, `irr_msg_packed_size` |
 | `codec_json.h/.c` | JSON codec for the message catalog (golden vectors) | `irr_msg_json_encode`, `irr_msg_json_decode` |
 | `json.h/.c` | Bounded JSON writer + strict parser (no heap) | `irr_json_w_*` (writer), `irr_json_begin_object/array`, `irr_json_next_key`, `irr_json_read_*`, `irr_json_skip_value` |
-| `message.h` | Protocol message catalog (v1): `IRR_MSG_PING`, `IRR_MSG_TELEMETRY`, discovery `HELLO_ACK` carrying `{serial, role}` | `irr_msg_t`, `irr_msg_type_t`, `irr_dev_role_t`, `irr_msg_hello_ack_t` |
+| `message.h` | Protocol message catalog (v1): `IRR_MSG_PING`, `IRR_MSG_TELEMETRY`, discovery `HELLO_ACK`, VC `OPEN/CLOSE/STATUS*`, PC `PC_START/PC_STOP/PC_RENEW/PC_STATUS*` | `irr_msg_t`, `irr_msg_type_t`, `irr_dev_role_t`, `irr_msg_hello_ack_t` |
 | `link.h/.c` | Framed point-to-point link, sessions, dedup, leases | `irr_link_*`, `irr_link_frame_*`, `irr_lease_init/renew`, `irr_link_selfcheck` (hal) |
 | `transport.h/.c` | Virtual bus (in-memory) with corruption injection | `irr_bus_*` |
+| `stream_parser.h/.c` | Incremental byte-stream framer (idle-gap delimiter, resync) | `irr_stream_parser_init/feed/tick` |
+| `node_runtime.h/.c` | Portable node command loop (RX→parse→address filter→apply→encode→TX) | `irr_node_init/tick`, `irr_node_apply_fn` |
+| `master_runtime.h/.c` | Portable master command loop (encode/queue + decode responses) | `irr_master_init/send/send_msg/receive` |
+| `bus_byte_link.h/.c` | `irr_byte_link_t` over the virtual `irr_bus_t` (host/sim) | `irr_bus_byte_link_init` |
 | `discovery.h/.c` | Bus discovery + address assignment | `irr_discovery_assign` |
 | `host_adapter.h/.c` | Host serial-adapter contract + virtual-bus adapter | `irr_virtual_adapter_init` |
 | `wire_budget.h/.c` | Wire byte-budget computation | `irr_wire_budget_compute` |
@@ -72,7 +76,9 @@ add it here.
 | File | Purpose | Key symbols |
 | --- | --- | --- |
 | `pc/pc_controller.h/.c` | PC arbiter + protections (C11): pump selection, dose meters, fault lattice | `irr_pc_config_default/init/step/reset`, `irr_pc_*` |
+| `pc/pc_node.h/.c` | PC dispatch binding for the node runtime (HELLO/PC_START/PC_STOP/PC_RENEW/PC_STATUS) | `irr_pc_node_apply`, `irr_pc_node_ctx_t` |
 | `vc/vc_controller.h/.c` | VC valve lease + diagnostics (C11) | `irr_vc_config_default/init/boot/reset/command/step`, `irr_vc_identity_*` |
+| `vc/vc_node.h/.c` | VC dispatch binding for the node runtime (HELLO/OPEN/CLOSE/STATUS) | `irr_vc_node_apply`, `irr_vc_node_ctx_t` |
 | `wc/psu/psu_controller.h/.cpp` | PSU rail sequencing + battery policy (C++17) | `irr::psu::PsuController`, `irr_psu_selfcheck` |
 | `wc/ccu/wc_coordinator.h/.cpp` | Commissioning/delivery coordinator (C++17) | `irr::wc::CommissioningCoordinator`, `DeviceSupervisor`, `WateringCoordinator`, `irr_wc_coordinator_selfcheck` |
 | `wc/ccu/check_coordinator.h/.cpp` | Boot-integrity + check-run coordinator (C++17) | `irr::wc::BootIntegrityCoordinator`, `CheckRunCoordinator`, `irr_check_coordinator_selfcheck` |
@@ -94,7 +100,7 @@ add it here.
 | `world/environment.h/.cpp` | Hydraulic pressure-propagation pass | `irr::SimEnvironment::propagate` |
 | `world/topology_io.h/.cpp` | Topology JSON (de)serialization + fixture file I/O | `irr::serializeTopology`, `deserializeTopology`, `loadTopologyFile`, `saveTopologyFile` |
 | `world/wc_projection.h/.cpp` | Sim → WC host-model projection (capacity %/ml, water ml, pump/valves/degraded) | `irr::projectWcView` |
-| `world/rs485_network.h/.cpp` | Simulated RS-485 bus + real `irr_vc_t` cores + discovery/command routing (all PCs + VCs, role-aware) | `irr::Rs485Network` (`resync`, `step`, `applyOpen`, `applyClose`, `snapshot`) |
+| `world/rs485_network.h/.cpp` | Simulated RS-485 bus + real `irr_vc_t` cores + discovery, driven through `node_runtime`/`master_runtime` | `irr::Rs485Network` (`resync`, `step`, `applyOpen`, `applyClose`, `snapshot`) |
 | `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
 | `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
 | `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
@@ -133,10 +139,11 @@ add it here.
 | File | Purpose |
 | --- | --- |
 | `hal/host/socket.h/.c` | POSIX TCP socket adapter (host only) |
+| `hal/include/byte_link.h` | `irr_byte_link_t` byte-link seam (UART/RS-485 vs virtual bus) |
 | `hal/host/freertos/FreeRTOSConfig.h` | Host POSIX FreeRTOS config (`configUSE_TIMERS=0`) |
 | `hal/mcu/freertos/FreeRTOSConfig.h` | Target FreeRTOS config |
 | `hal/mcu/{stm32g0,rp2350}/startup_*.c` | Target startup vectors |
-| `hal/mcu/mem.c`, `codec_exercise.h`, `link_exercise.h` | Skeleton self-check helpers |
+| `hal/mcu/mem.c`, `codec_exercise.h`, `link_exercise.h`, `node_exercise.h` | Skeleton self-check helpers (`irr_node_runtime_selfcheck`) |
 | `apps/sim_wc_server.cpp` | Merged WC (8080) + simulator (8081) HTTP server, single-threaded `select()` loop |
 | `firmware/CMakeLists.txt` | Four target ELF definitions + linker regions |
 

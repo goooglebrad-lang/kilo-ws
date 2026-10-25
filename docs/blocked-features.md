@@ -44,3 +44,13 @@ produces the same binaries at `/usr` and is the preferred CI path.
 | Target high-water-mark / interrupt-latency | DEFERRED | host FreeRTOS stack measurements do not replace target measurements; needs hardware bring-up |
 | CCU lwIP + Pico SDK boot stage 2 | DEFERRED | `wc_ccu` remains a non-FreeRTOS memory placeholder; on-target HTTP/SSE binding lands at hardware bring-up |
 | Host FreeRTOS `configUSE_TIMERS` | LIMITATION | V11.1.0 POSIX port hangs when the software-timer daemon starts first; host keeps `configUSE_TIMERS=0` and uses a software heartbeat monitor for stall detection |
+
+## S31 RS-485 runtime note
+
+The portable on-wire loop (`shared/comm/{stream_parser,node_runtime,master_runtime}.c`,
+`hal/include/byte_link.h`) now links into every target image and is measured by
+the size gate. The hardware-side seam — a STM32 LL UART driver with RS-485
+driver-enable turnaround — is intentionally not implemented yet: no LL
+peripheral library is vendored and no pin/datasheet confirmation exists, so per
+the unsupported-driver policy there is no stub returning a fabricated success.
+The byte-link interface is the boundary; the driver lands at hardware bring-up.

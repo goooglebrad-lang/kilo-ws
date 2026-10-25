@@ -30,7 +30,11 @@
 
 extern "C" {
 #include "controllers/vc/vc_controller.h"
+#include "controllers/vc/vc_node.h"
+#include "shared/comm/bus_byte_link.h"
+#include "shared/comm/master_runtime.h"
 #include "shared/comm/message.h"
+#include "shared/comm/node_runtime.h"
 #include "shared/comm/transport.h"
 }
 
@@ -80,6 +84,11 @@ private:
         irr_vc_t core{};
         irr_vc_inputs_t in{};
         irr_vc_outputs_t out{};
+
+        irr_node_t node{};
+        irr_byte_link_t link{};
+        irr_bus_byte_link_ctx_t link_ctx{};
+        irr_vc_node_ctx_t node_ctx{};
     };
 
     void runDiscovery();
@@ -92,6 +101,9 @@ private:
                                int vc_id) const;
 
     irr_bus_t bus_{};
+    irr_master_t master_{};
+    irr_byte_link_t master_link_{};
+    irr_bus_byte_link_ctx_t master_link_ctx_{};
     std::vector<PcNode> pcs_;
     std::vector<VcNode> vcs_;
     bool wc_fault_rs485_ = false;

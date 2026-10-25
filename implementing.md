@@ -1331,3 +1331,72 @@ analysis is in `plans/wc-webui-gap-plan.md`.
   round-trip test exercises upsert + validation instead.
 - D6 tank fullness stays sourced from `topo.wc.tank_*_ml` (per the plan's
   default); the raw PC `LEVEL` sensor remains a follow-up.
+
+---
+
+## S31 — RS-485 Node Runtime (decode → dispatch → step → encode)
+
+Implements `plans/rs485-runtime-plan.md` Phase A plus the target-portability
+slice of Phase B. The goal is one portable C11 on-wire loop shared verbatim by
+the firmware and the simulator, replacing the sim's hand-rolled VC dispatch and
+giving `main.c` a real command loop to grow into.
+
+### Changes
+
+- `hal/include/byte_link.h` — `irr_byte_link_t` seam (`tx`/`rx_available`/
+  `rx_read`/`idle`): the only hardware-dependent thing the runtime touches.
+- `shared/comm/stream_parser.{h,c}` — incremental byte-stream framer. Link
+  frames carry no length field, so the inter-frame idle gap is the delimiter;
+  a partial frame times out and resyncs (CRC/overflow), emitting a decoded
+  `irr_link_frame_t` or an error.
+- `shared/comm/node_runtime.{h,c}` — `irr_node_t`: drain RX → parser → address
+  filter (`irr_link_frame_is_for`) → `apply` callback → pack/queue response →
+  TX on idle. Controller-agnostic (the `apply` callback bridges to a core).
+- `shared/comm/master_runtime.{h,c}` — `irr_master_t`: encode/queue a command
+  frame with session/sequence (`irr_master_send`/`irr_master_send_msg`), and
+  drain RX into a decoded response message (the bus-owner side of the loop).
+- `shared/comm/message.h` + `codec.c` — PC command catalog added:
+  `IRR_MSG_PC_START` (valve/volume/deadline/permit), `IRR_MSG_PC_STOP`,
+  `IRR_MSG_PC_RENEW`, `IRR_MSG_PC_STATUS` + `IRR_MSG_PC_STATUS_ACK`
+  (state/fault/dose_complete), all within the 32-byte codec budget.
+- `shared/comm/bus_byte_link.{h,c}` — `irr_byte_link_t` over the virtual
+  `irr_bus_t` (sim/host); passive, so the engine drives `irr_bus_step()`.
+- `controllers/vc/vc_node.{h,c}` — VC dispatch binding (`irr_vc_node_apply`):
+  HELLO→HELLO_ACK(serial,role), OPEN/CLOSE→`irr_vc_command`, STATUS→
+  STATUS_ACK(open). Added to `irr_vc`.
+- `controllers/pc/pc_node.{h,c}` — PC dispatch binding (`irr_pc_node_apply`):
+  HELLO→HELLO_ACK(role=PC), PC_START→`irr_pc_start`, PC_STOP→`irr_pc_stop`,
+  PC_RENEW→`irr_pc_renew`, PC_STATUS→PC_STATUS_ACK. Added to `irr_pc`.
+- `sim/world/rs485_network.cpp` — VC nodes now run through `node_runtime` and
+  the master through `master_runtime` over `irr_bus_t`; the hand-rolled
+  `sendCommand` decode/dispatch is removed. Discovery (trie) and `applyOpen`/
+  `applyClose` semantics are unchanged.
+- `hal/mcu/node_exercise.h` — `irr_node_runtime_selfcheck()` drives one node
+  against a scripted in-memory byte link; wired into the four target `main.c`
+  files so the runtime is linked and measured. `stream_parser.c`/`node_runtime.c`
+  added to every firmware target.
+
+### Tests
+
+- `tests/unit/test_node_runtime.c` — one VC node over `irr_bus_t`: HELLO→
+  HELLO_ACK, OPEN→STATUS(open)→CLOSE→STATUS(closed), foreign-address ignored.
+- `tests/unit/test_rs485_runtime.c` — master + 4 VC nodes over `irr_bus_t`:
+  unicast addressing, STATUS/STATUS_ACK round-trip, corruption → resync.
+- `tests/unit/test_pc_node.c` — master + 1 PC node over `irr_bus_t`:
+  HELLO_ACK(role=PC), PC_START→PRIMING, PC_STATUS→STATUS_ACK, PC_STOP→COASTING.
+
+### Gate verification
+
+- Host non-scenario suite 56/56 (47 unit + 5 integration + 4 rtos).
+- Firmware cross-build + size gate clean: node runtime + stream parser now link
+  into all four images (vc 10268 B flash 71% / 4640 B RAM 56.6%; headroom
+  ≥ 43%).
+
+### Deviations / deferred
+
+- The STM32 LL UART/RS-485 driver and DE turnaround (Phase B hardware) remain
+  deferred to hardware bring-up; `hal/include/byte_link.h` is the seam and the
+  target self-check proves the runtime itself is MCU-portable.
+- The per-peer retry/dedupe supervisor (`irr_link_t`) is still applied by the
+  caller (CCU coordinator), not baked into `master_runtime`; CCU on-target
+  binding (Pico SDK + lwIP) remains deferred per `docs/blocked-features.md`.

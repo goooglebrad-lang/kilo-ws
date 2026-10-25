@@ -8,7 +8,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 
 - **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
   `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S30).
+- **What was built so far**: `implementing.md` (S01–S31).
 - **Known limitations**: `docs/blocked-features.md`.
 
 ## Repository layout
@@ -16,7 +16,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 | Path | Contents |
 | --- | --- |
 | `plans/` | The canonical plan + supplementary docs (architecture, modules, storage, API, testing) |
-| `shared/comm/` | Portable C11 codec/CRC/link/JSON/HTTP (transport-agnostic) |
+| `shared/comm/` | Portable C11 codec/CRC/link/JSON/HTTP plus the on-wire node & master runtime (`stream_parser`, `node_runtime`, `master_runtime`, `bus_byte_link`) |
 | `shared/data/` | Portable C11 durable-storage stack (media, records, history, update) |
 | `shared/control/` | Portable C11 control primitives (time, units, scheduler, moisture, …) |
 | `controllers/` | Role application logic: PC/VC (C11), WC CCU/PSU (C++17), WC API |
@@ -333,5 +333,5 @@ ticks). See `plans/TESTING.md` for details.
 - `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
 - `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
 - `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S30).
+- `implementing.md` — step-by-step implementation record (S01–S31).
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.

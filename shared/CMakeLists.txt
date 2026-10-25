@@ -19,6 +19,10 @@ add_library(irr_shared_c STATIC
     comm/link.c
     comm/transport.c
     comm/discovery.c
+    comm/stream_parser.c
+    comm/node_runtime.c
+    comm/master_runtime.c
+    comm/bus_byte_link.c
     comm/wire_budget.c
     comm/host_adapter.c
     comm/hash.c

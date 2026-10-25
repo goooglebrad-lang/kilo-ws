@@ -15,6 +15,7 @@
 
 #include "hal/mcu/codec_exercise.h"
 #include "hal/mcu/link_exercise.h"
+#include "hal/mcu/node_exercise.h"
 
 extern int irr_wc_coordinator_selfcheck(void);
 extern int irr_check_coordinator_selfcheck(void);
@@ -28,6 +29,7 @@ static void run_selfchecks(void)
 {
     (void)irr_codec_selfcheck();
     (void)irr_link_selfcheck();
+    (void)irr_node_runtime_selfcheck();
     (void)irr_wc_coordinator_selfcheck();
     (void)irr_check_coordinator_selfcheck();
     (void)irr_history_selfcheck();

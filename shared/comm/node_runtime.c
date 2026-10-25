@@ -1,0 +1,98 @@
+#include "shared/comm/node_runtime.h"
+
+#include <string.h>
+
+void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
+                   irr_link_addr_t addr, irr_node_apply_fn apply, void *ctx)
+{
+    memset(node, 0, sizeof(*node));
+    node->link = link;
+    node->addr = addr;
+    node->apply = apply;
+    node->ctx = ctx;
+    irr_stream_parser_init(&node->parser, IRR_NODE_IDLE_GAP);
+}
+
+static void send_response(irr_node_t *node, const irr_link_frame_t *req,
+                          const irr_msg_t *out)
+{
+    uint8_t payload[IRR_CODEC_MAX_SIZE];
+    size_t plen = 0;
+
+    if (irr_msg_pack(out, payload, sizeof(payload), &plen) != IRR_CODEC_OK) {
+        return;
+    }
+    if (plen > sizeof(node->txbuf)) {
+        return;
+    }
+
+    irr_link_frame_t resp;
+    memset(&resp, 0, sizeof(resp));
+    resp.dst = req->src;
+    resp.src = node->addr;
+    resp.session = req->session;
+    resp.seq = req->seq;
+    memcpy(resp.payload, payload, plen);
+    resp.payload_len = (uint8_t)plen;
+
+    size_t len = 0;
+    if (irr_link_frame_pack(&resp, node->txbuf, sizeof(node->txbuf), &len) !=
+        IRR_LINK_OK) {
+        return;
+    }
+
+    node->txlen = len;
+    node->pending = true;
+}
+
+static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
+                     irr_time_us now_us)
+{
+    irr_msg_t in;
+    irr_msg_t out;
+
+    if (!irr_link_frame_is_for(frame, node->addr)) {
+        return;
+    }
+    if (irr_msg_unpack(frame->payload, frame->payload_len, &in) != IRR_CODEC_OK) {
+        node->rx_errors++;
+        return;
+    }
+
+    node->rx_frames++;
+
+    if (node->apply == NULL) {
+        return;
+    }
+
+    memset(&out, 0, sizeof(out));
+    if (node->apply(node->ctx, &in, &out, now_us)) {
+        send_response(node, frame, &out);
+    }
+}
+
+void irr_node_tick(irr_node_t *node, irr_time_us now_us)
+{
+    bool got_byte = false;
+    irr_link_frame_t frame;
+
+    while (node->link->rx_available(node->link->ctx) != 0u) {
+        uint8_t b = 0u;
+        (void)node->link->rx_read(node->link->ctx, &b, 1u);
+        got_byte = true;
+        if (irr_stream_parser_feed(&node->parser, b, &frame) == IRR_STREAM_FRAME) {
+            dispatch(node, &frame, now_us);
+        }
+    }
+
+    if (!got_byte) {
+        if (irr_stream_parser_tick(&node->parser, &frame) == IRR_STREAM_FRAME) {
+            dispatch(node, &frame, now_us);
+        }
+    }
+
+    if (node->pending && node->link->idle(node->link->ctx)) {
+        (void)node->link->tx(node->link->ctx, node->txbuf, node->txlen);
+        node->pending = false;
+    }
+}

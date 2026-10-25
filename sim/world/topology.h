@@ -40,6 +40,7 @@ struct WcState {
 struct VcState {
     int id;                      /* 1..30 within its line */
     char serial[16];
+    int address;                 /* RS-485 network address (editable) */
     int64_t light_lux;           /* (a) sensor readings */
     int64_t temp_mc;             /* milli-degrees C */
     int64_t moisture_pct;        /* 0..100 */
@@ -95,6 +96,9 @@ bool removeVc(LineState &line, int vcId);
 /* Next unique VC serial suffix (VC-%04d): max existing numeric suffix + 1,
  * minimum 1. Never reuses a live serial (removals leave gaps). */
 int nextVcSerial(const SimTopology &topo);
+
+/* Next free RS-485 address: max(2, highest assigned PC/VC address) + 1. */
+int nextNodeAddress(const SimTopology &topo);
 
 } /* namespace irr */
 

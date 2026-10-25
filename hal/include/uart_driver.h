@@ -1,0 +1,52 @@
+#ifndef IRR_HAL_INCLUDE_UART_DRIVER_H
+#define IRR_HAL_INCLUDE_UART_DRIVER_H
+
+/*
+ * UART/RS-485 driver seam (the hardware-side half of Phase B).
+ *
+ * `irr_byte_link_t` is what the portable node runtime sees; this is the
+ * byte-level peripheral driver behind it. A driver owns the USART, the RS-485
+ * driver-enable (DE) line and the RX ring, and reports transmission busy so
+ * the link layer can observe wire-idle.
+ *
+ * There is a polling STM32 LL implementation (`hal/mcu/stm32g0/uart_driver_stm32g0.c`,
+ * strong `irr_platform_uart_driver`); `controllers/{pc,vc}/main.c` obtain a
+ * driver through the weak `irr_platform_uart_driver()`, which returns NULL until
+ * hardware bring-up (the CCU/RP2350 has no Pico SDK UART driver yet).
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct irr_uart_driver irr_uart_driver_t;
+
+struct irr_uart_driver {
+    void *ctx;
+
+    /* Assert/release the RS-485 driver-enable line. The driver releases DE on
+     * its own after the last transmitted byte has shifted out. */
+    void (*set_de)(void *ctx, bool assert);
+
+    /* True while a byte is still shifting out (wire is busy). */
+    bool (*tx_busy)(void *ctx);
+
+    /* Load one byte into the transmitter. */
+    void (*tx_byte)(void *ctx, uint8_t b);
+
+    /* Bytes ready in the RX ring. */
+    size_t (*rx_available)(void *ctx);
+
+    /* Pop one byte (call only when rx_available() > 0). */
+    uint8_t (*rx_read)(void *ctx);
+};
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* IRR_HAL_INCLUDE_UART_DRIVER_H */

@@ -40,6 +40,12 @@ static void test_default_seeding(void)
     TEST_ASSERT_EQUAL_STRING("VC-0003", pc.lines[1].vcs[0].serial);
     TEST_ASSERT_EQUAL_STRING("VC-0004", pc.lines[2].vcs[0].serial);
     TEST_ASSERT_EQUAL_INT(5, nextVcSerial(t));
+
+    /* VCs get distinct RS-485 addresses (master=1, PC=2, VCs 3..6). */
+    TEST_ASSERT_EQUAL_INT(3, pc.lines[0].vcs[0].address);
+    TEST_ASSERT_EQUAL_INT(4, pc.lines[0].vcs[1].address);
+    TEST_ASSERT_EQUAL_INT(5, pc.lines[1].vcs[0].address);
+    TEST_ASSERT_EQUAL_INT(6, pc.lines[2].vcs[0].address);
 }
 
 static void test_add_vc_bound(void)

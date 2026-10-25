@@ -84,8 +84,10 @@ add it here.
 | `wc/ccu/check_coordinator.h/.cpp` | Boot-integrity + check-run coordinator (C++17) | `irr::wc::BootIntegrityCoordinator`, `CheckRunCoordinator`, `irr_check_coordinator_selfcheck` |
 | `wc/ccu/check_run_c_api.h/.cpp` | extern "C" bridge over `CheckRunCoordinator` | `irr_ccu_checkrun_*` |
 | `wc/ccu/watering_loop.h/.cpp` | End-to-end watering loop: schedule/moisture/manual → coordinator | `irr::wc::WateringLoop`, `WateringEntry`, `manualDeliver`, `entryCount`, `schedulesClaimed`, `dosesReleased` |
-| `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers + optional host-only world-source seam (world + topology + watering status) | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry`, `irr_wc_api_append_watering`, `irr_wc_api_get_watering_cfg`, `irr_wc_api_set_world_source`, `irr_wc_topology_t`, `irr_wc_vc_t`, `irr_wc_pc_t`, `irr_wc_net_vc_t`, `irr_wc_watering_status_t`, `irr_wc_watering_cfg_t` |
-| `pc/main.c`, `vc/main.c`, `wc/psu/main.c`, `wc/ccu/main.c` | Target `main` skeletons calling self-checks | `main` |
+| `wc/ccu/ccu_runtime.h/.cpp` | Portable CCU main cycle: owns commissioning+supervisor+watering+loop+boot checks; C bridge (order + commissioning helpers) | `irr::wc::CcuRuntime`, `irr_ccu_runtime_tick/record_boot/boot_ready/add_device/bind_destination/arm/note_link`, `irr_ccu_order_t` |
+| `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers + optional host-only world-source seam (world + topology + watering status) | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry`, `irr_wc_api_append_watering`, `irr_wc_api_get_watering_cfg`, `irr_wc_api_set_world_source`, `irr_wc_api_persist_load/save`, `irr_wc_topology_t`, `irr_wc_vc_t`, `irr_wc_pc_t`, `irr_wc_net_vc_t`, `irr_wc_watering_status_t`, `irr_wc_watering_cfg_t` |
+| `pc/main.c`, `vc/main.c` | Target mains: self-checks, then poll `irr_node_tick` + `irr_pc/vc_step` when a UART driver is present (weak `irr_platform_uart_driver`) | `main` |
+| `wc/psu/main.c`, `wc/ccu/main.c` | Target `main` skeletons calling self-checks | `main` |
 
 ## `sim/` — host-only simulator (C++17)
 
@@ -100,7 +102,7 @@ add it here.
 | `world/environment.h/.cpp` | Hydraulic pressure-propagation pass | `irr::SimEnvironment::propagate` |
 | `world/topology_io.h/.cpp` | Topology JSON (de)serialization + fixture file I/O | `irr::serializeTopology`, `deserializeTopology`, `loadTopologyFile`, `saveTopologyFile` |
 | `world/wc_projection.h/.cpp` | Sim → WC host-model projection (capacity %/ml, water ml, pump/valves/degraded) | `irr::projectWcView` |
-| `world/rs485_network.h/.cpp` | Simulated RS-485 bus + real `irr_vc_t` cores + discovery, driven through `node_runtime`/`master_runtime` | `irr::Rs485Network` (`resync`, `step`, `applyOpen`, `applyClose`, `snapshot`) |
+| `world/rs485_network.h/.cpp` | Simulated RS-485 bus + real `irr_vc_t`/`irr_pc_t` cores + discovery, driven through `node_runtime`/`master_runtime` | `irr::Rs485Network` (`resync`, `step`, `applyOpen`, `applyClose`, `applyPcStart/Stop/Renew`, `pcFeedback`, `vcMoisturePct`, `snapshot`) |
 | `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
 | `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
 | `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
@@ -140,8 +142,15 @@ add it here.
 | --- | --- |
 | `hal/host/socket.h/.c` | POSIX TCP socket adapter (host only) |
 | `hal/include/byte_link.h` | `irr_byte_link_t` byte-link seam (UART/RS-485 vs virtual bus) |
+| `hal/include/uart_driver.h` | `irr_uart_driver_t` UART/RS-485 driver seam (DE, TX-busy, RX ring) |
+| `hal/include/hal.h` | Portable HAL seam: clock (`irr_hal_now_us`) + beat interval |
+| `hal/host/hal_host.{h,c}` | Host clock/timer impl (settable now, beat interval) |
+| `hal/host/file_media.{h,c}` | File-backed `irr_media_t` (files instead of flash) |
 | `hal/host/freertos/FreeRTOSConfig.h` | Host POSIX FreeRTOS config (`configUSE_TIMERS=0`) |
 | `hal/mcu/freertos/FreeRTOSConfig.h` | Target FreeRTOS config |
+| `hal/mcu/uart_byte_link.h/.c` | `irr_byte_link_t` adapter over `irr_uart_driver_t` (portable) |
+| `hal/mcu/stm32g0/uart_driver_stm32g0.c` | Polling LL USART RS-485 driver (pin-muxed PC/VC), strong `irr_platform_uart_driver` |
+| `third_party/stm32g0/` | Vendored STM32G0 LL (USART/GPIO/RCC/DMA/PWR/UTILS) + CMSIS device/core headers |
 | `hal/mcu/{stm32g0,rp2350}/startup_*.c` | Target startup vectors |
 | `hal/mcu/mem.c`, `codec_exercise.h`, `link_exercise.h`, `node_exercise.h` | Skeleton self-check helpers (`irr_node_runtime_selfcheck`) |
 | `apps/sim_wc_server.cpp` | Merged WC (8080) + simulator (8081) HTTP server, single-threaded `select()` loop |
@@ -152,7 +161,7 @@ add it here.
 | Directory | Contents |
 | --- | --- |
 | `tests/unit/` | One C/C++ unit test per module (`test_<module>`, incl. `test_watering_loop`, `test_simui_topology`, `test_simui_wc_projection`) |
-| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_simui_api`, `test_concurrent`, `test_wc_sim_bridge`) |
+| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_simui_api`, `test_concurrent`, `test_wc_sim_bridge`, `test_dose_cycle`) |
 | `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
 | `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |
 

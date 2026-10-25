@@ -29,6 +29,8 @@
 #include "sim/world/topology.h"
 
 extern "C" {
+#include "controllers/pc/pc_controller.h"
+#include "controllers/pc/pc_node.h"
 #include "controllers/vc/vc_controller.h"
 #include "controllers/vc/vc_node.h"
 #include "shared/comm/bus_byte_link.h"
@@ -52,6 +54,19 @@ public:
     bool applyOpen(uint32_t serial, int64_t now_us);
     bool applyClose(uint32_t serial, int64_t now_us);
 
+    /* WC -> PC delivery commands over the bus (full dose integration). */
+    bool applyPcStart(uint32_t serial, uint8_t valve_index, uint64_t volume_ul,
+                      int64_t deadline_us, int64_t permit_us, int64_t now_us);
+    bool applyPcStop(uint32_t serial, int64_t now_us);
+    bool applyPcRenew(uint32_t serial, int64_t permit_us, int64_t now_us);
+
+    /* Read the PC core's delivery state for the coordinator feedback loop. */
+    bool pcFeedback(uint32_t serial, bool *terminal, bool *dose_complete,
+                    uint64_t *dose_ul);
+
+    /* Read a VC's observed soil moisture (percent) over the wire (TELEMETRY). */
+    bool vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct);
+
     /* Fill the WC topology snapshot from the discovered network. */
     bool snapshot(irr_wc_topology_t *out) const;
 
@@ -64,6 +79,16 @@ private:
         uint8_t address = 0;
         bool present = false;
         bool fault_rs485 = false;
+
+        irr_pc_t core{};
+        irr_pc_inputs_t in{};
+        irr_pc_outputs_t out{};
+        uint64_t flow_pulses = 0;
+
+        irr_node_t node{};
+        irr_byte_link_t link{};
+        irr_bus_byte_link_ctx_t link_ctx{};
+        irr_pc_node_ctx_t node_ctx{};
     };
 
     struct VcNode {
@@ -96,9 +121,14 @@ private:
     void advance(VcNode &vc, int64_t now_us);
     void copySensors(VcNode &vc, const VcState &vs);
     bool sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us);
+    void buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us);
+    bool sendPcCommand(PcNode &pc, const irr_msg_t &msg, int64_t now_us);
+    bool readTelemetry(VcNode &vc, int64_t now_us, irr_msg_telemetry_t *out);
     VcNode *findBySerial(uint32_t serial);
+    PcNode *findPcBySerial(uint32_t serial);
     const VcState *findVcState(const SimTopology &topo, int pc_id, int line_id,
                                int vc_id) const;
+    const PcState *findPcState(const SimTopology &topo, int pc_id) const;
 
     irr_bus_t bus_{};
     irr_master_t master_{};

@@ -48,9 +48,11 @@ produces the same binaries at `/usr` and is the preferred CI path.
 ## S31 RS-485 runtime note
 
 The portable on-wire loop (`shared/comm/{stream_parser,node_runtime,master_runtime}.c`,
-`hal/include/byte_link.h`) now links into every target image and is measured by
-the size gate. The hardware-side seam — a STM32 LL UART driver with RS-485
-driver-enable turnaround — is intentionally not implemented yet: no LL
-peripheral library is vendored and no pin/datasheet confirmation exists, so per
-the unsupported-driver policy there is no stub returning a fabricated success.
-The byte-link interface is the boundary; the driver lands at hardware bring-up.
+`hal/include/byte_link.h`, `hal/mcu/uart_byte_link.c`) now links into every
+target image, and `pc`/`vc` `main.c` poll it through the `irr_uart_driver_t`
+seam. The STM32G0 LL driver + CMSIS device/core headers are vendored
+(`third_party/stm32g0/`), and a real polling USART driver
+(`hal/mcu/stm32g0/uart_driver_stm32g0.c`) is pin-muxed from `input_documents/`
+(PC: USART1 PA9/PA10/PA12; VC: USART1 PA2/PA3/PA1). What remains is on-wire
+hardware verification: the driver is unverified on silicon, runs on HSI16
+(no PLL), and has no measured DE-turnaround timing.

@@ -145,6 +145,22 @@ static bool status_ack_received(void)
     return master_received(IRR_MSG_STATUS_ACK);
 }
 
+static bool telemetry_received(void)
+{
+    return master_received(IRR_MSG_TELEMETRY);
+}
+
+static void rebind_cb(void *ctx, irr_link_addr_t new_addr)
+{
+    irr_bus_byte_link_rebind((irr_bus_byte_link_ctx_t *)ctx,
+                             (uint8_t)new_addr);
+}
+
+static bool set_address_ack_received(void)
+{
+    return master_received(IRR_MSG_SET_ADDRESS_ACK);
+}
+
 static void test_open_only_addresses_target(void)
 {
     TEST_ASSERT_TRUE(irr_master_send(&master, 2u, IRR_MSG_OPEN));
@@ -191,11 +207,47 @@ static void test_corrupt_frame_resyncs(void)
     TEST_ASSERT_FALSE(got.u.status_ack.open);
 }
 
+static void test_telemetry_response(void)
+{
+    vc_ctx[0].moisture_pct = 30;
+    vc_ctx[0].moisture_valid = true;
+
+    TEST_ASSERT_TRUE(irr_master_send(&master, 1u, IRR_MSG_TELEMETRY));
+    drive_until(telemetry_received, 1000);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, got.u.telemetry.device_id);
+    TEST_ASSERT_EQUAL_INT(300, got.u.telemetry.value); /* 30% -> permille */
+    TEST_ASSERT_EQUAL_INT((int)IRR_QUALITY_VALID, got.u.telemetry.quality);
+}
+
+static void test_set_address_rebinds(void)
+{
+    irr_msg_t m;
+
+    (void)irr_bus_add_node(&bus, 9u); /* new slot */
+    irr_node_set_rebind(&node[0], rebind_cb, &node_link_ctx[0]);
+
+    memset(&m, 0, sizeof(m));
+    m.type = IRR_MSG_SET_ADDRESS;
+    m.u.set_address.address = 9u;
+    TEST_ASSERT_TRUE(irr_master_send_msg(&master, 1u, &m));
+    drive_until(set_address_ack_received, 1000);
+
+    TEST_ASSERT_EQUAL_UINT8(9u, got.u.set_address_ack.address);
+    TEST_ASSERT_EQUAL_UINT8(9u, node[0].addr);
+
+    /* The node now answers STATUS at its new address. */
+    TEST_ASSERT_TRUE(irr_master_send(&master, 9u, IRR_MSG_STATUS));
+    drive_until(status_ack_received, 1000);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_open_only_addresses_target);
     RUN_TEST(test_status_and_close);
     RUN_TEST(test_corrupt_frame_resyncs);
+    RUN_TEST(test_telemetry_response);
+    RUN_TEST(test_set_address_rebinds);
     return UNITY_END();
 }

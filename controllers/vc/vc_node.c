@@ -29,6 +29,16 @@ bool irr_vc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
              c->core->state == IRR_VC_STATE_OPEN);
         return true;
 
+    case IRR_MSG_TELEMETRY:
+        out->type = IRR_MSG_TELEMETRY;
+        out->u.telemetry.device_id = c->serial;
+        out->u.telemetry.value = (int32_t)(c->moisture_pct * 10); /* permille */
+        out->u.telemetry.scale = 0;
+        out->u.telemetry.timestamp_us = now_us;
+        out->u.telemetry.quality =
+            c->moisture_valid ? IRR_QUALITY_VALID : IRR_QUALITY_INVALID;
+        return true;
+
     default:
         return false;
     }

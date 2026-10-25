@@ -28,6 +28,10 @@ typedef struct {
 void irr_bus_byte_link_init(irr_byte_link_t *link, irr_bus_byte_link_ctx_t *ctx,
                             irr_bus_t *bus, uint8_t addr);
 
+/* Move the link to a different bus node (used by SET_ADDRESS). The target node
+ * must already exist via irr_bus_add_node(). */
+void irr_bus_byte_link_rebind(irr_bus_byte_link_ctx_t *ctx, uint8_t new_addr);
+
 #ifdef __cplusplus
 }
 #endif

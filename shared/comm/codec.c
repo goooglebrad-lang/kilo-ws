@@ -100,6 +100,9 @@ size_t irr_msg_payload_size(irr_msg_type_t type)
         return 8; /* permit */
     case IRR_MSG_PC_STATUS_ACK:
         return 1 + 1 + 1; /* state + fault + dose_complete */
+    case IRR_MSG_SET_ADDRESS:
+    case IRR_MSG_SET_ADDRESS_ACK:
+        return 1; /* address */
     default:
         return 0;
     }
@@ -154,6 +157,12 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
         put_u8(p + 1, msg->u.pc_status_ack.fault);
         put_u8(p + 2, msg->u.pc_status_ack.dose_complete);
         return 3;
+    case IRR_MSG_SET_ADDRESS:
+        put_u8(p, msg->u.set_address.address);
+        return 1;
+    case IRR_MSG_SET_ADDRESS_ACK:
+        put_u8(p, msg->u.set_address_ack.address);
+        return 1;
     default:
         return 0;
     }
@@ -230,6 +239,12 @@ static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
         msg->u.pc_status_ack.state = get_u8(p);
         msg->u.pc_status_ack.fault = get_u8(p + 1);
         msg->u.pc_status_ack.dose_complete = get_u8(p + 2);
+        return IRR_CODEC_OK;
+    case IRR_MSG_SET_ADDRESS:
+        msg->u.set_address.address = get_u8(p);
+        return IRR_CODEC_OK;
+    case IRR_MSG_SET_ADDRESS_ACK:
+        msg->u.set_address_ack.address = get_u8(p);
         return IRR_CODEC_OK;
     default:
         return IRR_CODEC_ERR_UNKNOWN_TYPE;

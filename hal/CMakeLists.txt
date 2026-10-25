@@ -20,3 +20,28 @@ add_library(irr_host_net STATIC
 target_include_directories(irr_host_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(irr_host_net PUBLIC irr_shared_c)
 irr_set_project_warnings(irr_host_net)
+
+# Portable UART byte-link over the driver seam (S31 Phase B). Pure C11; the
+# STM32 LL driver itself is deferred to hardware bring-up.
+add_library(irr_hal_uart STATIC
+    mcu/uart_byte_link.c
+)
+target_include_directories(irr_hal_uart PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/.."
+)
+target_link_libraries(irr_hal_uart PUBLIC irr_shared_c)
+irr_set_project_warnings(irr_hal_uart)
+
+# Host HAL implementations (S32): settable clock/timer + file-backed media.
+# Never linked into a target image.
+add_library(irr_hal_host_io STATIC
+    host/hal_host.c
+    host/file_media.c
+)
+target_include_directories(irr_hal_host_io PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/.."
+)
+target_link_libraries(irr_hal_host_io PUBLIC irr_shared_c)
+irr_set_project_warnings(irr_hal_host_io)

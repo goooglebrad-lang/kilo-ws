@@ -53,6 +53,7 @@ SimTopology makeDefaultTopology()
             char serial[16];
             snprintf(serial, sizeof(serial), "VC-%04d", vc_serial);
             set_serial(vc.serial, serial);
+            vc.address = 2 + vc_serial; /* master=1, PC=2, VCs 3.. */
             vc_serial++;
             vc.light_lux = 0;
             vc.temp_mc = 22000;
@@ -108,6 +109,7 @@ VcState *addVc(SimTopology &topo, LineState &line)
     char serial[16];
     snprintf(serial, sizeof(serial), "VC-%04d", nextVcSerial(topo));
     set_serial(vc.serial, serial);
+    vc.address = nextNodeAddress(topo);
     vc.light_lux = 0;
     vc.temp_mc = 22000;
     vc.moisture_pct = 30;
@@ -144,6 +146,24 @@ int nextVcSerial(const SimTopology &topo)
         }
     }
     return max_suffix + 1;
+}
+
+int nextNodeAddress(const SimTopology &topo)
+{
+    int max_addr = 2; /* master = 1, first PC = 2 */
+    for (const PcState &pc : topo.pcs) {
+        if (pc.address > max_addr) {
+            max_addr = pc.address;
+        }
+        for (const LineState &line : pc.lines) {
+            for (const VcState &vc : line.vcs) {
+                if (vc.address > max_addr) {
+                    max_addr = vc.address;
+                }
+            }
+        }
+    }
+    return max_addr + 1;
 }
 
 } /* namespace irr */

@@ -70,6 +70,6 @@ add_library(irr_sim_api STATIC
     api/sim_api.cpp
 )
 target_include_directories(irr_sim_api PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(irr_sim_api PUBLIC irr_sim)
+target_link_libraries(irr_sim_api PUBLIC irr_sim irr_hal_host_io)
 irr_set_project_warnings(irr_sim_api)
 irr_maybe_warnings_as_errors(irr_sim_api)

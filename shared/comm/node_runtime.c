@@ -13,6 +13,14 @@ void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
     irr_stream_parser_init(&node->parser, IRR_NODE_IDLE_GAP);
 }
 
+void irr_node_set_rebind(irr_node_t *node,
+                         void (*rebind)(void *ctx, irr_link_addr_t new_addr),
+                         void *rebind_ctx)
+{
+    node->rebind = rebind;
+    node->rebind_ctx = rebind_ctx;
+}
+
 static void send_response(irr_node_t *node, const irr_link_frame_t *req,
                           const irr_msg_t *out)
 {
@@ -60,6 +68,19 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
     }
 
     node->rx_frames++;
+
+    /* Generic address rebinding is handled by the runtime, not the role. */
+    if (in.type == IRR_MSG_SET_ADDRESS) {
+        node->addr = in.u.set_address.address;
+        if (node->rebind != NULL) {
+            node->rebind(node->rebind_ctx, node->addr);
+        }
+        memset(&out, 0, sizeof(out));
+        out.type = IRR_MSG_SET_ADDRESS_ACK;
+        out.u.set_address_ack.address = node->addr;
+        send_response(node, frame, &out);
+        return;
+    }
 
     if (node->apply == NULL) {
         return;

@@ -20,13 +20,17 @@ injection) in the simulator.
   `master_runtime`, `bus_byte_link`, `vc_node`, `pc_node` (+ PC command
   messages) landed; `Rs485Network` now runs its VC nodes through `node_runtime`;
   tests `test_node_runtime`, `test_rs485_runtime`, `test_pc_node` pass.
-- **Phase B — PARTIAL.** `node_runtime` + `stream_parser` link and are measured
-  in all four target images via `hal/mcu/node_exercise.h`. The STM32 LL
-  UART/RS-485 driver, DE turnaround and the per-role `main.c` task loop remain
-  deferred to hardware bring-up (`docs/blocked-features.md`).
-- **Phase C — PENDING.** `master_runtime` exists (host); CCU on-target binding
-  (Pico SDK + lwIP + cyw43) and the per-peer `irr_link_t` supervisor wiring
-  remain deferred.
+- **Phase B — DONE (portable + polling driver).** `pc`/`vc` `main.c` run the
+  real poll loop (`irr_node_tick` → `irr_pc_step`/`irr_vc_step`) through the
+  `irr_uart_driver_t` seam + `uart_byte_link`, with `pc_node`/`vc_node` bound;
+  a mock-UART host test covers the loop. The STM32G0 LL is vendored and a real
+  polling USART driver is pin-muxed from `input_documents/` (PC: USART1
+  PA9/PA10/PA12; VC: USART1 PA2/PA3/PA1). Remaining: on-silicon verification,
+  clock/PLL, DE-turnaround timing.
+- **Phase C — PARTIAL.** `master_runtime` + `pc_node`/`vc_node` (host) and the
+  portable CCU main cycle (`controllers/wc/ccu/ccu_runtime.{h,cpp}` + a ticking
+  `ccu_main_task`) are done. The RS-485 bus master task, lwIP HTTP/SSE binding,
+  PSU UART and storage worker remain deferred to hardware bring-up.
 - **Phase D — PENDING.** Sim LL-driver fault models (UART overrun, DE timing,
   ADC latency) beyond `transport.c`'s corruption/collision injection.
 

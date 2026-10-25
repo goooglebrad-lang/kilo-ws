@@ -7,6 +7,7 @@
 
 #include "controllers/wc/api/wc_api_util.h"
 #include "controllers/wc/ccu/watering_loop.h"
+#include "hal/host/hal_host.h"
 #include "shared/comm/json.h"
 #include "sim/scenario/runner.h"
 #include "sim/world/environment.h"
@@ -126,6 +127,8 @@ void syncWatering()
     fp = fp * 33u + (uint64_t)cfg.freq_times;
     fp = fp * 33u + (uint64_t)cfg.freq_per_days;
     fp = fp * 33u + (uint64_t)(uint32_t)cfg.portion_ml;
+    fp = fp * 33u + (cfg.moisture_enabled ? 1u : 0u);
+    fp = fp * 33u + (uint64_t)(uint32_t)cfg.humidity_target_pct;
 
     if (fp == g_watering_fingerprint && g_watering != nullptr) {
         return;
@@ -174,7 +177,21 @@ void syncWatering()
         e.permit_us = 30000000;
         e.schedule = sched;
         e.schedule_enabled = true;
-        e.moisture_enabled = false;
+        if (cfg.moisture_enabled) {
+            e.moisture_enabled = true;
+            e.moisture.dose_ul = (uint64_t)(uint32_t)cfg.portion_ml * 1000u;
+            e.moisture.daily_cap_ul = e.moisture.dose_ul * 4u;
+            int32_t target = cfg.humidity_target_pct;
+            if (target < 0) target = 0;
+            if (target > 100) target = 100;
+            int32_t dry = target - 10;
+            if (dry < 0) dry = 0;
+            e.moisture.dry_threshold_permille = dry * 10;
+            e.moisture.wet_threshold_permille = target * 10;
+            e.moisture.soak_minutes = 30;
+        } else {
+            e.moisture_enabled = false;
+        }
         if (rt->loop->addEntry(e)) {
             (void)next_dest;
         }
@@ -192,8 +209,10 @@ void stepWatering(int64_t now_us)
 
     irr::wc::WateringCoordinator::Feedback fb;
     irr_wc_topology_t topo;
-    if (g_network.snapshot(&topo)) {
-        const irr::wc::DeliveryRequest &r = g_watering->wc.current();
+    bool have_topo = g_network.snapshot(&topo);
+
+    const irr::wc::DeliveryRequest &r = g_watering->wc.current();
+    if (have_topo) {
         for (uint8_t i = 0; i < topo.net_vc_count; i++) {
             if (net_serial(topo.net_vcs[i].serial) == r.vc_serial) {
                 fb.vc_open_ack = topo.net_vcs[i].open;
@@ -203,14 +222,71 @@ void stepWatering(int64_t now_us)
         }
     }
 
+    /* PC delivery state -> coordinator feedback (dose complete / terminal). */
+    if (r.pc_serial != 0) {
+        bool terminal = false;
+        bool dose_complete = false;
+        uint64_t dose_ul = 0;
+        if (g_network.pcFeedback(r.pc_serial, &terminal, &dose_complete,
+                                 &dose_ul)) {
+            fb.pc_terminal = terminal;
+            fb.pc_dose_complete = dose_complete;
+            fb.pc_dose_ul = dose_ul;
+        }
+    }
+
+    /* Soil-moisture telemetry for the moisture campaign. When a delivery is
+     * active, use its destination VC; otherwise fall back to the first
+     * discovered VC so the campaign can still trigger a dose while idle. The
+     * loop API takes a single reading, so multi-VC campaigns share it (a
+     * documented simplification). */
+    irr_telemetry_t moisture;
+    const irr_telemetry_t *moisture_ptr = nullptr;
+    uint32_t moisture_serial = r.vc_serial;
+    if (moisture_serial == 0 && have_topo && topo.net_vc_count > 0) {
+        moisture_serial = net_serial(topo.net_vcs[0].serial);
+    }
+    int64_t pct = 0;
+    if (moisture_serial != 0 &&
+        g_network.vcMoisturePct(moisture_serial, now_us, &pct)) {
+        std::memset(&moisture, 0, sizeof(moisture));
+        moisture.value = pct * 10; /* percent -> permille */
+        moisture.scale = 0;
+        moisture.timestamp_us = now_us;
+        moisture.quality = IRR_QUALITY_VALID;
+        moisture_ptr = &moisture;
+    }
+
+    int32_t day_index = (int32_t)(epoch_s / 86400);
+
     irr::wc::WcCommand cmd = g_watering->loop->step((irr_time_us)now_us, epoch_s,
-                                                     fb, nullptr, 0);
+                                                     fb, moisture_ptr, day_index);
+
     switch (cmd.kind) {
     case irr::wc::WcCmdKind::VcOpen:
         (void)g_network.applyOpen(cmd.serial, now_us);
         break;
+    case irr::wc::WcCmdKind::VcRenew:
+        /* Re-assert the valve open; the lease is a CCU-local bound. */
+        (void)g_network.applyOpen(cmd.serial, now_us);
+        break;
     case irr::wc::WcCmdKind::VcClose:
         (void)g_network.applyClose(cmd.serial, now_us);
+        break;
+    case irr::wc::WcCmdKind::PcStart: {
+        uint8_t valve_index =
+            (uint8_t)(r.destination > 0 ? r.destination - 1 : 0);
+        (void)g_network.applyPcStart(cmd.serial, valve_index, r.volume_ul,
+                                     r.deadline, now_us + r.pc_permit_us,
+                                     now_us);
+        break;
+    }
+    case irr::wc::WcCmdKind::PcStop:
+        (void)g_network.applyPcStop(cmd.serial, now_us);
+        break;
+    case irr::wc::WcCmdKind::PcRenew:
+        (void)g_network.applyPcRenew(cmd.serial, now_us + r.pc_permit_us,
+                                     now_us);
         break;
     default:
         break;
@@ -750,7 +826,7 @@ void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp
     int pc_id = -1, line_id = -1, vc_id = -1;
     irr::VcState patch{};
     bool have_serial = false, have_light = false, have_temp = false,
-         have_moist = false, have_faults = false;
+         have_moist = false, have_address = false, have_faults = false;
     char key[32];
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "pc") == 0) {
@@ -802,6 +878,14 @@ void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp
             }
             patch.moisture_pct = v;
             have_moist = true;
+        } else if (strcmp(key, "address") == 0) {
+            int64_t v;
+            if (have_address || !irr_json_read_int(&r, &v) || v < 1) {
+                bad_request(resp);
+                return;
+            }
+            patch.address = (int)v;
+            have_address = true;
         } else if (strcmp(key, "faults") == 0) {
             if (have_faults || !read_vc_faults_obj(&r, &patch)) {
                 bad_request(resp);
@@ -834,6 +918,9 @@ void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp
     }
     if (have_moist) {
         vc->moisture_pct = patch.moisture_pct;
+    }
+    if (have_address) {
+        vc->address = patch.address;
     }
     if (have_faults) {
         vc->fault_valve = patch.fault_valve;
@@ -1307,6 +1394,8 @@ void irr_sim_api_init(void)
     g_watering.reset();
     g_watering_fingerprint = 0;
     syncWatering();
+    irr_hal_host_set_tick_interval((uint32_t)g_sim.step_dt_us);
+    irr_hal_host_set_now((irr_time_us)g_sim.now_us);
 }
 
 void irr_sim_api_set_fixture_path(const char *path)
@@ -1332,10 +1421,23 @@ void irr_sim_api_tick(void)
     g_sim.hydraulic.step(dt_s);
     g_sim.now_us += (int64_t)((double)g_sim.step_dt_us * g_sim.speed);
     g_sim.step_count++;
+    irr_hal_host_set_now((irr_time_us)g_sim.now_us);
     irr::SimEnvironment::propagate(g_topo);
     g_network.step(g_topo, g_sim.now_us);
     syncWatering();
     stepWatering(g_sim.now_us);
+}
+
+void irr_sim_api_set_speed(double speed)
+{
+    if (speed > 0.0) {
+        g_sim.speed = speed;
+    }
+}
+
+irr_time_us irr_sim_api_now_us(void)
+{
+    return g_sim.now_us;
 }
 
 const irr_http_route_t *irr_sim_api_routes(size_t *count)

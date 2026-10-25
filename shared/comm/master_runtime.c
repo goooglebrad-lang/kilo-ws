@@ -55,6 +55,12 @@ bool irr_master_send(irr_master_t *m, irr_link_addr_t dst, irr_msg_type_t type)
 
 bool irr_master_receive(irr_master_t *m, irr_msg_t *out)
 {
+    return irr_master_receive_from(m, out, NULL);
+}
+
+bool irr_master_receive_from(irr_master_t *m, irr_msg_t *out,
+                             irr_link_addr_t *src)
+{
     bool got_byte = false;
     irr_link_frame_t f;
 
@@ -64,6 +70,9 @@ bool irr_master_receive(irr_master_t *m, irr_msg_t *out)
         got_byte = true;
         if (irr_stream_parser_feed(&m->parser, b, &f) == IRR_STREAM_FRAME) {
             m->rx_messages++;
+            if (src != NULL) {
+                *src = f.src;
+            }
             return irr_msg_unpack(f.payload, f.payload_len, out) == IRR_CODEC_OK;
         }
     }
@@ -71,6 +80,9 @@ bool irr_master_receive(irr_master_t *m, irr_msg_t *out)
     if (!got_byte) {
         if (irr_stream_parser_tick(&m->parser, &f) == IRR_STREAM_FRAME) {
             m->rx_messages++;
+            if (src != NULL) {
+                *src = f.src;
+            }
             return irr_msg_unpack(f.payload, f.payload_len, out) == IRR_CODEC_OK;
         }
     }

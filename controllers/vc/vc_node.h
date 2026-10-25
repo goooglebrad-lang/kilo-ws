@@ -31,6 +31,11 @@ typedef struct {
     irr_vc_t *core;
     uint32_t serial;      /* reported in HELLO_ACK */
     irr_time_us lease_us; /* lease granted by an OPEN */
+
+    /* Current soil-moisture reading (percent) reported in TELEMETRY responses;
+     * set by the owner each beat. moisture_valid gates the quality flag. */
+    int64_t moisture_pct;
+    bool moisture_valid;
 } irr_vc_node_ctx_t;
 
 bool irr_vc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,

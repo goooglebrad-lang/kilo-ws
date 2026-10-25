@@ -10,3 +10,11 @@ target_compile_definitions(sim_wc_server PRIVATE
     IRR_TESTUI_DIR="${IRR_TESTUI_DIST_DIR}"
 )
 add_dependencies(sim_wc_server webui_dist)
+
+# Host node-identity builder: writes a serial/role/address record into a flash
+# image (see shared/comm/node_identity.h).
+add_executable(node_id_builder
+    node_id_builder.c
+)
+target_link_libraries(node_id_builder PRIVATE irr_shared_c)
+irr_set_project_warnings(node_id_builder)

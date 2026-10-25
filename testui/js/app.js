@@ -64,6 +64,14 @@ function control(action, extra) {
     });
 }
 
+function setSpeed(mult) {
+  const speed = document.getElementById("c-speed");
+  if (speed) {
+    speed.value = String(mult);
+  }
+  control("speed", { speed: Math.round(mult * 1000) });
+}
+
 function boot() {
   document.getElementById("c-pause").onclick = () => control("pause");
   document.getElementById("c-resume").onclick = () => control("resume");
@@ -72,6 +80,11 @@ function boot() {
 
   const speed = document.getElementById("c-speed");
   speed.addEventListener("change", () => control("speed", { speed: Math.round(+speed.value * 1000) }));
+
+  document.getElementById("c-speed-x1").onclick = () => setSpeed(1);
+  document.getElementById("c-speed-x2").onclick = () => setSpeed(2);
+  document.getElementById("c-speed-x10").onclick = () => setSpeed(10);
+  document.getElementById("c-speed-x20").onclick = () => setSpeed(20);
 
   const physical = document.getElementById("t-physical");
   physical.addEventListener("change", () => {

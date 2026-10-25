@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <signal.h>
 #include <sys/select.h>
 
 #include "controllers/wc/api/wc_api.h"
@@ -17,6 +18,15 @@
 #endif
 
 namespace {
+
+/* Set by the SIGINT/SIGTERM handler so the serve loop can save persistence and
+ * exit cleanly. */
+volatile sig_atomic_t g_stop = 0;
+
+void handle_stop(int)
+{
+    g_stop = 1;
+}
 
 /* Host-only convenience: serve the static Web UI pages on the same ports so the
  * browser gets a real page at `/` instead of the JSON API 404. When a minified
@@ -113,6 +123,8 @@ int main(int argc, char **argv)
     uint16_t wc_port = 8080;
     uint16_t sim_port = 8081;
     const char *fixture = nullptr;
+    const char *persist = nullptr;
+    double speed = 1.0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--fixture") == 0 && i + 1 < argc) {
@@ -124,6 +136,12 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--sim-port") == 0 && i + 1 < argc) {
             sim_port = (uint16_t)atoi(argv[i + 1]);
             i++;
+        } else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
+            speed = atof(argv[i + 1]);
+            i++;
+        } else if (strcmp(argv[i], "--persist") == 0 && i + 1 < argc) {
+            persist = argv[i + 1];
+            i++;
         } else {
             fprintf(stderr, "sim_wc_server: unknown argument: %s\n", argv[i]);
             return 1;
@@ -134,7 +152,16 @@ int main(int argc, char **argv)
         irr_sim_api_set_fixture_path(fixture);
     }
     irr_sim_api_init();
+    irr_sim_api_set_speed(speed);
     irr_wc_api_init();
+    if (persist != nullptr) {
+        int prc = irr_wc_api_persist_load(persist);
+        if (prc < 0) {
+            fprintf(stderr, "sim_wc_server: persist load failed: %s\n", persist);
+        } else if (prc == 0) {
+            printf("WC durable state restored from %s\n", persist);
+        }
+    }
     irr_sim_api_set_watering_cfg_source(irr_wc_api_get_watering_cfg);
 
     irr_wc_world_source_t src = {};
@@ -162,14 +189,26 @@ int main(int argc, char **argv)
 
     int maxfd = (wc_lfd > sim_lfd) ? wc_lfd : sim_lfd;
 
+    signal(SIGINT, handle_stop);
+    signal(SIGTERM, handle_stop);
+
     for (;;) {
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(wc_lfd, &rfds);
         FD_SET(sim_lfd, &rfds);
 
-        int rc = select(maxfd + 1, &rfds, nullptr, nullptr, nullptr);
+        /* 10 ms tick: the sim advances one 10 ms step per iteration, so wall
+         * time tracks sim time at speed 1 and Nx at --speed N. */
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 10000;
+
+        int rc = select(maxfd + 1, &rfds, nullptr, nullptr, &tv);
         if (rc < 0) {
+            if (g_stop) {
+                break;
+            }
             continue;
         }
 
@@ -196,6 +235,18 @@ int main(int argc, char **argv)
             }
         }
         irr_sim_api_tick();
+
+        if (g_stop) {
+            break;
+        }
+    }
+
+    if (persist != nullptr) {
+        if (irr_wc_api_persist_save(persist) == 0) {
+            printf("WC durable state saved to %s\n", persist);
+        } else {
+            fprintf(stderr, "sim_wc_server: persist save failed: %s\n", persist);
+        }
     }
     return 0;
 }

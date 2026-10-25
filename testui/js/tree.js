@@ -153,7 +153,8 @@ function renderTree(topology) {
       for (const vc of line.vcs) {
         const vcLi = buildRow(
           { kind: "vc", pc: pc.id, line: line.id, vc: vc.id },
-          "VC " + vc.serial, "valve controller", false, null);
+          "VC " + vc.serial, "valve controller \u00b7 addr " + vc.address,
+          false, null);
         lineUl.appendChild(vcLi);
       }
     }

@@ -133,6 +133,8 @@ void write_vc(irr_json_writer_t *w, const VcState &vc)
     irr_json_w_int(w, vc.id);
     f.key("serial");
     irr_json_w_string(w, vc.serial);
+    f.key("address");
+    irr_json_w_int(w, vc.address);
     f.key("light_lux");
     irr_json_w_int(w, vc.light_lux);
     f.key("temp_mc");
@@ -465,6 +467,13 @@ bool read_vc(irr_json_reader_t *r, VcState *vc, std::string *err)
         } else if (strcmp(key, "serial") == 0) {
             if (!field_str(r, &seen_serial, vc->serial, sizeof(vc->serial), err))
                 return false;
+        } else if (strcmp(key, "address") == 0) {
+            /* Optional (legacy fixtures predate the VC address field). */
+            bool seen_address = false;
+            int64_t v;
+            if (!field_i64(r, &seen_address, &v, err)) return false;
+            if (v < 0 || v > 255) return fail(err, "vc address out of range");
+            vc->address = (int)v;
         } else if (strcmp(key, "light_lux") == 0) {
             int64_t v;
             if (!field_i64(r, &seen_light, &v, err)) return false;

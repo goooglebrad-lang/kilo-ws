@@ -107,9 +107,20 @@ void Rs485Network::resync(const SimTopology &topo)
                            IRR_LINK_ADDR_MASTER);
     irr_master_init(&master_, &master_link_, IRR_LINK_ADDR_MASTER);
     for (PcNode &pc : pcs_) {
-        if (pc.address != 0) {
-            (void)irr_bus_add_node(&bus_, pc.address);
+        if (pc.address == 0) {
+            pc.present = false;
+            continue;
         }
+        (void)irr_bus_add_node(&bus_, pc.address);
+        irr_pc_config_t pcfg;
+        irr_pc_config_default(&pcfg);
+        irr_pc_init(&pc.core, &pcfg);
+        irr_pc_reset(&pc.core, 0);
+        pc.node_ctx.core = &pc.core;
+        pc.node_ctx.serial = pc.serial;
+        irr_bus_byte_link_init(&pc.link, &pc.link_ctx, &bus_, pc.address);
+        irr_node_init(&pc.node, &pc.link, pc.address, irr_pc_node_apply,
+                      &pc.node_ctx);
     }
     for (VcNode &vc : vcs_) {
         if (vc.address == 0) {
@@ -302,6 +313,14 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
         buildInputs(vc, *vs, now_us);
         irr_vc_step(&vc.core, &vc.in, &vc.out);
     }
+    for (PcNode &pc : pcs_) {
+        const PcState *ps = findPcState(topo, pc.pc_id);
+        if (ps == nullptr || !pc.present || pc.address == 0) {
+            continue;
+        }
+        buildPcInputs(pc, *ps, now_us);
+        irr_pc_step(&pc.core, &pc.in, &pc.out);
+    }
 }
 
 void Rs485Network::copySensors(VcNode &vc, const VcState &vs)
@@ -314,6 +333,11 @@ void Rs485Network::copySensors(VcNode &vc, const VcState &vs)
     vc.temp_valid = !vs.fault_temp_sensor;
     vc.moisture_valid = true;
     vc.pressure_valid = vs.pressure_valid;
+
+    /* Mirror the reading into the node context so TELEMETRY responses carry
+     * the live soil-moisture value. */
+    vc.node_ctx.moisture_pct = vc.moisture_pct;
+    vc.node_ctx.moisture_valid = vc.moisture_valid;
 }
 
 void Rs485Network::buildInputs(VcNode &vc, const VcState &vs, int64_t now_us)
@@ -406,6 +430,178 @@ bool Rs485Network::applyClose(uint32_t serial, int64_t now_us)
     }
     advance(*vc, now_us);
     return !vc->out.valve_open;
+}
+
+bool Rs485Network::sendPcCommand(PcNode &pc, const irr_msg_t &msg,
+                                 int64_t now_us)
+{
+    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
+        irr_bus_step(&bus_);
+    }
+    if (!irr_master_send_msg(&master_, pc.address, &msg)) {
+        return false;
+    }
+    uint32_t before = pc.node.rx_frames;
+    for (int i = 0; i < 100 && pc.node.rx_frames == before; i++) {
+        irr_bus_step(&bus_);
+        irr_node_tick(&pc.node, now_us);
+    }
+    return pc.node.rx_frames > before;
+}
+
+bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
+                                uint64_t volume_ul, int64_t deadline_us,
+                                int64_t permit_us, int64_t now_us)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr || pc->address == 0) {
+        return false;
+    }
+    irr_msg_t m;
+    std::memset(&m, 0, sizeof(m));
+    m.type = IRR_MSG_PC_START;
+    m.u.pc_start.valve_index = valve_index;
+    m.u.pc_start.volume_ul = volume_ul;
+    m.u.pc_start.deadline_us = deadline_us;
+    m.u.pc_start.permit_us = permit_us;
+    return sendPcCommand(*pc, m, now_us);
+}
+
+bool Rs485Network::applyPcStop(uint32_t serial, int64_t now_us)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr || pc->address == 0) {
+        return false;
+    }
+    irr_msg_t m;
+    std::memset(&m, 0, sizeof(m));
+    m.type = IRR_MSG_PC_STOP;
+    return sendPcCommand(*pc, m, now_us);
+}
+
+bool Rs485Network::applyPcRenew(uint32_t serial, int64_t permit_us,
+                                int64_t now_us)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr || pc->address == 0) {
+        return false;
+    }
+    irr_msg_t m;
+    std::memset(&m, 0, sizeof(m));
+    m.type = IRR_MSG_PC_RENEW;
+    m.u.pc_renew.permit_us = permit_us;
+    return sendPcCommand(*pc, m, now_us);
+}
+
+bool Rs485Network::pcFeedback(uint32_t serial, bool *terminal,
+                              bool *dose_complete, uint64_t *dose_ul)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr) {
+        return false;
+    }
+    if (terminal != nullptr) {
+        *terminal = (pc->out.state == IRR_PC_STATE_STOPPED ||
+                     pc->out.state == IRR_PC_STATE_FAULT);
+    }
+    if (dose_complete != nullptr) {
+        *dose_complete = pc->out.dose_complete;
+    }
+    if (dose_ul != nullptr) {
+        *dose_ul = pc->out.dose_ul;
+    }
+    return true;
+}
+
+bool Rs485Network::vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr) {
+        return false;
+    }
+    irr_msg_telemetry_t t;
+    if (!readTelemetry(*vc, now_us, &t)) {
+        return false;
+    }
+    if (t.quality != IRR_QUALITY_VALID) {
+        return false;
+    }
+    if (pct != nullptr) {
+        *pct = t.value / 10; /* permille -> percent */
+    }
+    return true;
+}
+
+bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
+                                 irr_msg_telemetry_t *out)
+{
+    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
+        irr_bus_step(&bus_);
+    }
+    if (!irr_master_send(&master_, vc.address, IRR_MSG_TELEMETRY)) {
+        return false;
+    }
+    for (int i = 0; i < 200; i++) {
+        irr_bus_step(&bus_);
+        irr_node_tick(&vc.node, now_us);
+        irr_msg_t m;
+        if (irr_master_receive(&master_, &m) &&
+            m.type == IRR_MSG_TELEMETRY) {
+            if (out != nullptr) {
+                *out = m.u.telemetry;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void Rs485Network::buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us)
+{
+    std::memset(&pc.in, 0, sizeof(pc.in));
+    const bool pumping = pc.out.pump_on;
+    const bool delivering = pc.out.pump_on && pc.out.valve_open;
+
+    /* Pressure follows the pump; flow is present only while metering. */
+    int64_t pressure = pumping ? ps.pressure_setpoint_pa : 0;
+    pc.in.pressure_in_pa.value = pressure;
+    pc.in.pressure_in_pa.quality = IRR_QUALITY_VALID;
+    pc.in.pressure_out_pa.value = pressure;
+    pc.in.pressure_out_pa.quality = IRR_QUALITY_VALID;
+
+    pc.in.flow_lps.value = delivering ? 500 : 0; /* 0.5 L/s */
+    pc.in.flow_lps.scale = -3;
+    pc.in.flow_lps.quality = IRR_QUALITY_VALID;
+
+    pc.in.tank_level.value = 1000; /* full tank */
+    pc.in.tank_level.quality = IRR_QUALITY_VALID;
+
+    pc.in.main_pump_current_ma.value = pumping ? 200 : 0;
+    pc.in.main_pump_current_ma.quality = IRR_QUALITY_VALID;
+    pc.in.reserve_pump_current_ma.value = 0;
+    pc.in.reserve_pump_current_ma.quality = IRR_QUALITY_VALID;
+
+    pc.in.main_pump_failed = ps.fault_pump;
+    pc.in.reserve_pump_failed = false;
+    pc.in.reserve_pump_installed = true;
+
+    pc.in.valve_open_feedback = pc.out.valve_open;
+    pc.in.vc_open = false;
+
+    pc.in.enclosure_wet = false;
+
+    /* Flow pulses accrue only while actually delivering (one per beat). */
+    if (delivering) {
+        pc.flow_pulses++;
+    }
+    pc.in.flow_pulses = pc.flow_pulses;
+    pc.in.flow_sensor_ok = !ps.fault_water_meter;
+
+    pc.in.isolation_available = true;
+    pc.in.isolation_verified = true;
+    pc.in.standalone_mode = false;
+
+    pc.in.now_us = now_us;
 }
 
 bool Rs485Network::snapshot(irr_wc_topology_t *out) const
@@ -506,6 +702,29 @@ Rs485Network::VcNode *Rs485Network::findBySerial(uint32_t serial)
     for (VcNode &vc : vcs_) {
         if (vc.serial == serial) {
             return &vc;
+        }
+    }
+    return nullptr;
+}
+
+Rs485Network::PcNode *Rs485Network::findPcBySerial(uint32_t serial)
+{
+    for (PcNode &pc : pcs_) {
+        /* The WC side role-qualifies PC serials (| 0x80000000); match either
+         * the raw serial or its role-qualified form. */
+        if (pc.serial == serial || (pc.serial | 0x80000000u) == serial) {
+            return &pc;
+        }
+    }
+    return nullptr;
+}
+
+const PcState *Rs485Network::findPcState(const SimTopology &topo,
+                                         int pc_id) const
+{
+    for (const PcState &pc : topo.pcs) {
+        if (pc.id == pc_id) {
+            return &pc;
         }
     }
     return nullptr;

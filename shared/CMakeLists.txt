@@ -23,8 +23,8 @@ add_library(irr_shared_c STATIC
     comm/node_runtime.c
     comm/master_runtime.c
     comm/bus_byte_link.c
+    comm/node_identity.c
     comm/wire_budget.c
-    comm/host_adapter.c
     comm/hash.c
     comm/json.c
     net/http.c

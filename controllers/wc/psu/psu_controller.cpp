@@ -264,3 +264,62 @@ extern "C" int irr_psu_selfcheck(void)
     c.step(in, out);
     return (out.ccu_boot_enable && !out.fault_latched) ? 0 : 1;
 }
+
+/*
+ * C bridge (S34): a single static controller the C main task drives each beat.
+ */
+extern "C" {
+
+#include "controllers/wc/psu/psu_runtime.h"
+
+static irr::psu::PsuController g_psu_runtime;
+
+void irr_psu_runtime_reset(void)
+{
+    g_psu_runtime.reset();
+}
+
+void irr_psu_runtime_step(const irr_psu_inputs_c_t *in_c,
+                          irr_psu_outputs_c_t *out_c)
+{
+    irr::psu::PsuInputs in;
+    irr::psu::PsuOutputs out;
+    int i;
+
+    for (i = 0; i < irr::psu::kRailCount; i++) {
+        in.rail_mv[i].value = in_c->rail_mv[i];
+        in.rail_mv[i].scale = -3;
+        in.rail_mv[i].quality = IRR_QUALITY_VALID;
+        in.rail_mv[i].timestamp_us = (int64_t)in_c->now_us;
+        in.rail_ma[i].value = in_c->rail_ma[i];
+        in.rail_ma[i].scale = -3;
+        in.rail_ma[i].quality = IRR_QUALITY_VALID;
+        in.rail_ma[i].timestamp_us = (int64_t)in_c->now_us;
+    }
+    in.battery_mv.value = in_c->battery_mv;
+    in.battery_mv.scale = -3;
+    in.battery_mv.quality = IRR_QUALITY_VALID;
+    in.battery_mv.timestamp_us = (int64_t)in_c->now_us;
+    in.temp_mc.value = in_c->temp_mc;
+    in.temp_mc.scale = -3;
+    in.temp_mc.quality = IRR_QUALITY_VALID;
+    in.temp_mc.timestamp_us = (int64_t)in_c->now_us;
+    in.mains_present = in_c->mains_present;
+    in.ccu_heartbeat_ok = in_c->ccu_heartbeat_ok;
+    in.shutdown_requested = in_c->shutdown_requested;
+    in.update_in_progress = in_c->update_in_progress;
+    in.pc_externally_powered = in_c->pc_externally_powered;
+    in.now_us = (int64_t)in_c->now_us;
+
+    g_psu_runtime.step(in, out);
+
+    for (i = 0; i < irr::psu::kRailCount; i++) {
+        out_c->rail_enabled[i] = out.rail_enabled[i];
+    }
+    out_c->ccu_boot_enable = out.ccu_boot_enable;
+    out_c->source = (int)out.source;
+    out_c->fault_latched = out.fault_latched;
+    out_c->indicator = (int)out.indicator;
+}
+
+} /* extern "C" */

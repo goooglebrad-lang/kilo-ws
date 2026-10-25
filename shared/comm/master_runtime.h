@@ -52,6 +52,11 @@ bool irr_master_send_msg(irr_master_t *m, irr_link_addr_t dst,
 /* Drain RX; when a complete frame arrives, unpack it into *out and return true. */
 bool irr_master_receive(irr_master_t *m, irr_msg_t *out);
 
+/* Like irr_master_receive, but also reports the frame source address (used by
+ * discovery to learn a responder's bus address). `src` may be NULL. */
+bool irr_master_receive_from(irr_master_t *m, irr_msg_t *out,
+                             irr_link_addr_t *src);
+
 #ifdef __cplusplus
 }
 #endif

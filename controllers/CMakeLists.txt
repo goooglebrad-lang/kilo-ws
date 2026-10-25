@@ -18,6 +18,7 @@ add_library(irr_wc_ccu STATIC
     wc/ccu/check_coordinator.cpp
     wc/ccu/check_run_c_api.cpp
     wc/ccu/watering_loop.cpp
+    wc/ccu/ccu_runtime.cpp
 )
 
 add_library(irr_wc_psu STATIC
@@ -57,4 +58,5 @@ target_link_libraries(irr_wc_ccu PUBLIC irr_shared_c)
 target_link_libraries(irr_wc_psu PUBLIC irr_shared_c)
 
 # The WC API (C) drives the C++ coordinator through the extern "C" bridge.
-target_link_libraries(irr_wc_api PUBLIC irr_shared_c irr_wc_ccu)
+# irr_hal_host_io provides the host-only file-backed persistence (S32).
+target_link_libraries(irr_wc_api PUBLIC irr_shared_c irr_wc_ccu irr_hal_host_io)

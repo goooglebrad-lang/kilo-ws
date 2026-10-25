@@ -206,6 +206,12 @@ function renderVc(main, pcId, lineId, vc) {
   heading(main, "VC \u2014 Valve Controller");
   readonlyField(main, "Serial", vc.serial);
 
+  const addr = numberInput(vc.address, { min: 1 });
+  fieldRow(main, "Network address", addr);
+  addr.addEventListener("change", () => mutate("/topology/vc", {
+    pc: pcId, line: lineId, vc: vc.id, address: +addr.value,
+  }));
+
   const light = numberInput(vc.light_lux, { min: 0 });
   fieldRow(main, "Light (lux)", light);
   light.addEventListener("change", () => mutate("/topology/vc", {

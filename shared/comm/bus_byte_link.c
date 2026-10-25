@@ -77,3 +77,9 @@ void irr_bus_byte_link_init(irr_byte_link_t *link, irr_bus_byte_link_ctx_t *ctx,
     link->rx_read = bus_rx_read;
     link->idle = bus_idle;
 }
+
+void irr_bus_byte_link_rebind(irr_bus_byte_link_ctx_t *ctx, uint8_t new_addr)
+{
+    ctx->addr = new_addr;
+    ctx->read_pos = 0u;
+}

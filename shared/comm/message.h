@@ -30,6 +30,8 @@ typedef enum {
     IRR_MSG_PC_RENEW = 10,       /* master -> PC: extend the permit */
     IRR_MSG_PC_STATUS = 11,      /* master -> PC: report delivery state */
     IRR_MSG_PC_STATUS_ACK = 12,  /* PC -> master: delivery state */
+    IRR_MSG_SET_ADDRESS = 13,    /* master -> node: rebind to a new address */
+    IRR_MSG_SET_ADDRESS_ACK = 14,/* node -> master: confirm the new address */
     IRR_MSG_COUNT
 } irr_msg_type_t;
 
@@ -80,6 +82,14 @@ typedef struct {
 } irr_msg_pc_status_ack_t;
 
 typedef struct {
+    uint8_t address;      /* new bus address */
+} irr_msg_set_address_t;
+
+typedef struct {
+    uint8_t address;      /* confirmed address */
+} irr_msg_set_address_ack_t;
+
+typedef struct {
     irr_msg_type_t type;
     union {
         irr_msg_ping_t ping;
@@ -89,6 +99,8 @@ typedef struct {
         irr_msg_pc_start_t pc_start;
         irr_msg_pc_renew_t pc_renew;
         irr_msg_pc_status_ack_t pc_status_ack;
+        irr_msg_set_address_t set_address;
+        irr_msg_set_address_ack_t set_address_ack;
     } u;
 } irr_msg_t;
 

@@ -46,6 +46,12 @@ typedef struct irr_node {
     void *ctx;
     irr_link_addr_t addr;
 
+    /* Optional transport rebind: invoked when SET_ADDRESS changes this node's
+     * address, so the byte-link can move to the new bus slot (bus_byte_link)
+     * or is a no-op (broadcast UART). */
+    void (*rebind)(void *ctx, irr_link_addr_t new_addr);
+    void *rebind_ctx;
+
     irr_stream_parser_t parser;
 
     uint8_t txbuf[IRR_LINK_FRAME_MAX];
@@ -58,6 +64,11 @@ typedef struct irr_node {
 
 void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
                    irr_link_addr_t addr, irr_node_apply_fn apply, void *ctx);
+
+/* Install the transport rebind hook (optional; NULL clears it). */
+void irr_node_set_rebind(irr_node_t *node,
+                         void (*rebind)(void *ctx, irr_link_addr_t new_addr),
+                         void *rebind_ctx);
 
 /* Service one beat: drain RX, dispatch complete frames, transmit a queued
  * response when the wire is idle. */

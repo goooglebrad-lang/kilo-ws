@@ -74,7 +74,6 @@ irr_add_unit_test(test_link unit/test_link.c)
 irr_add_unit_test(test_transport unit/test_transport.c)
 irr_add_unit_test(test_discovery unit/test_discovery.c)
 irr_add_unit_test(test_wire_budget unit/test_wire_budget.c)
-irr_add_unit_test(test_host_adapter unit/test_host_adapter.c)
 irr_add_unit_test(test_sc06 unit/test_sc06.c)
 irr_add_unit_test(test_media unit/test_media.c)
 irr_add_unit_test(test_record unit/test_record.c)
@@ -82,6 +81,7 @@ irr_add_unit_test(test_config_store unit/test_config_store.c)
 irr_add_unit_test(test_append_log unit/test_append_log.c)
 irr_add_unit_test(test_revision unit/test_revision.c)
 irr_add_unit_test(test_history unit/test_history.c)
+irr_add_unit_test(test_node_identity unit/test_node_identity.c)
 irr_add_unit_test(test_query unit/test_query.c)
 irr_add_unit_test(test_persist unit/test_persist.c)
 irr_add_unit_test(test_hash unit/test_hash.c)
@@ -109,9 +109,48 @@ irr_add_controller_c_unit_test(test_pc_node unit/test_pc_node.c irr_pc)
 irr_add_controller_c_unit_test(test_vc unit/test_vc.c irr_vc)
 irr_add_controller_c_unit_test(test_node_runtime unit/test_node_runtime.c irr_vc)
 irr_add_controller_c_unit_test(test_rs485_runtime unit/test_rs485_runtime.c irr_vc)
+
+# UART byte-link over the driver seam (links the HAL uart lib directly).
+add_executable(test_uart_byte_link unit/test_uart_byte_link.c)
+target_link_libraries(test_uart_byte_link PRIVATE irr_hal_uart irr_shared_c unity)
+irr_set_project_warnings(test_uart_byte_link)
+add_test(NAME test_uart_byte_link COMMAND test_uart_byte_link)
+set_tests_properties(test_uart_byte_link PROPERTIES LABELS "unit")
+
+# File-backed media + host clock seam (S32).
+add_executable(test_file_media unit/test_file_media.c)
+target_link_libraries(test_file_media PRIVATE irr_hal_host_io irr_shared_c unity)
+irr_set_project_warnings(test_file_media)
+add_test(NAME test_file_media COMMAND test_file_media)
+set_tests_properties(test_file_media PROPERTIES LABELS "unit")
+
+# WC durable backing persistence (files instead of flash), S32.
+add_executable(test_wc_persist unit/test_wc_persist.c)
+target_link_libraries(test_wc_persist PRIVATE irr_wc_api unity pthread)
+set_target_properties(test_wc_persist PROPERTIES LINKER_LANGUAGE CXX)
+irr_set_project_warnings(test_wc_persist)
+add_test(NAME test_wc_persist COMMAND test_wc_persist)
+set_tests_properties(test_wc_persist PROPERTIES LABELS "unit")
+
+# Sim time scaling (x1/x2/x10) determinism.
+add_executable(test_sim_speed unit/test_sim_speed.cpp)
+target_link_libraries(test_sim_speed PRIVATE irr_sim_api irr_host_net unity pthread)
+set_target_properties(test_sim_speed PROPERTIES LINKER_LANGUAGE CXX)
+irr_set_project_warnings(test_sim_speed)
+add_test(NAME test_sim_speed COMMAND test_sim_speed)
+set_tests_properties(test_sim_speed PROPERTIES LABELS "unit")
+
+# Host clock seam tracks sim time (S34).
+add_executable(test_hal_clock unit/test_hal_clock.c)
+target_link_libraries(test_hal_clock PRIVATE irr_sim_api irr_host_net unity pthread)
+set_target_properties(test_hal_clock PROPERTIES LINKER_LANGUAGE CXX)
+irr_set_project_warnings(test_hal_clock)
+add_test(NAME test_hal_clock COMMAND test_hal_clock)
+set_tests_properties(test_hal_clock PROPERTIES LABELS "unit")
 irr_add_wc_ccu_unit_test(test_wc_coordinator unit/test_wc_coordinator.cpp)
 irr_add_wc_ccu_unit_test(test_check_coordinator unit/test_check_coordinator.cpp)
 irr_add_wc_ccu_unit_test(test_watering_loop unit/test_watering_loop.cpp)
+irr_add_wc_ccu_unit_test(test_ccu_runtime unit/test_ccu_runtime.cpp)
 
 # WC API integration: loopback HTTP against the real S12-S16 primitives.
 function(irr_add_wc_api_integration_test name source)
@@ -137,6 +176,8 @@ endfunction()
 
 irr_add_sim_api_integration_test(test_sim_api integration/test_sim_api.c)
 irr_add_sim_api_integration_test(test_simui_api integration/test_simui_api.c)
+irr_add_sim_api_integration_test(test_dose_cycle integration/test_dose_cycle.c)
+irr_add_sim_api_integration_test(test_moisture_dose integration/test_moisture_dose.c)
 
 # Concurrent WC + simulator listeners (S20 acceptance).
 function(irr_add_concurrent_test name source)

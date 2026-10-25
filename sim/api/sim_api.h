@@ -13,6 +13,7 @@
 #include <stddef.h>
 
 #include "controllers/wc/api/wc_api.h"
+#include "shared/control/time.h"
 #include "shared/net/http.h"
 
 #ifdef __cplusplus
@@ -28,6 +29,12 @@ void irr_sim_api_set_fixture_path(const char *path);
 
 /* Advance the world one step (unless paused). Called from the sim server loop. */
 void irr_sim_api_tick(void);
+
+/* Time multiplier (x1/x2/x10 ...); values <= 0 are ignored. */
+void irr_sim_api_set_speed(double speed);
+
+/* Current simulated time in microseconds. */
+irr_time_us irr_sim_api_now_us(void);
 
 const irr_http_route_t *irr_sim_api_routes(size_t *count);
 

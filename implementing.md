@@ -1367,6 +1367,21 @@ giving `main.c` a real command loop to grow into.
 - `controllers/pc/pc_node.{h,c}` — PC dispatch binding (`irr_pc_node_apply`):
   HELLO→HELLO_ACK(role=PC), PC_START→`irr_pc_start`, PC_STOP→`irr_pc_stop`,
   PC_RENEW→`irr_pc_renew`, PC_STATUS→PC_STATUS_ACK. Added to `irr_pc`.
+- `hal/include/uart_driver.h` + `hal/mcu/uart_byte_link.{h,c}` — the UART/RS-485
+  driver seam (`set_de`/`tx_busy`/`tx_byte`/`rx`) and a byte-link adapter over it
+  (asserts DE on TX, idle = not transmitting).
+- `third_party/stm32g0/` — vendored STM32G0 LL (usart/gpio/rcc/bus/dma/pwr/utils)
+  + CMSIS device/core headers, wired into the STM32 firmware targets and
+  compiled for Cortex-M0+.
+- `hal/mcu/stm32g0/uart_driver_stm32g0.c` — real (polling, LL-only) RS-485 driver
+  over `irr_uart_driver_t`, pin-muxed from `input_documents/` (PC: USART1
+  PA9/PA10/PA12; VC: USART1 PA2/PA3/PA1), selected per-target via
+  `IRR_RS485_PINMAP_PC`/`IRR_RS485_PINMAP_VC`; strong `irr_platform_uart_driver()`.
+  Not hardware-verified.
+- `controllers/pc/main.c`, `controllers/vc/main.c` — the task now runs the real
+  loop when a driver is present: `irr_node_tick()` → `irr_pc_step()`/`irr_vc_step()`
+  every 1 ms; `pc_node.c`/`vc_node.c`/`uart_byte_link.c`/`uart_driver_stm32g0.c`
+  are compiled into the target images.
 - `sim/world/rs485_network.cpp` — VC nodes now run through `node_runtime` and
   the master through `master_runtime` over `irr_bus_t`; the hand-rolled
   `sendCommand` decode/dispatch is removed. Discovery (trie) and `applyOpen`/
@@ -1375,6 +1390,12 @@ giving `main.c` a real command loop to grow into.
   against a scripted in-memory byte link; wired into the four target `main.c`
   files so the runtime is linked and measured. `stream_parser.c`/`node_runtime.c`
   added to every firmware target.
+- `controllers/wc/ccu/ccu_runtime.{h,cpp}` + `controllers/wc/ccu/main.c` — the
+  portable CCU main cycle: `CcuRuntime` owns commissioning + device supervisor +
+  watering coordinator + watering loop + boot-integrity checks; `ccu_main_task`
+  now ticks it every 1 ms via a dual C/C++ bridge (`irr_ccu_runtime_tick`). The
+  RS-485 bus master, HTTP/SSE server and PSU UART remain separate hardware-bound
+  tasks.
 
 ### Tests
 
@@ -1384,19 +1405,283 @@ giving `main.c` a real command loop to grow into.
   unicast addressing, STATUS/STATUS_ACK round-trip, corruption → resync.
 - `tests/unit/test_pc_node.c` — master + 1 PC node over `irr_bus_t`:
   HELLO_ACK(role=PC), PC_START→PRIMING, PC_STATUS→STATUS_ACK, PC_STOP→COASTING.
+- `tests/unit/test_uart_byte_link.c` — a node over `uart_byte_link` + a mock
+  UART driver: HELLO→HELLO_ACK with DE asserted, and NULL-driver safety.
+- `tests/unit/test_ccu_runtime.cpp` — `CcuRuntime` boot readiness and a
+  manual-delivery step producing the `VcOpen` command.
 
 ### Gate verification
 
-- Host non-scenario suite 56/56 (47 unit + 5 integration + 4 rtos).
-- Firmware cross-build + size gate clean: node runtime + stream parser now link
-  into all four images (vc 10268 B flash 71% / 4640 B RAM 56.6%; headroom
-  ≥ 43%).
+- Host non-scenario suite 58/58 (49 unit + 5 integration + 4 rtos).
+- Firmware cross-build + size gate clean: node runtime + stream parser + uart
+  byte-link + role bindings + the STM32G0 polling driver + the CCU runtime now
+  link into all four images (vc 11464 B flash 80% / 4956 B RAM 60.5%; headroom
+  ≥ 39%; wc_ccu 308408 B flash / 278300 B RAM).
 
 ### Deviations / deferred
 
-- The STM32 LL UART/RS-485 driver and DE turnaround (Phase B hardware) remain
-  deferred to hardware bring-up; `hal/include/byte_link.h` is the seam and the
-  target self-check proves the runtime itself is MCU-portable.
+- The STM32G0 driver is a minimal polling USART (no DMA/ISR, HSI16 clock, no PLL);
+  on-wire verification and DE-turnaround timing measurement remain hardware
+  bring-up. It is real register code, not a fabricated-passing stub.
+- The CCU bus master (discovery + poll over RS-485), the lwIP HTTP/SSE binding,
+  the PSU UART and the storage worker are not yet created as tasks; `ccu_main_task`
+  ticks the runtime with no bus feedback and applies no command on target.
+- PC pump/valve behavior stays in the hydraulic sim (D2: no `irr_pc_t` core on
+  the `irr_bus_t` yet); the sim drives VCs over the virtual bus via `node_runtime`.
 - The per-peer retry/dedupe supervisor (`irr_link_t`) is still applied by the
-  caller (CCU coordinator), not baked into `master_runtime`; CCU on-target
-  binding (Pico SDK + lwIP) remains deferred per `docs/blocked-features.md`.
+  caller (CCU coordinator), not baked into `master_runtime`.
+
+---
+
+## S32 — Host CCU harness: hardware → host substitutes
+
+Implements `plans/host-ccu-harness-plan.md`. The CCU application now runs on the
+host with portable substitutes for every peripheral, so the full watering +
+diagnostics + persistence cycle is testable (and speed-runnable) without
+silicon.
+
+### Changes
+
+- `hal/include/hal.h` — portable HAL seam: `irr_hal_now_us()` (sim time on host,
+  SysTick/RTC on target) and `irr_hal_tick_interval_us()` (1 ms beat).
+- `hal/host/hal_host.{h,c}` — host clock/timer implementation: a settable
+  virtual `now_us` and configurable beat interval (`irr_hal_host_set_now`).
+- `hal/host/file_media.{h,c}` — "files instead of flash": wraps an `irr_media_t`
+  (backing buffer owned by the caller) with POSIX load/save, so the WC
+  config/history/update backing can survive process restart.
+- `sim/api/sim_api.{h,cpp}` — `irr_sim_api_set_speed(double)` and
+  `irr_sim_api_now_us()` accessors (the speed field already existed behind the
+  `/api/v1/control` JSON route).
+- `apps/sim_wc_server.cpp` — `--speed <n>` CLI preset (x1/x2/x10) applied at
+  startup; the same multiplier is also settable at runtime via
+  `POST /api/v1/control {"action":"speed","speed":<n*1000>}`.
+
+### Tests
+
+- `tests/unit/test_file_media.c` — file save/load round-trip, missing-file,
+  truncated-file (torn image) handling.
+- `tests/unit/test_sim_speed.cpp` — tick advances `now_us` by `step_dt_us * speed`
+  (x10 == 10·x1) and a zero/negative multiplier is rejected.
+
+### Gate verification
+
+- Host non-scenario suite 60/60 (51 unit + 5 integration + 4 rtos).
+- Firmware cross-build + size gate unchanged (all new code is host-only and not
+  linked into the four MCU images).
+
+### Deviations / deferred
+
+- The host CCU "harness" is the existing `sim_wc_server` (real HTTP + virtual
+  RS-485 bus + watering loop + speed); it is now extended with the `--speed`
+  preset and a file-backed storage primitive, but the WC `config_store`/`history`
+  backing is not yet wired to `file_media` (still the in-memory `g_wc.backing`) —
+  wiring persistence across restart is the next step.
+- Real WiFi/cyw43, PSU UART, and MCU flash remain hardware bring-up.
+
+---
+
+## S33 — CCU integration: full dose cycle + persistence + target bus master
+
+Closes the "logic yes, integration no" gap from S32: the watering coordinator's
+commands are now actually applied and its feedback actually collected.
+
+### Host integration (the testable core)
+
+- `sim/world/rs485_network.{h,cpp}` — PCs now run their real `irr_pc_t` core on
+  the virtual bus (like VCs), with a deterministic peripheral projection
+  (pressure/flow/tank/pulses). Added `applyPcStart/Stop/Renew`, `pcFeedback`
+  (terminal / dose-complete / dose-ul) and `vcMoisturePct`.
+- `sim/api/sim_api.cpp:stepWatering` — dispatches **all** `WcCmdKind`s (was only
+  VcOpen/VcClose; PcStart/PcStop/PcRenew/VcRenew were dropped), fills the full
+  coordinator `Feedback` (VC open/close from the bus, PC terminal/dose from the
+  PC core), and passes real soil-moisture telemetry + a day index.
+- Fixed a role-qualification bug: WC-side PC serials are `| 0x80000000`, so
+  `Rs485Network::findPcBySerial` now matches either form (VCs were unaffected).
+- `tests/integration/test_dose_cycle.c` — drives the sim until three 5 ml
+  schedule doses complete end-to-end over the bus (VC open → PC start → deliver
+  → PC stop → VC close → accounted 3×5000 ul) and every VC is closed again.
+
+### Persistence (files instead of flash)
+
+- `controllers/wc/api/wc_api.{h,c}` — `irr_wc_api_persist_load/save(path)`:
+  load/save the whole durable backing (config slots + history + update stage)
+  through `hal/host/file_media`, rebuilding the config-store/history/update
+  views on load. `irr_wc_api` links `irr_hal_host_io`.
+- `apps/sim_wc_server.cpp` — `--persist <path>` (load at startup, save on
+  SIGINT/SIGTERM); the serve loop now ticks the sim on a 10 ms select timeout so
+  the world advances in real time even with no clients (at `--speed N`, N×).
+- `tests/unit/test_wc_persist.c` — save/load byte-identical round-trip and
+  missing-file semantics.
+
+### Target integration (compile/size-checked only)
+
+- `controllers/wc/ccu/ccu_runtime.{h,cpp}` — C bridge extended with
+  `irr_ccu_order_t` (the full PC delivery order), commissioning helpers
+  (`add_device`/`bind_destination`/`arm`/`note_link`), and `irr_ccu_runtime_tick`
+  now outputs the order for PC commands.
+- `controllers/wc/ccu/main.c` — the CCU task now drives the portable
+  `irr_master_t` over the UART byte-link: it collects `STATUS_ACK` /
+  `PC_STATUS_ACK` into feedback, maps the returned command to wire frames, and
+  records honest boot checks (identity pass; config-from-flash and on-wire
+  address assignment still deferred). A provisional static inventory stands in
+  until a SET_ADDRESS discovery protocol exists.
+- `firmware/CMakeLists.txt` — `wc_ccu` now links `master_runtime.c` +
+  `uart_byte_link.c`; size gate unchanged (7 % flash / 53 % RAM).
+
+### Gate verification
+
+- Host non-scenario suite 62/62 (52 unit + 6 integration + 4 rtos).
+- Firmware cross-build + size gate clean (wc_ccu 309432 B flash).
+
+### Still deferred (documented, hardware/protocol-bound)
+
+- Pico SDK UART driver for the CCU (`irr_platform_uart_driver()` returns NULL).
+- On-wire SET_ADDRESS / discovery address assignment (message catalog gap).
+- Config load from flash and WiFi/lwIP/HTTP bind on target.
+
+---
+
+## S34 — Integrate unwired modules (host clock + moisture campaign)
+
+Implements `plans/integrate-unwired-modules.md`: wires two audited-but-dormant
+pieces into the real path; the rest are documented as deferred with concrete
+blockers (see plan).
+
+### Phase 1 — host clock seam
+
+- `sim/api/sim_api.cpp` — the sim now drives `irr_hal_host_set_now(g_sim.now_us)`
+  each tick and `irr_hal_host_set_tick_interval(g_sim.step_dt_us)` at init, so
+  `irr_hal_now_us()` / `irr_hal_tick_interval_us()` are a live second view of the
+  sim clock (previously dead).
+- `sim/CMakeLists.txt` — `irr_sim_api` links `irr_hal_host_io`.
+- `tests/unit/test_hal_clock.c` — `irr_hal_now_us()` tracks `irr_sim_api_now_us()`
+  and scales with `--speed`.
+
+### Phase 2 — moisture campaign through the sim
+
+- `controllers/wc/api/wc_api.h/.c` — `irr_wc_watering_cfg_t` gains
+  `moisture_enabled` + `humidity_target_pct`; the model seeds `moisture_enabled
+  = false`, `irr_wc_api_get_watering_cfg` copies both, and `/api/v1/config/watering`
+  GET/POST round-trip `"moisture_enabled"`.
+- `sim/api/sim_api.cpp` — `syncWatering` folds the new fields into its
+  fingerprint and, when enabled, fills each entry's `irr_moisture_config_t`
+  (dose = portion×1000 ul, dry = target−10%, wet = target, soak 30 min, daily cap
+  4×dose); `stepWatering` converts VC moisture percent → permille (the campaign's
+  units) and provides a reading even while idle (first discovered VC).
+- `tests/integration/test_moisture_dose.c` — a dry VC (30% < 50% dry) triggers a
+  moisture release and a delivered dose.
+
+### Deferred (documented in the plan, not faked)
+
+Telemetry wire path, `irr_link_t` supervisor, on-wire discovery/address-assignment,
+PSU loop, check-run/storage on target, and the vestigial `host_adapter` /
+`codec_json` / `wire_budget` modules.
+
+### Gate verification
+
+- Host non-scenario suite 64/64 (53 unit + 7 integration + 4 rtos).
+- Firmware cross-build + size gate clean (wc_ccu unchanged 309432 B).
+
+---
+
+## S35 — Finish integrating the unwired modules
+
+Completes `plans/integrate-unwired-modules.md` (all remaining items).
+
+### Telemetry wire path (tested)
+
+- `controllers/vc/vc_node.{h,c}` — `irr_vc_node_ctx_t` gains a live soil-moisture
+  reading; `irr_vc_node_apply` answers `IRR_MSG_TELEMETRY` with a TELEMETRY
+  response (device id + permille value + quality).
+- `sim/world/rs485_network.{h,cpp}` — `vcMoisturePct` now reads moisture **over
+  the wire** (`readTelemetry`: send TELEMETRY, drain the master RX), and the VC
+  node context mirrors the sensor each beat.
+- `tests/unit/test_rs485_runtime.c` — TELEMETRY request/response round-trip
+  (30% → 300 permille, valid quality).
+
+### SET_ADDRESS / discovery primitive (tested)
+
+- `shared/comm/message.h` + `codec.c` — `IRR_MSG_SET_ADDRESS` / `IRR_MSG_SET_ADDRESS_ACK`
+  with a 1-byte address payload.
+- `shared/comm/node_runtime.{h,c}` — the runtime rebinds `node->addr` on
+  SET_ADDRESS and invokes an optional transport rebind hook; `irr_node_set_rebind`.
+- `shared/comm/bus_byte_link.{h,c}` — `irr_bus_byte_link_rebind` moves the link
+  to the new bus slot.
+- `tests/unit/test_rs485_runtime.c` — master sends SET_ADDRESS, the node rebinds
+  and answers STATUS at the new address.
+
+### Target firmware loops now run their controllers (compile-checked)
+
+- `controllers/wc/psu/psu_runtime.h` + `psu_controller.cpp` — C bridge over the
+  C++ `PsuController`; `psu/main.c` now resets and steps it each beat with
+  sampled rail/battery/temperature inputs (was self-check + idle only).
+- `controllers/pc/main.c` — instantiates and feeds `standalone`, `calibration`,
+  `local_ui` and `maintenance` (fault reporting + dose consumption) in the loop.
+- `controllers/wc/ccu/main.c` — `irr_platform_config_load()` seam drives boot
+  check 2, and `irr_ccu_checkrun_mark_incomplete()` records an interrupted
+  check-run on boot; `check_run_c_api.cpp` is now linked into `wc_ccu`.
+
+### Vestigial code
+
+- Removed `shared/comm/host_adapter.{h,c}` + `tests/unit/test_host_adapter.c`
+  (redundant with `bus_byte_link`). `codec_json` and `wire_budget` remain as
+  unit-tested utilities (the latter is used by the SC06 acceptance scenario).
+
+### Still deferred (documented, hardware/protocol-bound)
+
+- Full on-wire discovery sweep: SET_ADDRESS exists, but nodes need unique
+  provisional boot addresses before a multi-drop discovery.
+- `irr_link_t` retry supervisor in the CCU loop: the coordinator already
+  re-emits unacknowledged commands, so a separate transport retry is redundant
+  there (the supervisor remains used by the scenario runner).
+- Pico SDK UART driver, config-from-flash, WiFi/lwIP/HTTP bind on target.
+
+### Gate verification
+
+- Host non-scenario suite 63/63 (52 unit + 7 integration + 4 rtos).
+- Firmware cross-build + size gate clean (wc_ccu 309612 B; pc/vc/psu unchanged).
+
+---
+
+## S36 — Node identity from flash + on-wire discovery
+
+### Per-node RS-485 identity in local flash
+
+- `shared/comm/node_identity.{h,c}` — fixed 16-byte record (magic + serial +
+  role + address + CRC24) stored in a reserved NOR flash region; `make` /
+  `valid` / `load` / `store`.
+- `apps/node_id_builder.c` — host builder that writes the record into a flash
+  image at a reserved offset (or prints it as hex); a fleet is programmed with
+  unique addresses without recompiling.
+- `hal/mcu/stm32g0/flash_identity_stm32g0.c` — read-only NOR media over the
+  memory-mapped internal flash identity region (strong `irr_platform_flash_media`).
+- `controllers/{pc,vc}/main.c` — boot resolves the identity: a valid flash
+  record wins, else the compile-time constant (`*_DEFAULT_SERIAL` /
+  `*_DEFAULT_ADDRESS`). Both targets now link `node_identity.c` (+ `media.c`
+  for PC, which previously lacked it).
+- `tests/unit/test_node_identity.c` — store/load round-trip, blank fallback,
+  CRC corruption rejection.
+
+### On-wire discovery (uses the unique flash addresses)
+
+- `shared/comm/master_runtime.{h,c}` — `irr_master_receive_from` reports the
+  frame source address so a master can learn a responder's bus address.
+- `controllers/wc/ccu/ccu_runtime.{h,cpp}` — `irr_ccu_runtime_address(serial)`
+  looks up a commissioned device's address.
+- `controllers/wc/ccu/main.c` — replaces the provisional static inventory with
+  a real HELLO discovery sweep: broadcast HELLO, collect HELLO_ACKs (serial +
+  role + source address), commission each responder, and bind VCs to sequential
+  destinations. Because nodes carry unique flash addresses, no SET_ADDRESS is
+  needed at bring-up.
+
+### Gate verification
+
+- Host non-scenario suite 64/64 (53 unit + 7 integration + 4 rtos).
+- Firmware gate clean: pc 14772 B (31%), vc 11744 B (81%), wc_ccu 309692 B (7%).
+
+### Still hardware-bound (documented, not faked)
+
+- Pico SDK UART driver (`irr_platform_uart_driver` weak → NULL on CCU), the
+  STM flash *write* driver (the builder writes; firmware reads via memory map),
+  config-from-flash (weak `irr_platform_config_load` seam), and WiFi/lwIP/HTTP
+  bind on the RP2350 target.

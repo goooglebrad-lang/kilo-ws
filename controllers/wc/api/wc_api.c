@@ -5,6 +5,7 @@
 
 #include "controllers/wc/api/wc_api_util.h"
 #include "controllers/wc/ccu/check_run_c_api.h"
+#include "hal/host/file_media.h"
 #include "shared/comm/json.h"
 #include "shared/control/maintenance.h"
 #include "shared/data/config_store.h"
@@ -67,6 +68,7 @@ typedef struct {
     uint8_t watering_mode; /* IRR_WC_WATERING_* */
     int32_t humidity_target_pct;
     int32_t portion_ml;
+    bool moisture_enabled;
 
     uint8_t period;     /* IRR_WC_PERIOD_* */
     char start_time[6]; /* "HH:MM" */
@@ -117,6 +119,8 @@ void irr_wc_api_get_watering_cfg(irr_wc_watering_cfg_t *out)
     out->freq_times = g_wc.model.freq_times;
     out->freq_per_days = g_wc.model.freq_per_days;
     out->portion_ml = g_wc.model.portion_ml;
+    out->moisture_enabled = g_wc.model.moisture_enabled;
+    out->humidity_target_pct = g_wc.model.humidity_target_pct;
 }
 
 /* Project the registered world source into the host model's physical/observed
@@ -265,6 +269,7 @@ void irr_wc_api_init(void)
     m->watering_mode = IRR_WC_WATERING_PORTION;
     m->humidity_target_pct = 40;
     m->portion_ml = 50;
+    m->moisture_enabled = false;
 
     m->period = IRR_WC_PERIOD_NIGHT;
     memcpy(m->start_time, "18:05", 6u);
@@ -296,6 +301,36 @@ void irr_wc_api_append_telemetry(int64_t ts_epoch, int32_t value, uint8_t flags)
 void irr_wc_api_append_watering(int64_t ts_epoch, int32_t value_ml, uint8_t flags)
 {
     (void)irr_history_append(hist(), IRR_HISTORY_CH_WATERING, flags, ts_epoch, value_ml);
+}
+
+int irr_wc_api_persist_load(const char *path)
+{
+    irr_file_media_t fm;
+    int rc;
+
+    if (path == NULL) {
+        return -1;
+    }
+    irr_file_media_init(&fm, &g_wc.media, path);
+    rc = irr_file_media_load(&fm);
+    if (rc == 0) {
+        /* Rebuild the in-memory views from the freshly loaded backing. */
+        (void)irr_config_store_recover(&g_wc.store);
+        (void)irr_history_recover(&g_wc.history);
+        irr_update_recover(&g_wc.update);
+    }
+    return rc;
+}
+
+int irr_wc_api_persist_save(const char *path)
+{
+    irr_file_media_t fm;
+
+    if (path == NULL) {
+        return -1;
+    }
+    irr_file_media_init(&fm, &g_wc.media, path);
+    return irr_file_media_save(&fm);
 }
 
 /* ---- small helpers ---------------------------------------------------- */
@@ -1276,6 +1311,9 @@ static void handle_config_watering_get(const irr_http_request_t *req, irr_http_r
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "portion_ml");
     irr_json_w_int(&w, g_wc.model.portion_ml);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "moisture_enabled");
+    irr_json_w_bool(&w, g_wc.model.moisture_enabled);
     irr_json_w_obj_end(&w);
     respond_json_body(resp, 200, &w);
 }
@@ -1286,8 +1324,10 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     char mode[16];
     mode[0] = '\0';
-    bool have_mode = false, have_humidity = false, have_portion = false;
+    bool have_mode = false, have_humidity = false, have_portion = false,
+         have_moisture = false;
     int64_t humidity = 0, portion = 0;
+    bool moisture_enabled = false;
 
     if (!irr_json_begin_object(&r)) {
         bad_request(resp);
@@ -1313,6 +1353,12 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
                 return;
             }
             have_portion = true;
+        } else if (strcmp(key, "moisture_enabled") == 0) {
+            if (!irr_json_read_bool(&r, &moisture_enabled)) {
+                bad_request(resp);
+                return;
+            }
+            have_moisture = true;
         } else {
             irr_json_skip_value(&r);
         }
@@ -1343,6 +1389,9 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
             return;
         }
         g_wc.model.portion_ml = (int32_t)portion;
+    }
+    if (have_moisture) {
+        g_wc.model.moisture_enabled = moisture_enabled;
     }
 
     handle_config_watering_get(req, resp);

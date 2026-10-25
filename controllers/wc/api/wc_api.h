@@ -126,6 +126,8 @@ typedef struct {
     int32_t freq_times;
     int32_t freq_per_days;
     int32_t portion_ml;
+    bool moisture_enabled;      /* enable the moisture campaign per line */
+    int32_t humidity_target_pct; /* wet target, 0..100 */
 } irr_wc_watering_cfg_t;
 
 /* Optional host-only "world source" seam. When registered, the WC host model's
@@ -157,6 +159,12 @@ void irr_wc_api_append_telemetry(int64_t ts_epoch, int32_t value, uint8_t flags)
 /* Append a watering-operation record (measured volume in ml) to the watering
  * history channel (host test/demo seeding and delivery completion). */
 void irr_wc_api_append_watering(int64_t ts_epoch, int32_t value_ml, uint8_t flags);
+
+/* Host-only persistence (S32): load/save the durable backing (config slots +
+ * history + update stage) to/from a file. Returns 0 on success, 1 when no file
+ * exists (load only), -1 on I/O/size error. Never called on a target image. */
+int irr_wc_api_persist_load(const char *path);
+int irr_wc_api_persist_save(const char *path);
 
 /* The fixed route table for the WC HTTP service. */
 const irr_http_route_t *irr_wc_api_routes(size_t *count);

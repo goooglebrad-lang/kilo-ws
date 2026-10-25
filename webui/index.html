@@ -3,68 +3,76 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Irrigation WC</title>
+<title>TIS Web FrontEnd</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Irrigation Control</h1>
-  <p id="status-line" role="status">Connecting…</p>
+<header class="app-header">
+  <div class="brand">TIS Web FrontEnd</div>
+  <div class="header-status">
+    <span id="status-line" role="status">Connecting…</span>
+    <span id="device-status" role="status">—</span>
+  </div>
 </header>
 
+<nav class="app-nav" aria-label="Sections">
+  <a href="#dashboard" data-route="dashboard">Dashboard</a>
+  <a href="#control" data-route="control">Control</a>
+  <a href="#diagnostics" data-route="diagnostics">Diagnostics</a>
+  <a href="#configuration" data-route="configuration">Configuration</a>
+  <a href="#history" data-route="history">History</a>
+</nav>
+
 <main>
-  <section aria-labelledby="h-status">
-    <h2 id="h-status">Status</h2>
-    <dl id="status"></dl>
+  <section id="dashboard" class="section" aria-labelledby="h-dashboard" hidden>
+    <h2 id="h-dashboard">Dashboard</h2>
+    <div class="grid-2col">
+      <div id="status-card" class="panel"></div>
+      <div id="debug-panel" class="panel"></div>
+    </div>
+    <div id="log-list" class="panel"></div>
   </section>
 
-  <section aria-labelledby="h-devices">
-    <h2 id="h-devices">Devices</h2>
-    <ul id="devices"></ul>
+  <section id="control" class="section" aria-labelledby="h-control" hidden>
+    <h2 id="h-control">Control</h2>
+    <div id="control-content" class="panel"></div>
   </section>
 
-  <section aria-labelledby="h-checks">
-    <h2 id="h-checks">System Checks</h2>
-    <form id="check-form">
-      <label for="check-ids">Check IDs (comma separated)</label>
-      <input id="check-ids" name="check-ids" value="1,2,3">
-      <button type="submit">Start check run</button>
-      <button type="button" id="check-cancel">Cancel run</button>
-    </form>
-    <p id="check-status" role="status">Idle</p>
+  <section id="diagnostics" class="section" aria-labelledby="h-diagnostics" hidden>
+    <h2 id="h-diagnostics">Diagnostics</h2>
+    <div id="diagnostics-content"></div>
   </section>
 
-  <section aria-labelledby="h-telemetry">
-    <h2 id="h-telemetry">Telemetry</h2>
-    <form id="telemetry-form">
-      <label for="t-start">Start epoch</label>
-      <input id="t-start" name="t-start" type="number" value="1000">
-      <label for="t-end">End epoch</label>
-      <input id="t-end" name="t-end" type="number" value="1200">
-      <label for="t-bucket">Bucket (s)</label>
-      <input id="t-bucket" name="t-bucket" type="number" value="100">
-      <button type="submit">Load</button>
-    </form>
-    <table id="telemetry-table">
-      <caption>Aggregated buckets</caption>
-      <thead><tr><th>Start</th><th>Count</th><th>Min</th><th>Max</th><th>Mean</th><th>Gaps</th></tr></thead>
-      <tbody></tbody>
-    </table>
+  <section id="configuration" class="section" aria-labelledby="h-configuration" hidden>
+    <h2 id="h-configuration">Configuration</h2>
+    <div id="configuration-content"></div>
   </section>
 
-  <section aria-labelledby="h-update">
-    <h2 id="h-update">Update</h2>
-    <form id="update-form">
-      <label for="u-role">Role</label>
-      <input id="u-role" name="u-role" type="number" value="2">
-      <label for="u-version">Version</label>
-      <input id="u-version" name="u-version" type="number" value="3">
-      <button type="submit">Begin update</button>
-    </form>
-    <p id="update-status" role="status">Idle</p>
+  <section id="history" class="section" aria-labelledby="h-history" hidden>
+    <h2 id="h-history">History</h2>
+    <div id="history-content"></div>
   </section>
 </main>
 
-<script src="app.js"></script>
+<footer id="footer-ts" class="app-footer"></footer>
+
+<script src="js/i18n.js"></script>
+<script src="js/api.js"></script>
+<script src="js/state.js"></script>
+<script src="js/components/header.js"></script>
+<script src="js/components/status-card.js"></script>
+<script src="js/components/debug-panel.js"></script>
+<script src="js/components/log-list.js"></script>
+<script src="js/components/watering-mode.js"></script>
+<script src="js/components/schedule.js"></script>
+<script src="js/components/lane-control.js"></script>
+<script src="js/components/help-popover.js"></script>
+<script src="js/components/chart.js"></script>
+<script src="js/sections/dashboard.js"></script>
+<script src="js/sections/control.js"></script>
+<script src="js/sections/diagnostics.js"></script>
+<script src="js/sections/configuration.js"></script>
+<script src="js/sections/history.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>

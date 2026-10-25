@@ -38,7 +38,7 @@ produces the same binaries at `/usr` and is the preferred CI path.
 
 | Item | Status | Note |
 | --- | --- | --- |
-| Playwright browser + mobile/keyboard acceptance | BLOCKED | Node.js absent in this environment; `webui/` and `testui/` assets are provided and drive the real APIs, but SC59/SC60/SC79-SC84 UI-level gates remain open |
+| Playwright browser + mobile/keyboard acceptance | BLOCKED | Node.js absent in this environment; the `webui/` frontend now has a minimal Playwright project (`package.json`, `playwright.config.js`, `tests/acceptance.spec.js`) authored for SC59/SC60/SC79-SC84, but it cannot run without Node + `npx playwright install`. The gates fall back to the C integration suite (`test_wc_api.c`, `test_concurrent.c`) plus manual `file://` checks |
 | 96 file-driven YAML scenario cases | COMPLETE (S21) | SC01-SC96 authored and passing (98 files; SC37/SC38 split PC/VC), plus SC097-SC099 end-to-end watering-loop cases |
 | Target high-water-mark / interrupt-latency | DEFERRED | host FreeRTOS stack measurements do not replace target measurements; needs hardware bring-up |
 | CCU lwIP + Pico SDK boot stage 2 | DEFERRED | `wc_ccu` remains a non-FreeRTOS memory placeholder; on-target HTTP/SSE binding lands at hardware bring-up |

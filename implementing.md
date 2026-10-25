@@ -905,3 +905,58 @@ from `file://` and the UIs showed "unreachable".
 - Live check: `GET /api/v1/status` and `OPTIONS /api/v1/check-runs` on both
   servers return the CORS headers with no connection reset.
 - Host clean rebuild 148/148; sanitizer build compiles.
+
+---
+
+## S24 — Web UI Rebuild + WC Host API Extensions
+
+### Goal
+
+Rebuild `webui/` into the five-section product UI (Dashboard, Control, Diagnostics,
+Configuration, History) described by `input_documents/webui.md` and
+`input_documents/ui_draft.md`, extend the WC host API so the UI is functional
+end-to-end, and add backend + UI acceptance tests. Locked constraints: no build
+step (ordered classic `<script>` tags, `file://`-safe), all mutations `POST` with
+identifiers in the JSON body/query (the router is exact-match, no path parameters),
+and an in-memory host model (never fabricated device reads).
+
+### Results
+
+- **Host model** (`controllers/wc/api/wc_api.c` + new `wc_api_util.h`): file-scope
+  `wc_host_model_t` (uptime/battery/flow/capacity, mode, pump, 4 valves, watering
+  mode, schedule, 8 lanes, degraded) seeded in `irr_wc_api_init`. Pure helpers
+  (`wc_parse_hhmm`, `wc_query_str`, enum string mappers, channel mappers) live in
+  a `static inline` header so they are unit-testable without widening the public
+  header.
+- **New routes**: `GET /telemetry/current`, `GET/POST /control` + `/control/{mode,pump,valves}`,
+  `GET/POST /config/{watering,schedule,lanes}`, `GET /config/zones` (read-only stub),
+  `GET /history/logs` (channel/cursor/limit pagination via `irr_query_range`),
+  `GET /history/export` (bounded CSV/JSON). `/status` gains `degraded`; the SSE
+  snapshot gains `mode` and `watering_active`.
+- **Frontend**: `webui/index.html` shell + `js/` split into `i18n.js` (en/ru),
+  `api.js`, `state.js` (SSE reconnect snapshot), eight components and five section
+  modules, with a hash router in `app.js`. English UI with Russian strings retained
+  in the ru dictionary.
+- **Tests**: `tests/unit/test_wc_api_json.c` (helper boundaries),
+  `tests/integration/test_wc_api.c` (per-route happy path, mutation→GET round-trip,
+  400/404 paths, pagination, export), `tests/integration/test_concurrent.c`
+  (control-vs-checkrun serialization).
+- **Docs**: `plans/API.md` route/schema table updated; `README.md` manual-run
+  section describes the five sections; `docs/blocked-features.md` records the
+  Playwright fallback (Node still absent).
+
+### Gate verification
+
+- `cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_WARNINGS_AS_ERRORS=ON`
+  and `cmake --build build/host --parallel` clean.
+- `ctest -L unit` 41/41, `ctest -L integration` 3/3; full suite 149/149.
+- Playwright specs are authored under `webui/` (`package.json`, `playwright.config.js`,
+  `tests/acceptance.spec.js`) but cannot run without Node; the SC59/SC60/SC79-SC84
+  browser gates stay open in `docs/blocked-features.md` and coverage falls back to the
+  C integration suite plus manual `file://` checks.
+
+### Outcome
+
+- The host API remains a stub over an in-memory host model; invalid readings degrade
+  to `null`/`unknown`. Zone editing and watering-config persistence (`config_store`)
+  are deliberately deferred to later steps.

@@ -9,7 +9,7 @@ set(IRR_STM32G0_RAM_ORIGIN "0x20000000")
 set(IRR_STM32G0_RAM_LENGTH "0x2000")   # 8 KiB
 set(IRR_STM32G0_APP_ORIGIN "0x08004000")  # 16 KiB bootloader reserve
 
-function(irr_add_stm32g0_firmware name app_length heap_size main_src)
+function(irr_add_stm32g0_firmware name app_length heap_size main_src flash_len ram_len)
     set(ld_src "${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/stm32g0/stm32g0.ld.in")
     set(ld_out "${CMAKE_CURRENT_BINARY_DIR}/${name}.ld")
     set(map_out "${CMAKE_CURRENT_BINARY_DIR}/${name}.map")
@@ -53,9 +53,17 @@ function(irr_add_stm32g0_firmware name app_length heap_size main_src)
 
     add_custom_command(TARGET ${name} POST_BUILD
         COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${name}> --format=berkeley
+        COMMAND ${CMAKE_COMMAND}
+            -DSIZE=${CMAKE_SIZE}
+            -DNAME=${name}
+            -DELF=$<TARGET_FILE:${name}>
+            -DFLASH_LEN=${flash_len}
+            -DRAM_LEN=${ram_len}
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/${name}.size.json
+            -P ${CMAKE_SOURCE_DIR}/cmake/size_check.cmake
         COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:${name}> ${CMAKE_CURRENT_BINARY_DIR}/${name}.hex
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${name}> ${CMAKE_CURRENT_BINARY_DIR}/${name}.bin
-        COMMENT "size/objcopy for ${name}"
+        COMMENT "size/size-check/objcopy for ${name}"
     )
 endfunction()
 
@@ -64,7 +72,7 @@ set(FLASH_APP_ORIGIN "${IRR_STM32G0_APP_ORIGIN}")
 set(FLASH_APP_LENGTH "0xB800")
 set(RAM_ORIGIN "${IRR_STM32G0_RAM_ORIGIN}")
 set(RAM_LENGTH "${IRR_STM32G0_RAM_LENGTH}")
-irr_add_stm32g0_firmware(pc 0xB800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/main.c")
+irr_add_stm32g0_firmware(pc 0xB800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/main.c" 47104 8192)
 target_sources(pc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/pc_controller.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/scheduler.c
@@ -77,7 +85,7 @@ target_sources(pc PRIVATE
 
 # PSU: STM32G030K6, 32 KiB flash (14 KiB app), 8 KiB SRAM.
 set(FLASH_APP_LENGTH "0x3800")
-irr_add_stm32g0_firmware(wc_psu 0x3800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/psu/main.c")
+irr_add_stm32g0_firmware(wc_psu 0x3800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/psu/main.c" 14336 8192)
 target_sources(wc_psu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/psu/psu_controller.cpp
 )
@@ -92,7 +100,7 @@ target_compile_options(wc_psu PRIVATE
 )
 
 # VC: STM32G030F6, 32 KiB flash (14 KiB app), 8 KiB SRAM.
-irr_add_stm32g0_firmware(vc 0x3800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/main.c")
+irr_add_stm32g0_firmware(vc 0x3800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/main.c" 14336 8192)
 target_sources(vc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/vc_controller.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media.c
@@ -149,7 +157,15 @@ target_link_libraries(wc_ccu PRIVATE gcc)
 
 add_custom_command(TARGET wc_ccu POST_BUILD
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:wc_ccu> --format=berkeley
+    COMMAND ${CMAKE_COMMAND}
+        -DSIZE=${CMAKE_SIZE}
+        -DNAME=wc_ccu
+        -DELF=$<TARGET_FILE:wc_ccu>
+        -DFLASH_LEN=4194304
+        -DRAM_LEN=524288
+        -DOUT=${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.size.json
+        -P ${CMAKE_SOURCE_DIR}/cmake/size_check.cmake
     COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:wc_ccu> ${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.hex
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:wc_ccu> ${CMAKE_CURRENT_BINARY_DIR}/wc_ccu.bin
-    COMMENT "size/objcopy for wc_ccu"
+    COMMENT "size/size-check/objcopy for wc_ccu"
 )

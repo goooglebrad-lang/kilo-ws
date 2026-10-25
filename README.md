@@ -62,13 +62,33 @@ Run a YAML behavioral scenario against a fixture:
 ./build/host/bin/wc_server 8080    # WC product API -> main WebUI backend
 ```
 
-Serves the `/api/v1` product routes (status, devices, check-runs, history, updates,
-SSE). Open `webui/index.html` in a browser, or query directly:
+Serves the `/api/v1` product routes. Open `webui/index.html` in a browser (via
+`file://`), or query directly:
 
 ```sh
 curl http://127.0.0.1:8080/api/v1/status
-curl "http://127.0.0.1:8080/api/v1/history/telemetry?start=1000&end=1200&bucket=100"
+curl http://127.0.0.1:8080/api/v1/telemetry/current
+curl http://127.0.0.1:8080/api/v1/control
+curl http://127.0.0.1:8080/api/v1/config/lanes
+curl "http://127.0.0.1:8080/api/v1/history/logs?channel=telemetry&limit=10"
+curl "http://127.0.0.1:8080/api/v1/history/export?format=csv"
 ```
+
+The Web UI is a single-page hash router with five sections:
+
+- **Dashboard** (`#dashboard`) — Status Card (uptime/battery/flow/capacity),
+  Debug Panel (expand + navigate), and a scrollable Log List with cursor paging.
+- **Control** (`#control`) — mode selection (AUTO/SLAVE/TEST), pump toggle and
+  per-valve open/close (`POST /control/*`).
+- **Diagnostics** (`#diagnostics`) — health overview, check-run controls + report
+  (`/check-runs`), and error logs.
+- **Configuration** (`#configuration`) — watering mode, schedule settings and
+  per-lane cards (`/config/*`), plus read-only zone status.
+- **History** (`#history`) — telemetry canvas chart (`/history/telemetry`), log
+  paging (`/history/logs`) and CSV/JSON export (`/history/export`).
+
+All mutations are `POST` and identifiers ride in the JSON body or query string
+(no path parameters); see `plans/API.md` for the full route/JSON contract.
 
 ### 3. Simulator API (debug/test Web UI)
 

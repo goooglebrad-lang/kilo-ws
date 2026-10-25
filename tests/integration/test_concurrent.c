@@ -116,6 +116,36 @@ static void test_concurrent_wc_and_sim(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
 }
 
+static void test_control_vs_checkrun(void)
+{
+    uint8_t out[2048];
+
+    /* A control mutation and a check-run start serialize without corrupting
+     * either listener's state. */
+    (void)request(WC_PORT, "POST /api/v1/control/mode HTTP/1.1\r\n"
+                           "Content-Type: application/json\r\n"
+                           "Content-Length: 16\r\n\r\n"
+                           "{\"mode\":\"slave\"}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"slave\""));
+
+    (void)request(WC_PORT, "POST /api/v1/check-runs HTTP/1.1\r\n"
+                           "Content-Type: application/json\r\n"
+                           "Content-Length: 18\r\n\r\n"
+                           "{\"checks\":[1,2,3]}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "run_id"));
+
+    /* Control state survives the concurrent check-run traffic. */
+    (void)request(WC_PORT, "GET /api/v1/control HTTP/1.1\r\nHost: x\r\n\r\n",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"slave\""));
+
+    (void)request(WC_PORT, "POST /api/v1/check-runs/cancel HTTP/1.1\r\nHost: x\r\n\r\n",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "cancelled"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -139,6 +169,7 @@ int main(void)
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&sim_tid, NULL, server_thread, &sim_cfg));
     usleep(300000);
 
+    RUN_TEST(test_control_vs_checkrun);
     RUN_TEST(test_concurrent_wc_and_sim);
 
     return UNITY_END();

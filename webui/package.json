@@ -1,0 +1,12 @@
+{
+  "name": "tis-web-frontend-tests",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Playwright acceptance tests for the TIS Web FrontEnd (SC59/SC60, SC79-SC84).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.44.0"
+  }
+}

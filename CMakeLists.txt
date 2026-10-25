@@ -68,6 +68,9 @@ add_subdirectory(hal)
 # Host-only simulator harness (C++17).
 add_subdirectory(sim)
 
+# Static Web UI asset pipeline (minify/gzip toggle).
+add_subdirectory(webui)
+
 # Host-only executables (WC HTTP server).
 add_subdirectory(apps)
 

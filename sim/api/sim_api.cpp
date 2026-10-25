@@ -64,7 +64,8 @@ void handle_world_edit(const irr_http_request_t *req, irr_http_response_t *resp)
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     double add = 0.0;
     if (!irr_json_begin_object(&r)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
     char key[16];
@@ -72,7 +73,8 @@ void handle_world_edit(const irr_http_request_t *req, irr_http_response_t *resp)
         int64_t v = 0;
         if (strcmp(key, "tank_add_l") == 0) {
             if (!irr_json_read_int(&r, &v)) {
-                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
                 return;
             }
             add = (double)v / 1000.0;
@@ -81,7 +83,8 @@ void handle_world_edit(const irr_http_request_t *req, irr_http_response_t *resp)
         }
     }
     if (!irr_json_end_object(&r)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
     (void)g_sim.hydraulic.add_water(add);
@@ -96,20 +99,23 @@ void handle_faults(const irr_http_request_t *req, irr_http_response_t *resp)
     int scope = -1, id = -1;
     bool active = false;
     if (!irr_json_begin_object(&r)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
     char key[16];
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "active") == 0) {
             if (!irr_json_read_bool(&r, &active)) {
-                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
                 return;
             }
         } else if (strcmp(key, "scope") == 0 || strcmp(key, "id") == 0) {
             int64_t v = 0;
             if (!irr_json_read_int(&r, &v)) {
-                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
                 return;
             }
             if (strcmp(key, "scope") == 0) {
@@ -122,11 +128,13 @@ void handle_faults(const irr_http_request_t *req, irr_http_response_t *resp)
         }
     }
     if (!irr_json_end_object(&r)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
     if (scope < 0 || scope >= (int)FaultScope::Count || id < 0 || id >= IRR_FAULT_IDS_PER_SCOPE) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
 
@@ -156,7 +164,8 @@ void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
     double speed = 0.0;
     bool have_speed = false;
     if (!irr_json_begin_object(&r)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
     char key[16];
@@ -164,13 +173,15 @@ void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "action") == 0) {
             if (!irr_json_read_string(&r, act, sizeof(act))) {
-                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
                 return;
             }
         } else if (strcmp(key, "speed") == 0) {
             int64_t v = 0;
             if (!irr_json_read_int(&r, &v)) {
-                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+                irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
                 return;
             }
             speed = (double)v / 1000.0;
@@ -180,7 +191,8 @@ void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
         }
     }
     if (!irr_json_end_object(&r)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
     action = act;
@@ -207,7 +219,8 @@ void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
     } else if (action == "speed" && have_speed && speed > 0.0) {
         g_sim.speed = speed;
     } else {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
+                             sizeof("{\"error\":\"bad_request\"}") - 1u);
         return;
     }
 

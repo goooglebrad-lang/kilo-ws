@@ -42,6 +42,7 @@ typedef struct {
     char path[IRR_HTTP_MAX_PATH];
     char query[IRR_HTTP_MAX_QUERY];
     char content_type[IRR_HTTP_MAX_CONTENT_TYPE];
+    char accept_encoding[IRR_HTTP_MAX_CONTENT_TYPE];
     uint8_t body[IRR_HTTP_MAX_BODY];
     size_t body_len;
     bool body_too_large;
@@ -70,9 +71,22 @@ struct irr_http_response_t {
 int irr_http_serve(irr_http_stream_t *stream, irr_http_request_t *req,
                    const irr_http_route_t *routes, size_t route_count);
 
+/* Same as irr_http_serve, but calls `fallback` (if non-NULL) when no route
+ * matches instead of emitting the built-in 404. Useful for serving static
+ * files from the same listener as the JSON API. */
+int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
+                      const irr_http_route_t *routes, size_t route_count,
+                      irr_http_handler_t fallback);
+
 /* One-shot response with Content-Length. */
 void irr_http_respond(irr_http_response_t *resp, int status, const char *content_type,
                       const uint8_t *body, size_t body_len);
+
+/* One-shot response with Content-Length and an optional Content-Encoding header
+ * (e.g. "gzip"); pass NULL for content_encoding to omit the header. */
+void irr_http_respond_encoded(irr_http_response_t *resp, int status,
+                              const char *content_type, const char *content_encoding,
+                              const uint8_t *body, size_t body_len);
 
 /* SSE response: begin (headers, chunked), then send events, then end. */
 void irr_http_sse_begin(irr_http_response_t *resp);

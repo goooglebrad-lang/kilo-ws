@@ -68,6 +68,18 @@ static size_t request(const char *text, uint8_t *out, size_t cap)
     return total;
 }
 
+/* POST a JSON body to a path and read the response. */
+static size_t post_json(const char *path, const char *body, uint8_t *out, size_t cap)
+{
+    char text[512];
+    snprintf(text, sizeof(text),
+             "POST %s HTTP/1.1\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: %zu\r\n\r\n%s",
+             path, strlen(body), body);
+    return request(text, out, cap);
+}
+
 static void test_status(void)
 {
     uint8_t out[512];
@@ -174,6 +186,204 @@ static void test_sse_resnapshot(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"state\":\"ready\""));
 }
 
+static void test_status_degraded(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/status HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"degraded\":false"));
+}
+
+static void test_telemetry_current(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/telemetry/current HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"battery_pct\":68"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"flow_ml_min\":750"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_pct\":92"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"valid\":{\"battery\":true"));
+}
+
+static void test_control_get(void)
+{
+    uint8_t out[1024];
+    size_t n = request("GET /api/v1/control HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"auto\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pump\":{\"running\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":1"));
+}
+
+static void test_control_mode_roundtrip(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/control/mode", "{\"mode\":\"test\"}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"test\""));
+
+    n = request("GET /api/v1/control HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"test\""));
+}
+
+static void test_control_mode_invalid(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/control/mode", "{\"mode\":\"banana\"}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_control_pump(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/control/pump", "{\"run\":true}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"running\":true"));
+}
+
+static void test_control_valves(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/control/valves", "{\"id\":3,\"open\":true}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":3"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"open\":true"));
+
+    /* Unknown valve id -> 404. */
+    n = post_json("/api/v1/control/valves", "{\"id\":99,\"open\":true}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    /* Malformed body -> 400. */
+    n = post_json("/api/v1/control/valves", "{\"id\": }", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_config_watering_roundtrip(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/config/watering",
+                         "{\"mode\":\"maintenance\",\"humidity_target_pct\":55}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"maintenance\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"humidity_target_pct\":55"));
+
+    n = request("GET /api/v1/config/watering HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"mode\":\"maintenance\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"humidity_target_pct\":55"));
+}
+
+static void test_config_watering_invalid(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/config/watering",
+                         "{\"humidity_target_pct\":101}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_config_schedule_roundtrip(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/config/schedule",
+                         "{\"period\":\"day\",\"start_time\":\"07:30\","
+                         "\"frequency_times\":2,\"frequency_per_days\":3}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"period\":\"day\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"start_time\":\"07:30\""));
+
+    n = request("GET /api/v1/config/schedule HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"period\":\"day\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"frequency_times\":2"));
+}
+
+static void test_config_schedule_invalid(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/config/schedule",
+                         "{\"start_time\":\"25:00\"}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_config_lanes_roundtrip(void)
+{
+    uint8_t out[1024];
+    size_t n = post_json("/api/v1/config/lanes", "{\"id\":1,\"volume_ml\":25}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"volume_ml\":25"));
+
+    n = request("GET /api/v1/config/lanes HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"volume_ml\":25"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"valve\":\"V01\""));
+}
+
+static void test_config_lanes_notfound(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/config/lanes", "{\"id\":99,\"volume_ml\":10}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+}
+
+static void test_config_zones(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/config/zones HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"configured\":false"));
+}
+
+static void test_history_logs_pagination(void)
+{
+    uint8_t out[4096];
+    size_t n = request("GET /api/v1/history/logs?channel=telemetry&limit=2 HTTP/1.1\r\n"
+                       "Host: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":["));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"channel\":\"telemetry\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"next_cursor\":3"));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"next_cursor\":null"));
+}
+
+static void test_history_logs_limit_zero(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/history/logs?limit=0 HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_history_export_json(void)
+{
+    uint8_t out[8192];
+    size_t n = request("GET /api/v1/history/export?format=json HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "application/json"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"seq\":1"));
+}
+
+static void test_history_export_invalid_format(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/history/export?format=xml HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -196,6 +406,25 @@ int main(void)
     RUN_TEST(test_telemetry_aggregation);
     RUN_TEST(test_update_flow);
     RUN_TEST(test_sse_resnapshot);
+
+    RUN_TEST(test_status_degraded);
+    RUN_TEST(test_telemetry_current);
+    RUN_TEST(test_control_get);
+    RUN_TEST(test_control_mode_roundtrip);
+    RUN_TEST(test_control_mode_invalid);
+    RUN_TEST(test_control_pump);
+    RUN_TEST(test_control_valves);
+    RUN_TEST(test_config_watering_roundtrip);
+    RUN_TEST(test_config_watering_invalid);
+    RUN_TEST(test_config_schedule_roundtrip);
+    RUN_TEST(test_config_schedule_invalid);
+    RUN_TEST(test_config_lanes_roundtrip);
+    RUN_TEST(test_config_lanes_notfound);
+    RUN_TEST(test_config_zones);
+    RUN_TEST(test_history_logs_pagination);
+    RUN_TEST(test_history_logs_limit_zero);
+    RUN_TEST(test_history_export_json);
+    RUN_TEST(test_history_export_invalid_format);
 
     return UNITY_END();
 }

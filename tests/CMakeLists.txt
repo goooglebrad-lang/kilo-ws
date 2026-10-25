@@ -101,6 +101,8 @@ irr_add_cpp_unit_test(test_scenario unit/test_scenario.cpp)
 irr_add_cpp_unit_test(test_physics unit/test_physics.cpp)
 irr_add_cpp_unit_test(test_telemetry unit/test_telemetry.cpp)
 irr_add_cpp_unit_test(test_simui_topology unit/test_simui_topology.cpp)
+irr_add_cpp_unit_test(test_simui_wc_projection unit/test_simui_wc_projection.cpp)
+irr_add_cpp_unit_test(test_rs485_network unit/test_rs485_network.cpp)
 irr_add_controller_cpp_unit_test(test_psu unit/test_psu.cpp)
 irr_add_controller_sim_unit_test(test_pc unit/test_pc.cpp irr_pc)
 irr_add_controller_c_unit_test(test_vc unit/test_vc.c irr_vc)
@@ -144,6 +146,7 @@ function(irr_add_concurrent_test name source)
 endfunction()
 
 irr_add_concurrent_test(test_concurrent integration/test_concurrent.c)
+irr_add_concurrent_test(test_wc_sim_bridge integration/test_wc_sim_bridge.c)
 
 add_subdirectory(rtos)
 

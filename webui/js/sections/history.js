@@ -5,10 +5,12 @@ let historyCursor = null;
 let historyLogs = [];
 let historyCanvas = null;
 let historyLogEl = null;
+let historyUsageEl = null;
 
 async function loadHistory() {
   renderHistoryShell(document.getElementById("history-content"));
   await loadChart();
+  await loadUsage();
   await loadHistoryLogs(null);
 }
 
@@ -51,6 +53,17 @@ function renderHistoryShell(el) {
       parseInt(bucket.input.value, 10));
   });
 
+  /* Water usage panel. */
+  const usagePanel = document.createElement("div");
+  usagePanel.className = "panel";
+  const usageTitle = document.createElement("h3");
+  usageTitle.textContent = t("history_usage");
+  usagePanel.appendChild(usageTitle);
+  const usageBody = document.createElement("div");
+  usagePanel.appendChild(usageBody);
+  el.appendChild(usagePanel);
+  historyUsageEl = usageBody;
+
   /* Log panel. */
   const logPanel = document.createElement("div");
   logPanel.className = "panel";
@@ -62,7 +75,7 @@ function renderHistoryShell(el) {
 
   const channelSel = document.createElement("select");
   channelSel.setAttribute("aria-label", t("history_channel"));
-  for (const c of ["any", "telemetry", "event", "checkrun"]) {
+  for (const c of ["any", "telemetry", "event", "checkrun", "watering"]) {
     const opt = document.createElement("option");
     opt.value = c;
     opt.textContent = c;
@@ -97,6 +110,43 @@ async function loadChart(start, end, bucket) {
   } catch (e) {
     renderChart(historyCanvas, []);
   }
+}
+
+async function loadUsage() {
+  try {
+    const data = await getJson("/history/usage");
+    renderUsage(historyUsageEl, data);
+  } catch (e) {
+    renderUsage(historyUsageEl, null);
+  }
+}
+
+function renderUsage(el, data) {
+  el.innerHTML = "";
+  if (!data) {
+    const p = document.createElement("p");
+    p.textContent = t("status_unavailable");
+    el.appendChild(p);
+    return;
+  }
+  const dl = document.createElement("dl");
+  dl.className = "debug-dl";
+  const total = document.createElement("dt");
+  total.textContent = t("usage_total");
+  const totalDd = document.createElement("dd");
+  totalDd.textContent = data.total_ml + " ml";
+  const count = document.createElement("dt");
+  count.textContent = t("usage_count");
+  const countDd = document.createElement("dd");
+  countDd.textContent = data.count;
+  const mean = document.createElement("dt");
+  mean.textContent = t("usage_mean");
+  const meanDd = document.createElement("dd");
+  meanDd.textContent = data.mean_ml + " ml";
+  dl.appendChild(total); dl.appendChild(totalDd);
+  dl.appendChild(count); dl.appendChild(countDd);
+  dl.appendChild(mean); dl.appendChild(meanDd);
+  el.appendChild(dl);
 }
 
 async function loadHistoryLogs(cursor) {

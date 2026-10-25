@@ -160,6 +160,22 @@ static void test_capacity_population_and_wrap(void)
     TEST_ASSERT_EQUAL_UINT32(TOTAL - N + 1, oldest.seq);
 }
 
+static void test_watering_channel(void)
+{
+    uint8_t backing[BACKING_SIZE];
+    irr_media_t media;
+    irr_history_t h;
+    init_history(backing, &media, &h);
+
+    TEST_ASSERT_EQUAL_INT(IRR_HISTORY_OK,
+                          irr_history_append(&h, IRR_HISTORY_CH_WATERING, VALID_FLAGS, 200, 1234));
+
+    irr_history_sample_t s;
+    TEST_ASSERT_EQUAL_INT(IRR_HISTORY_OK, irr_history_sample(&h, 0, &s));
+    TEST_ASSERT_EQUAL_UINT8(IRR_HISTORY_CH_WATERING, s.channel);
+    TEST_ASSERT_EQUAL_INT32(1234, s.value);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -169,5 +185,6 @@ int main(void)
     RUN_TEST(test_torn_write_is_a_gap);
     RUN_TEST(test_unreadable_medium_is_a_gap);
     RUN_TEST(test_capacity_population_and_wrap);
+    RUN_TEST(test_watering_channel);
     return UNITY_END();
 }

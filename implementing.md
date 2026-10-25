@@ -1075,3 +1075,259 @@ that model, and persist the configured structure to a JSON fixture. Update
 ### Evidence
 
 - `build/reports/s26-evidence.md` (generated; not committed).
+
+---
+
+## S27 — Sim ↔ WC Model Bridge
+
+### Goal
+
+Make the simulator Web UI (8081) drive the physical state that the TIS Web
+FrontEnd (8080) reflects, and vice-versa for pump/valve, while keeping the
+simulator strictly host-only (target firmware never links it). Consolidate the
+two host servers into one process with two listeners.
+
+### Results
+
+- `controllers/wc/api/wc_api.h/.c` — added `IRR_WC_MAX_VALVES`,
+  `irr_wc_world_t` (projected capacity/pump/valves/degraded only) and an optional
+  host-only `irr_wc_world_source_t` seam with `irr_wc_api_set_world_source`.
+  `wc_refresh_world()` projects the registered source into `g_wc.model` at the
+  top of `/status`, `/telemetry/current`, `/control` (GET) and `/events`;
+  `/control/pump` and `/control/valves` delegate to the source when set (unknown
+  valve id → 404) and fall back to the unchanged stubs otherwise.
+- `sim/world/wc_projection.{h,cpp}` — pure `irr::projectWcView` implementing the
+  field mapping (capacity clamp 0..100 with a zero-capacity invalid guard, pump
+  running/available vs `fault_pump`, valve open/available vs `fault_break`,
+  coarse `degraded` across WC/PC/line faults).
+- `sim/api/sim_api.{h,cpp}` — `irr_sim_api_world_read/set_pump/set_valve` over
+  `g_topo` (mutations run `SimEnvironment::propagate`).
+- `apps/sim_wc_server.cpp` — replaces `apps/wc_server.c` and
+  `apps/sim_server.cpp`: one process, two listeners (8080 WC+webui, 8081
+  sim+testui), a single-threaded `select()` loop, and the bridge registered via
+  `irr_wc_api_set_world_source`. `start.sh`/`stop.sh` now use the single
+  `sim_wc_server` pid.
+- Tests: `tests/unit/test_simui_wc_projection.cpp` (capacity clamp, pump, valve,
+  degraded, empty-PC guard) and `tests/integration/test_wc_sim_bridge.c`
+  (sim→WC capacity/pump/degraded, WC→sim pump/valve, unknown-valve 404).
+- Docs: `README.md`, `plans/API.md` (field-mapping table + bridge note),
+  `plans/ARCHITECTURE.md`, `plans/BUILD.md`, `docs/build.md`, `FILE-INDEX.md`,
+  and this entry.
+
+### Gate verification
+
+- `cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_WARNINGS_AS_ERRORS=ON`
+  and `cmake --build build/host --parallel` clean.
+- `ctest -L unit` 43/43, `ctest -L integration` 5/5; full suite 153/153
+  (43 unit + 5 integration + 4 rtos + 101 scenario files). Existing
+  `test_wc_api`/`test_concurrent`/`test_sim_api`/`test_simui_api` unchanged
+  (no world source registered → stub path byte-for-byte identical).
+- `cmake --preset target && cmake --build --preset target` clean — no sim/
+  projection symbols leak into target ELFs (`wc_projection.cpp` is `irr_sim`,
+  host-only; the `wc_api.c` additions are guarded by the unset-source fallback).
+
+### Outcome
+
+- The projection is presence/level, not flow physics: `flow_ml_min`,
+  `battery_pct` and `uptime_s` remain WC stubs. `degraded` is a coarse
+  "any fault" signal. Browser/Playwright acceptance remains blocked (Node.js
+  absent), covered by the C integration suite plus manual `file://` checks.
+
+### Evidence
+
+- `build/reports/s27-evidence.md` (generated; not committed).
+
+## S28 — Sim ↔ WC VC/Topology Projection
+
+### Goal
+
+Make the simulator's VC inventory visible to the TIS Web UI **Configuration →
+Zones** step: add a second read-only projection (the network/VC tree) on top of
+the S27 physical-field projection, and give every sim VC a unique serial
+(`VC-0001`, `VC-0002`, …) so the tree is legible.
+
+### Results
+
+- `sim/world/topology.{h,cpp}` — added `irr::nextVcSerial` (max `VC-%04d`
+  numeric suffix + 1, minimum 1; removals leave gaps but a live serial is never
+  reused). `makeDefaultTopology()` now seeds its four default VCs with distinct
+  serials `VC-0001`..`VC-0004` via a running counter. `handle_topology_vc_add`
+  computes `nextVcSerial(g_topo)` *before* `addVc` and stamps the new VC.
+- `controllers/wc/api/wc_api.h` — added `IRR_WC_MAX_LINES`/`IRR_WC_MAX_VCS_PER_LINE`,
+  `irr_wc_vc_t`, `irr_wc_topology_t`, and a 4th optional `read_topology` callback
+  on `irr_wc_world_source_t` (backward-compatible: existing `= {}`/`memset`
+  registrations leave it null).
+- `sim/world/wc_projection.{h,cpp}` — added `irr::projectWcTopology`: `configured`
+  always true, `pcs[0]`'s lines (id 1..4) with their VCs (id, serial, `online`)
+  bounded by `IRR_WC_MAX_VCS_PER_LINE`; empty-PC guard projects zero lines.
+- `sim/api/sim_api.{h,cpp}` — added `irr_sim_api_world_read_topology` over `g_topo`.
+- `controllers/wc/api/wc_api.c` — `wc_read_topology` helper; `handle_config_zones`
+  rewritten to emit the projected tree (`{"configured":true,"zones":[{"id":n,
+  "vcs":[...]},…]}`) with a real JSON writer, an 8192-byte stack buffer and an
+  `overflow → 500` guard, while keeping the byte-for-byte `{"configured":false,
+  "zones":[]}` stub when no source is registered.
+- `apps/sim_wc_server.cpp` / `tests/integration/test_wc_sim_bridge.c` — register
+  `read_topology = irr_sim_api_world_read_topology`.
+- `webui/js/sections/configuration.js` — render each zone as a network heading
+  plus its VC list (`VC <serial>`) instead of a `JSON.stringify` dump;
+  `webui/js/i18n.js` gained `config_network`/`config_vc` (en + ru).
+- Tests: `test_simui_wc_projection.cpp` (`test_wc_topology_projection`), a
+  distinct-serial + `nextVcSerial` assertion in `test_simui_topology.cpp`, and
+  `test_wc_sim_bridge.c` (`test_sim_vc_add_to_wc_zones`, VC add on line 4 →
+  `VC-0005` visible under zone 4). All additions live in existing executables,
+  so the CTest count is unchanged.
+- Docs: `README.md`, `plans/API.md` (§1 zones schema + §2 topology projection),
+  `FILE-INDEX.md`, and this entry.
+
+### Gate verification
+
+- `cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_WARNINGS_AS_ERRORS=ON`
+  and `cmake --build build/host --parallel` clean.
+- `ctest --test-dir build/host --output-on-failure --no-tests=error` green:
+  43 unit / 5 integration / 4 rtos / 101 scenario = 153/153. Existing
+  `test_wc_api`/`test_concurrent` unchanged (no source registered → `/config/zones`
+  stub path byte-for-byte identical).
+- `cmake --preset target && cmake --build --preset target` clean; no
+  `projectWcTopology`/`nextVcSerial`/`read_topology` symbols in any target ELF
+  (all new code is `irr_sim`/`irr_sim_api`/`wc_api.c`, host-only; the `wc_api.c`
+  additions are guarded by the unset-source fallback).
+
+### Outcome
+
+- The projection is read-only: the sim UI remains the source of truth for VC
+  topology; WC→sim VC mutations are out of scope, and `GET /api/v1/devices` is
+  unchanged. The system-level "max 32 VCs total" bound is not enforced by this
+  host bridge. Browser/Playwright acceptance remains blocked (Node.js absent),
+  covered by the C integration suite plus manual `file://` checks.
+
+### Evidence
+
+- `build/reports/s28-evidence.md` (generated; not committed).
+
+## S29 — RS-485 Network Discovery → WC Model
+
+### Goal
+
+Replace the S28 direct `projectWcTopology` projection with a real RS-485
+network: each simulator VC runs the actual `irr_vc_t` controller core on a
+simulated bus, the WC discovers the VCs over the wire (HELLO → serials →
+address assignment) and commands them (OPEN/CLOSE) over the same bus, and the
+WC builds its own network tree and configuration from the discovered inventory.
+
+### Results
+
+- `shared/comm/message.{h,c}` + `codec.c` — added `IRR_MSG_HELLO`,
+  `IRR_MSG_HELLO_ACK` (serial), `IRR_MSG_OPEN`, `IRR_MSG_CLOSE`,
+  `IRR_MSG_STATUS`, `IRR_MSG_STATUS_ACK` (open), all within the 32-byte codec
+  budget; `codec.c` round-trip tests extended.
+- `sim/world/rs485_network.{h,cpp}` (new) — owns an `irr_bus_t` (master + one
+  node per VC), one real `irr_vc_t` core per `g_topo` VC, an on-wire discovery
+  search (broadcast HELLO, collect `HELLO_ACK` serials with an inter-frame idle
+  gap, then `irr_discovery_assign`), a command path (`applyOpen`/`applyClose`
+  send link frames over the bus and drive the VC valve state machine), and a
+  `snapshot()` that fills `irr_wc_topology_t` (id/serial/`online`/`open`) purely
+  from the discovery result.
+- `sim/api/sim_api.{h,cpp}` — `g_network` resynced on init and after
+  `/topology/vc/add|remove`, `/topology/load`, and control `reset`; stepped in
+  `irr_sim_api_tick`; `irr_sim_api_world_read_topology` now reads the discovery
+  snapshot instead of the projection.
+- `controllers/wc/api/wc_api.{h,c}` — `irr_wc_vc_t` gained `open`;
+  `handle_config_zones` emits `open`; `handle_config_lanes_get` derives one lane
+  per discovered network when a source is present (stub otherwise).
+- `sim/world/wc_projection.{h,cpp}` — `projectWcTopology` removed (the S27
+  physical projection is unchanged).
+- Tests: `test_rs485_network.cpp` (discovery snapshot, OPEN/CLOSE over the bus,
+  empty network), `test_codec.c` (new message round-trips), and the bridge
+  integration test asserts the discovery-derived zones/lanes.
+
+### Gate verification
+
+- `cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_WARNINGS_AS_ERRORS=ON`
+  and `cmake --build build/host --parallel` clean.
+- `ctest --test-dir build/host --output-on-failure --no-tests=error` green:
+  44 unit / 5 integration / 4 rtos / 101 scenario = 154/154. Existing
+  `test_wc_api`/`test_concurrent` unchanged (no source registered → stub path).
+- `cmake --preset target && cmake --build --preset target` clean; no
+  `Rs485Network`/`applyOpen`/`projectWcTopology` symbols in any target ELF
+  (all new code is `irr_sim`/`irr_sim_api`/`wc_api.c`, host-only).
+
+### Outcome
+
+- The WC now learns the VC inventory over RS-485 rather than reading `g_topo`
+  directly; the sim's `g_topo` remains the source of truth for *physical*
+  topology (which VC exists and on which line), injected as the WC's network
+  config during `resync`. The per-VC valve state (`open`) is a real `irr_vc_t`
+  output driven by OPEN/CLOSE over the bus (unit-tested); the line-level
+  hydraulic pressure model is unchanged, and the schedule-driven watering loop
+  is not yet wired into the live HTTP surface.
+
+### Evidence
+
+- `build/reports/s29-evidence.md` (generated; not committed).
+
+---
+
+## S30 — WC Web UI gap closure (PC/VC discovery, tank fullness, network panel, per-VC config, history/maintenance/watering wiring)
+
+Implements `plans/wc-webui-implementation-plan.md` (T1–T11). The full gap
+analysis is in `plans/wc-webui-gap-plan.md`.
+
+### Changes
+
+- **T1 — device role in discovery:** `shared/comm/message.h` adds
+  `irr_dev_role_t` and extends `irr_msg_hello_ack_t` to `{serial, role}`;
+  `codec.c` packs/unpacks the role byte (payload 5 bytes, total 10, within the
+  32-byte budget). `test_codec.c` round-trips the role.
+- **T2/T3 — one bus for all PCs + VCs:** `Rs485Network` now discovers every
+  `topo.pcs[*]` (role=PC) and every VC of every line (role=VC) on one bus,
+  assigning sequential addresses with the role carried separately (D5 fallback,
+  avoids `discovery.c` regressions). `irr_wc_topology_t` gains `pc_count`/`pcs[]`,
+  `address` on VCs, `wc_fault_rs485`, and a flat `net_vcs[]` (all-PC) view capped
+  at `IRR_WC_MAX_VCS` (32).
+- **T4 — `/devices` + `/network`:** `handle_devices` reports real discovered
+  PCs/VCs + `found` counts; new `GET /api/v1/network` reports bus health
+  (`ok|degraded|fault`) and per-node status. Stub paths are unchanged.
+- **T5 — tank capacity/fullness:** `irr_wc_world_t` carries `capacity_ml`/
+  `water_ml` (projected in `projectWcView`), emitted by `/telemetry/current`
+  and rendered in the Status Card.
+- **T6 — network panel:** `webui` renders a Network status panel + per-PC/VC
+  rows with online/offline classes (i18n EN+RU).
+- **T7 — per-device sensors:** `irr_wc_vc_t`/`irr_wc_net_vc_t` carry sensor
+  readings (validity-gated), filled from `VcState`; `GET /api/v1/telemetry/devices`
+  renders on Diagnostics.
+- **T8 — per-VC config:** bounded (≤32) store in `wc_api.c` keyed by serial;
+  `GET/POST /api/v1/config/vc` (subset-patch, `serial` in body, unknown serial
+  → 404 when a source is registered) + a Configuration UI card.
+- **T9 — watering history/usage:** `IRR_HISTORY_CH_WATERING` channel;
+  `GET /api/v1/history/usage` aggregates retained watering records; rendered in
+  History.
+- **T10 — maintenance:** file-scope `irr_maintenance_t`; `POST
+  /api/v1/maintenance/fill|blowout|load` + `GET /api/v1/maintenance` (exclusive
+  ownership via `irr_maint_begin`); Maintenance control in the UI.
+- **T11 — WateringLoop wired:** host-only `WateringLoop` runtime in `sim_api.cpp`
+  (commissioning + supervisor + coordinator + loop), fed by the WC watering
+  schedule via `irr_wc_api_get_watering_cfg` and the discovered network, stepped
+  from `irr_sim_api_tick`, applying `VcOpen`/`VcClose` to the RS-485 network.
+  Run state is exposed via `GET /api/v1/watering/status`. PC pump/valve behavior
+  stays in the hydraulic sim (D2: no `irr_pc_t` core on the bus yet).
+
+### Gate verification
+
+- `cmake --preset sim && cmake --build --preset sim` clean; `ctest` 154/154.
+- `cmake --preset target && cmake --build --preset target` clean; no
+  `Rs485Network`/`applyOpen`/`syncWatering`/`stepWatering`/`handle_network`/
+  `handle_telemetry_devices`/`handle_config_vc`/`handle_history_usage`/
+  `handle_maintenance`/`read_watering_status` symbols in any target ELF
+  (all new code is `irr_sim`/`irr_sim_api`/`wc_api.c`/`webui`, host-only).
+
+### Deviations
+
+- D5 fallback (sequential addresses + role reported) instead of role ranges:
+  the D5 ranges (`VC 0x10..0x2F`) exceed `IRR_BUS_MAX_NODES` (32) and would
+  regress the S06 discovery tests; the fallback is explicitly sanctioned by the
+  plan.
+- "unknown serial → 404" for `/config/vc` is enforced only when a world source
+  is registered (a "known" serial requires a discovered inventory); the no-source
+  round-trip test exercises upsert + validation instead.
+- D6 tank fullness stays sourced from `topo.wc.tank_*_ml` (per the plan's
+  default); the raw PC `LEVEL` sensor remains a follow-up.

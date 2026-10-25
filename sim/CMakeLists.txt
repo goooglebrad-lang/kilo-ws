@@ -50,6 +50,8 @@ add_library(irr_sim STATIC
     world/topology.cpp
     world/environment.cpp
     world/topology_io.cpp
+    world/wc_projection.cpp
+    world/rs485_network.cpp
 )
 
 target_include_directories(irr_sim PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")

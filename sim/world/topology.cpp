@@ -1,5 +1,6 @@
 #include "sim/world/topology.h"
 
+#include <cstdio>
 #include <cstring>
 
 namespace irr {
@@ -40,6 +41,7 @@ SimTopology makeDefaultTopology()
     pc.pressure_setpoint_pa = 200000;
 
     const int vcs_per_line[kLinesPerPc] = {2, 1, 1, 0};
+    int vc_serial = 1;
     for (int li = 0; li < kLinesPerPc; li++) {
         LineState line{};
         line.id = li + 1;
@@ -48,7 +50,10 @@ SimTopology makeDefaultTopology()
         for (int vi = 0; vi < vcs_per_line[li]; vi++) {
             VcState vc{};
             vc.id = vi + 1;
-            set_serial(vc.serial, "VC-0001");
+            char serial[16];
+            snprintf(serial, sizeof(serial), "VC-%04d", vc_serial);
+            set_serial(vc.serial, serial);
+            vc_serial++;
             vc.light_lux = 0;
             vc.temp_mc = 22000;
             vc.moisture_pct = 30;
@@ -120,6 +125,23 @@ bool removeVc(LineState &line, int vcId)
         line.vcs[(size_t)i].id = i + 1;
     }
     return true;
+}
+
+int nextVcSerial(const SimTopology &topo)
+{
+    int max_suffix = 0;
+    for (const PcState &pc : topo.pcs) {
+        for (const LineState &line : pc.lines) {
+            for (const VcState &vc : line.vcs) {
+                int suffix = 0;
+                if (std::sscanf(vc.serial, "VC-%d", &suffix) == 1 &&
+                    suffix > max_suffix) {
+                    max_suffix = suffix;
+                }
+            }
+        }
+    }
+    return max_suffix + 1;
 }
 
 } /* namespace irr */

@@ -85,7 +85,10 @@ quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
 
 ### `codec` / `codec_json` / `message`
 
-- `irr_msg_t` catalog (PING, TELEMETRY) with per-type byte budgets.
+- `irr_msg_t` catalog (PING, TELEMETRY, discovery HELLO/HELLO_ACK, OPEN/CLOSE,
+  STATUS/STATUS_ACK) with per-type byte budgets.
+- `irr_dev_role_t` (VC/PC) carried in `HELLO_ACK` so discovery distinguishes a PC
+  from a VC.
 - `irr_msg_pack`/`irr_msg_unpack` (strict, rejects trailing/short/CRC).
 - `irr_msg_json_encode`/`decode` for golden vectors and host tooling.
 
@@ -124,7 +127,7 @@ quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
 | `revision` | staged revision + unarm fallback | `irr_revision_*` |
 | `append_log` | linear append log | `irr_append_log_init/recover/append/read` |
 | `storage` | fixed-record in-memory probe | `irr_storage_*` |
-| `history` | ring store (wrap/gaps/eviction) | `irr_history_*` |
+| `history` | ring store (wrap/gaps/eviction); channels telemetry/event/checkrun/watering | `irr_history_*` |
 | `query` | range/cursor + aggregation | `irr_query_range`, `irr_query_aggregate` |
 | `persist` | identity/water/counter snapshot | `irr_persist_*` |
 | `update` | chunked staged transfer | `irr_update_*` |
@@ -191,10 +194,15 @@ delivery is actually enqueued (at-most-once), then advances the coordinator.
 
 ### WC API — `wc/api/wc_api.{h,c}` (C11)
 
-`/api/v1` route handlers over the real primitives: status/devices, check-runs
-(via the C++ bridge), history telemetry (via `irr_query_aggregate`), updates (via
-`irr_update_*`), and SSE resnapshot. `irr_wc_api_init`, `irr_wc_api_routes`,
-`irr_wc_api_append_telemetry`. Singleton host state.
+`/api/v1` route handlers over the real primitives: status/devices, network
+(`/network`, discovery-derived PC/VC inventory), telemetry (current + per-device
+sensors), control, watering/schedule/lane/vc configuration, maintenance
+(fill/blow-out/load), check-runs (via the C++ bridge), history telemetry/logs/
+usage/export, updates, watering run status, and SSE resnapshot.
+`irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry`,
+`irr_wc_api_append_watering`, `irr_wc_api_get_watering_cfg`. Singleton host
+state, with an optional `irr_wc_world_source_t` seam projecting the simulator's
+world/topology/watering state.
 
 ---
 
@@ -220,4 +228,8 @@ sub-models. Faults never rewrite firmware diagnosis flags.
 ### `api/sim_api` — simulator `/api/v1`
 
 `irr_sim_api_init/tick/routes`: world ground truth, model edits, fault
-inject/clear, execution control (pause/step/speed/reset), scenario run. Host-only.
+inject/clear, execution control (pause/step/speed/reset), scenario run, topology
+config. Host-only. Also hosts the sim↔WC bridge accessors
+(`irr_sim_api_world_read/set_pump/set_valve/read_topology/read_watering_status`,
+`irr_sim_api_set_watering_cfg_source`) and the live `WateringLoop` runtime
+stepped from `irr_sim_api_tick`.

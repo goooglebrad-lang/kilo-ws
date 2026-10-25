@@ -9,7 +9,7 @@ headless YAML scenario runner for behavioral cases.
 | Label | Contents | Location |
 | --- | --- | --- |
 | `unit` | per-module C/C++ unit tests | `tests/unit/test_<module>` |
-| `integration` | loopback HTTP integration | `tests/integration/test_{wc_api,sim_api,concurrent}` |
+| `integration` | loopback HTTP integration | `tests/integration/test_{wc_api,sim_api,simui_api,concurrent,wc_sim_bridge}` |
 | `rtos` | FreeRTOS POSIX integration | `tests/rtos/rtos_{smoke,progress,overflow,stall}` |
 | `scenario` | file-driven YAML cases (drive the real PC/VC cores) | `irrigation-sim` + `scenarios/sc*.yaml` |
 

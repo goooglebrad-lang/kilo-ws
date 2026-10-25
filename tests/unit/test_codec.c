@@ -53,6 +53,44 @@ static void test_telemetry_roundtrip(void)
     TEST_ASSERT_EQUAL_UINT8(2, out.u.telemetry.quality);
 }
 
+static void test_discovery_command_roundtrip(void)
+{
+    uint8_t buf[IRR_CODEC_MAX_SIZE];
+    size_t len = 0;
+    irr_msg_t out;
+
+    /* HELLO has an empty payload (5 = version + type + CRC24). */
+    irr_msg_t hello;
+    memset(&hello, 0, sizeof(hello));
+    hello.type = IRR_MSG_HELLO;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&hello, buf, sizeof(buf), &len));
+    TEST_ASSERT_EQUAL_INT(5, len);
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_HELLO, out.type);
+
+    irr_msg_t ack;
+    memset(&ack, 0, sizeof(ack));
+    ack.type = IRR_MSG_HELLO_ACK;
+    ack.u.hello_ack.serial = 0x00000005u;
+    ack.u.hello_ack.role = IRR_DEV_ROLE_PC;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&ack, buf, sizeof(buf), &len));
+    TEST_ASSERT_EQUAL_INT(10, len); /* version + type + serial + role + CRC24 */
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_HELLO_ACK, out.type);
+    TEST_ASSERT_EQUAL_UINT32(0x00000005u, out.u.hello_ack.serial);
+    TEST_ASSERT_EQUAL_UINT8(IRR_DEV_ROLE_PC, out.u.hello_ack.role);
+
+    irr_msg_t status;
+    memset(&status, 0, sizeof(status));
+    status.type = IRR_MSG_STATUS_ACK;
+    status.u.status_ack.open = true;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&status, buf, sizeof(buf), &len));
+    TEST_ASSERT_EQUAL_INT(6, len); /* version + type + open + CRC24 */
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_STATUS_ACK, out.type);
+    TEST_ASSERT_TRUE(out.u.status_ack.open);
+}
+
 static void test_telemetry_wire_layout(void)
 {
     irr_msg_t m;
@@ -243,11 +281,38 @@ static void test_fuzz_single_bit_mutations(void)
     TEST_ASSERT_EQUAL_INT(total, rejected); /* every single-bit mutation rejected */
 }
 
+static void test_hello_ack_role_budget(void)
+{
+    /* HELLO_ACK payload = serial(4) + role(1) = 5; packed = 2 + 5 + 3 = 10,
+     * still well within the 32-byte IRR_CODEC_MAX_SIZE budget. */
+    TEST_ASSERT_EQUAL_UINT32(5, irr_msg_payload_size(IRR_MSG_HELLO_ACK));
+    TEST_ASSERT_EQUAL_UINT32(10, irr_msg_packed_size(IRR_MSG_HELLO_ACK));
+    TEST_ASSERT_TRUE(irr_msg_packed_size(IRR_MSG_HELLO_ACK) <= IRR_CODEC_MAX_SIZE);
+
+    irr_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = IRR_MSG_HELLO_ACK;
+    m.u.hello_ack.serial = 0x01020304u;
+    m.u.hello_ack.role = IRR_DEV_ROLE_VC;
+
+    uint8_t buf[IRR_CODEC_MAX_SIZE];
+    size_t len = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&m, buf, sizeof(buf), &len));
+    TEST_ASSERT_EQUAL_UINT8(IRR_DEV_ROLE_VC, buf[6]); /* role byte after serial */
+
+    irr_msg_t out;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+    TEST_ASSERT_EQUAL_UINT32(0x01020304u, out.u.hello_ack.serial);
+    TEST_ASSERT_EQUAL_UINT8(IRR_DEV_ROLE_VC, out.u.hello_ack.role);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_ping_roundtrip);
     RUN_TEST(test_telemetry_roundtrip);
+    RUN_TEST(test_discovery_command_roundtrip);
+    RUN_TEST(test_hello_ack_role_budget);
     RUN_TEST(test_telemetry_wire_layout);
     RUN_TEST(test_trailing_rejected);
     RUN_TEST(test_short_rejected);

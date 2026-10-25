@@ -14,10 +14,12 @@ below describe the as-built system and are meant to be read together.
 | `plans/STORAGE.md` | Media/record/commit/history/update formats | touching persistence |
 | `plans/BUILD.md` | CMake targets, toolchains, warnings, deps | touching the build |
 | `plans/API.md` | WC + simulator HTTP/JSON/SSE contract | touching the Web UIs |
+| `plans/wc-webui-gap-plan.md` | TIS/FIS Web UI gap analysis + unimplemented input-document requirements | planning Web UI feature work |
+| `plans/wc-webui-implementation-plan.md` | Task-by-task implementation companion to the gap plan (T1–T11) | executing Web UI feature work |
 | `plans/TESTING.md` | Suites, labels, adding tests, scenario authoring | adding tests |
 | `FILE-INDEX.md` | File/function index | navigating the tree |
 | `README.md` | Quick start, build/test/debug, manual execution | running the project |
-| `implementing.md` | Step-by-step implementation record (S01–S21) | reviewing history/evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S30) | reviewing history/evidence |
 | `docs/blocked-features.md` | Unsupported/deferred/blocked register | reconciling limitations |
 
 ## Suggested reading order

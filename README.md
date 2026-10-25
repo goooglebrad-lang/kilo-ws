@@ -8,7 +8,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 
 - **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
   `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S26).
+- **What was built so far**: `implementing.md` (S01–S30).
 - **Known limitations**: `docs/blocked-features.md`.
 
 ## Repository layout
@@ -23,7 +23,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 | `sim/` | Host-only C++17 simulator (world model, deterministic engine, scenario runner, simulator API) |
 | `hal/` | Hardware abstraction (host adapters, MCU startup, FreeRTOS configs) |
 | `firmware/` | Cross-compiled target ELF definitions and linker scripts |
-| `apps/` | Host executables (`wc_server`, `sim_server`) |
+| `apps/` | Host executables (`sim_wc_server`) |
 | `tests/` | Unit, integration and RTOS tests |
 | `webui/`, `testui/` | Static product / simulator Web UI assets |
 | `configs/`, `scenarios/` | YAML fixtures and behavioral scenarios |
@@ -59,33 +59,53 @@ Run a YAML behavioral scenario against a fixture:
 ### 2. WC product API (main Web UI backend)
 
 ```sh
-./build/host/bin/wc_server 8080    # WC product API -> main WebUI backend
+./build/host/bin/sim_wc_server    # WC (8080) + simulator (8081) in one process
 ```
 
-Serves the `/api/v1` product routes. Open `webui/index.html` in a browser (via
-`file://`), or query directly:
+Serves the `/api/v1` product routes on port 8080 and the simulator routes on
+8081 from a single process (see §3). The simulator runs one real `irr_vc_t` core
+per topology VC on a simulated RS-485 bus; the WC discovers PCs + VCs by
+broadcasting a discovery `HELLO` and reports them via `/devices`, `/network` and
+`/config/zones`. The WC host model's physical/observed fields (tank capacity,
+pump, valves, degraded) are projected from the simulator, and WC
+`POST /control/pump` / `/control/valves` forward back. A host-only
+`WateringLoop` (fed by the WC schedule/lanes) runs on the sim tick and drives
+`VcOpen`/`VcClose` over the bus; its run state is exposed via
+`/watering/status`. Open `webui/index.html` in a browser (via `file://`), or
+query directly:
 
 ```sh
 curl http://127.0.0.1:8080/api/v1/status
 curl http://127.0.0.1:8080/api/v1/telemetry/current
+curl http://127.0.0.1:8080/api/v1/network
+curl http://127.0.0.1:8080/api/v1/telemetry/devices
 curl http://127.0.0.1:8080/api/v1/control
 curl http://127.0.0.1:8080/api/v1/config/lanes
+curl http://127.0.0.1:8080/api/v1/config/vc
+curl http://127.0.0.1:8080/api/v1/maintenance
+curl http://127.0.0.1:8080/api/v1/watering/status
 curl "http://127.0.0.1:8080/api/v1/history/logs?channel=telemetry&limit=10"
+curl "http://127.0.0.1:8080/api/v1/history/usage"
 curl "http://127.0.0.1:8080/api/v1/history/export?format=csv"
 ```
 
 The Web UI is a single-page hash router with five sections:
 
-- **Dashboard** (`#dashboard`) — Status Card (uptime/battery/flow/capacity),
-  Debug Panel (expand + navigate), and a scrollable Log List with cursor paging.
-- **Control** (`#control`) — mode selection (AUTO/SLAVE/TEST), pump toggle and
-  per-valve open/close (`POST /control/*`).
-- **Diagnostics** (`#diagnostics`) — health overview, check-run controls + report
-  (`/check-runs`), and error logs.
-- **Configuration** (`#configuration`) — watering mode, schedule settings and
-  per-lane cards (`/config/*`), plus read-only zone status.
-- **History** (`#history`) — telemetry canvas chart (`/history/telemetry`), log
-  paging (`/history/logs`) and CSV/JSON export (`/history/export`).
+- **Dashboard** (`#dashboard`) — Status Card (uptime/battery/flow, tank capacity
+  in ml + fullness %), Debug Panel (expand + navigate), and a scrollable Log List
+  with cursor paging.
+- **Control** (`#control`) — mode selection (AUTO/SLAVE/TEST), pump toggle,
+  per-valve open/close (`POST /control/*`), and Maintenance fill/blow-out/load.
+- **Diagnostics** (`#diagnostics`) — health overview, per-device sensor readings,
+  check-run controls + report (`/check-runs`), and error logs.
+- **Configuration** (`#configuration`) — watering mode, schedule settings,
+  per-lane cards (`/config/*`), the RS-485 network/connection panel (`/network`),
+  per-VC configuration (`/config/vc`), and read-only zone status showing the
+  network/VC tree the WC discovered over the simulated RS-485 bus
+  (`/config/zones`).
+- **History** (`#history`) — telemetry canvas chart (`/history/telemetry`), water
+  usage statistics (`/history/usage`), log paging (`/history/logs`) and CSV/JSON
+  export (`/history/export`).
 
 All mutations are `POST` and identifiers ride in the JSON body or query string
 (no path parameters); see `plans/API.md` for the full route/JSON contract.
@@ -93,13 +113,12 @@ All mutations are `POST` and identifiers ride in the JSON body or query string
 ### 3. Simulator API (debug/test Web UI)
 
 ```sh
-./build/host/bin/sim_server 8081                  # simulator API -> debug/test WebUI backend
-./build/host/bin/sim_server 8081 --fixture path   # optional: topology fixture path
+./build/host/bin/sim_wc_server --fixture path   # optional: topology fixture path
 ```
 
-Serves the host-only simulator routes and the `testui/` page on the same
-listener. Open `testui/index.html` in a browser (via `file://`), or query
-directly:
+Serves the host-only simulator routes and the `testui/` page on port 8081 (the
+same process also serves the WC `webui/` on 8080). Open `testui/index.html` in a
+browser (via `file://`), or query directly:
 
 ```sh
 curl http://127.0.0.1:8081/api/v1/world
@@ -107,8 +126,8 @@ curl http://127.0.0.1:8081/api/v1/topology
 curl -X POST http://127.0.0.1:8081/api/v1/topology/pc -d '{"pc":1,"pump_on":true}'
 ```
 
-The two listeners are separate (8080 vs 8081) so the simulator stays available
-with the WC "off". See `plans/API.md` for the full route/JSON contract.
+The two listeners (8080 vs 8081) share one process and one in-memory topology.
+See `plans/API.md` for the full route/JSON contract.
 
 The simulator UI is a two-panel page: the left panel shows the configurable
 device tree (a mandatory **WC** → **PCs** → four irrigation **lines** each →
@@ -126,7 +145,7 @@ by the `POST /api/v1/topology/save` and `/load` routes. The legacy ground-truth
 (`/world`), numeric fault-injection (`/faults`), execution-control (`/control`),
 engine and scenario routes remain unchanged.
 
-Both servers emit permissive CORS headers (`Access-Control-Allow-Origin: *`) and
+Both listeners emit permissive CORS headers (`Access-Control-Allow-Origin: *`) and
 answer `OPTIONS` preflight, so the static `webui/` and `testui/` pages can be
 opened directly (via `file://`) and call the APIs cross-origin.
 
@@ -314,5 +333,5 @@ ticks). See `plans/TESTING.md` for details.
 - `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
 - `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
 - `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S26).
+- `implementing.md` — step-by-step implementation record (S01–S30).
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.

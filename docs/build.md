@@ -79,17 +79,17 @@ Artifacts land under `build/target/bin/` (`.elf`) and `build/target/firmware/`
 (`.map`, `.hex`, `.bin`). See `docs/memory-partitions.md` for region definitions
 and `docs/capability-matrix.md` for pin assignments.
 
-## Host HTTP servers (S17/S18)
+## Host HTTP servers (S17/S18/S27/S28/S29/S30)
 
-Two host executables expose the Web UIs' real APIs (browser acceptance requires a
-Node/Playwright toolchain, which is not part of this repository):
+A single host executable exposes both Web UIs' real APIs (browser acceptance
+requires a Node/Playwright toolchain, which is not part of this repository):
 
 ```sh
-./build/host/bin/wc_server 8080     # WC product API (/api/v1)
-./build/host/bin/sim_server 8081    # simulator API (/api/v1)
+./build/host/bin/sim_wc_server    # WC product API (8080) + simulator API (8081)
 ```
 
 The WC UI assets live in `webui/`, the simulator UI in `testui/`. They consume the
 `/api/v1` endpoints directly; no mocked backend is used for acceptance. The
-loopback integration tests (`test_wc_api`, `test_sim_api`, `test_concurrent`)
-exercise the same routes over real sockets.
+loopback integration tests (`test_wc_api`, `test_sim_api`, `test_simui_api`,
+`test_concurrent`, `test_wc_sim_bridge`) exercise the same routes over real
+sockets.

@@ -2,9 +2,12 @@
 
 async function loadControl() {
   try {
-    const control = await getJson("/control");
-    setState({ control: control });
-    renderControl(document.getElementById("control-content"), control);
+    const [control, maintenance] = await Promise.all([
+      getJson("/control"),
+      getJson("/maintenance"),
+    ]);
+    setState({ control: control, maintenance: maintenance });
+    renderControl(document.getElementById("control-content"), control, maintenance);
   } catch (e) {
     const el = document.getElementById("control-content");
     el.innerHTML = "";
@@ -12,7 +15,7 @@ async function loadControl() {
   }
 }
 
-function renderControl(el, control) {
+function renderControl(el, control, maintenance) {
   el.innerHTML = "";
 
   const modeCard = document.createElement("div");
@@ -89,4 +92,53 @@ function renderControl(el, control) {
   }
   valveCard.appendChild(list);
   el.appendChild(valveCard);
+
+  const maintCard = document.createElement("div");
+  renderMaintenance(maintCard, maintenance);
+  el.appendChild(maintCard);
+}
+
+function renderMaintenance(el, maintenance) {
+  el.className = "config-card";
+  const title = document.createElement("h3");
+  title.textContent = t("maintenance_title");
+  el.appendChild(title);
+
+  if (!maintenance) {
+    const p = document.createElement("p");
+    p.textContent = t("status_unavailable");
+    el.appendChild(p);
+    return;
+  }
+
+  const state = document.createElement("p");
+  state.textContent = t("maintenance_available") + ": "
+    + (maintenance.available_ul / 1000) + " ml";
+  el.appendChild(state);
+
+  const volume = document.createElement("label");
+  volume.className = "field";
+  const span = document.createElement("span");
+  span.textContent = t("maintenance_volume");
+  const input = document.createElement("input");
+  input.type = "number";
+  input.value = "1000";
+  volume.appendChild(span);
+  volume.appendChild(input);
+  volume.input = input;
+  el.appendChild(volume);
+
+  const actions = document.createElement("div");
+  actions.className = "debug-actions";
+  for (const op of ["fill", "blowout", "load"]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = t("maintenance_" + op);
+    btn.addEventListener("click", () => {
+      postJson("/maintenance/" + op, { volume_ml: parseInt(input.value, 10) })
+        .then(loadControl).catch(report);
+    });
+    actions.appendChild(btn);
+  }
+  el.appendChild(actions);
 }

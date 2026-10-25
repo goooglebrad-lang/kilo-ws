@@ -7,7 +7,10 @@ function renderStatusCard(el, telemetry) {
 
   const battery = readingOrUnavailable(telemetry, "battery_pct", "%");
   const flow = readingOrUnavailable(telemetry, "flow_ml_min", " ml/min");
-  const capacity = readingOrUnavailable(telemetry, "capacity_pct", "%");
+  const capacityPct = readingOrUnavailable(telemetry, "capacity_pct", "%");
+  const capacityMl = telemetry && typeof telemetry.capacity_ml === "number"
+    ? formatMl(telemetry.capacity_ml) + " ml"
+    : t("status_unavailable");
 
   const batteryPct = telemetry && telemetry.valid && telemetry.valid.battery
     ? clamp(telemetry.battery_pct, 0, 100) : 0;
@@ -19,7 +22,8 @@ function renderStatusCard(el, telemetry) {
   card.appendChild(row(t("uptime"), uptime));
   card.appendChild(row(t("battery"), battery, batteryBar(batteryPct)));
   card.appendChild(row(t("flow"), flow));
-  card.appendChild(row(t("capacity"), capacity));
+  card.appendChild(row(t("tank_capacity"), capacityMl));
+  card.appendChild(row(t("tank_fullness"), capacityPct));
   el.appendChild(card);
 }
 
@@ -28,6 +32,10 @@ function readingOrUnavailable(telemetry, key, suffix) {
     return t("status_unavailable");
   }
   return String(telemetry[key]) + suffix;
+}
+
+function formatMl(v) {
+  return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 }
 
 function formatUptime(seconds) {

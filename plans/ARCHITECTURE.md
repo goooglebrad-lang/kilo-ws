@@ -32,7 +32,8 @@ controllers (role logic)          apps (host executables)
 - **`irr_host_net`** — host-only POSIX TCP adapter (`hal/host/socket.c`).
 - **Controllers** — PC/VC (C11) and WC CCU/PSU (C++17) application logic.
 - **`irr_wc_api` / `irr_sim_api`** — C11/C++ route handlers over the real primitives.
-- **`apps/`** — host executables (`wc_server`, `sim_server`).
+- **`irr_wc_api` world source** — an optional host-only seam filled by the simulator to project physical/observed state (tank capacity/fullness, pump, valves, degraded), run RS-485 discovery over one bus (PCs + VCs, role-aware, with per-VC `open` driven by OPEN/CLOSE), expose per-device sensors, and forward pump/valve mutations. A host-only `WateringLoop` in `irr_sim_api` steps the schedule-driven deliveries over that bus.
+- **`apps/`** — host executable (`sim_wc_server`, both listeners in one process).
 
 ## 2. Language split (fixed requirement)
 

@@ -10,7 +10,7 @@ add it here.
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Top-level build: host/sanitizer build, cross-compile early-return into `firmware/` |
-| `implementing.md` | Step-by-step implementation record (S01–S26) with gates and evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S30) with gates and evidence |
 | `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
 
 ## `shared/comm/` — transport, codec, JSON, HTTP (C11, portable)
@@ -22,7 +22,7 @@ add it here.
 | `codec.h/.c` | Versioned packed binary codec (v1) | `irr_msg_pack`, `irr_msg_unpack`, `irr_msg_payload_size`, `irr_msg_packed_size` |
 | `codec_json.h/.c` | JSON codec for the message catalog (golden vectors) | `irr_msg_json_encode`, `irr_msg_json_decode` |
 | `json.h/.c` | Bounded JSON writer + strict parser (no heap) | `irr_json_w_*` (writer), `irr_json_begin_object/array`, `irr_json_next_key`, `irr_json_read_*`, `irr_json_skip_value` |
-| `message.h` | Protocol message catalog (v1): `IRR_MSG_PING`, `IRR_MSG_TELEMETRY` | `irr_msg_t`, `irr_msg_type_t` |
+| `message.h` | Protocol message catalog (v1): `IRR_MSG_PING`, `IRR_MSG_TELEMETRY`, discovery `HELLO_ACK` carrying `{serial, role}` | `irr_msg_t`, `irr_msg_type_t`, `irr_dev_role_t`, `irr_msg_hello_ack_t` |
 | `link.h/.c` | Framed point-to-point link, sessions, dedup, leases | `irr_link_*`, `irr_link_frame_*`, `irr_lease_init/renew`, `irr_link_selfcheck` (hal) |
 | `transport.h/.c` | Virtual bus (in-memory) with corruption injection | `irr_bus_*` |
 | `discovery.h/.c` | Bus discovery + address assignment | `irr_discovery_assign` |
@@ -40,7 +40,7 @@ add it here.
 | `revision.h/.c` | Config revision staging + unarmed fallback | `irr_revision_*` |
 | `append_log.h/.c` | Bounded linear append log | `irr_append_log_init/recover/append/read` |
 | `storage.h/.c` | Fixed-record in-memory store (S05 probe) | `irr_storage_*` |
-| `history.h/.c` | Bounded ring telemetry/event store with gaps/eviction | `irr_history_*` |
+| `history.h/.c` | Bounded ring telemetry/event/watering store with gaps/eviction | `irr_history_*` |
 | `query.h/.c` | Raw range/cursor + bucket aggregation queries | `irr_query_range`, `irr_query_aggregate`, `irr_query_bucket_mean` |
 | `persist.h/.c` | Durable identity/water/counter snapshot | `irr_persist_*` |
 | `update.h/.c` | Chunked staged-transfer update state machine | `irr_update_*` |
@@ -78,7 +78,7 @@ add it here.
 | `wc/ccu/check_coordinator.h/.cpp` | Boot-integrity + check-run coordinator (C++17) | `irr::wc::BootIntegrityCoordinator`, `CheckRunCoordinator`, `irr_check_coordinator_selfcheck` |
 | `wc/ccu/check_run_c_api.h/.cpp` | extern "C" bridge over `CheckRunCoordinator` | `irr_ccu_checkrun_*` |
 | `wc/ccu/watering_loop.h/.cpp` | End-to-end watering loop: schedule/moisture/manual → coordinator | `irr::wc::WateringLoop`, `WateringEntry`, `manualDeliver`, `entryCount`, `schedulesClaimed`, `dosesReleased` |
-| `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry` |
+| `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers + optional host-only world-source seam (world + topology + watering status) | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry`, `irr_wc_api_append_watering`, `irr_wc_api_get_watering_cfg`, `irr_wc_api_set_world_source`, `irr_wc_topology_t`, `irr_wc_vc_t`, `irr_wc_pc_t`, `irr_wc_net_vc_t`, `irr_wc_watering_status_t`, `irr_wc_watering_cfg_t` |
 | `pc/main.c`, `vc/main.c`, `wc/psu/main.c`, `wc/ccu/main.c` | Target `main` skeletons calling self-checks | `main` |
 
 ## `sim/` — host-only simulator (C++17)
@@ -90,16 +90,18 @@ add it here.
 | `world/system.h/.cpp` | Closed hydraulic path (tank→pump→valve→meter) | `irr::HydraulicSystem` |
 | `world/{tank,pump,valve,flow_meter,soil,sensors,pipe}.{h,cpp}` | Physical sub-models | each class's `init/step` |
 | `world/recorder.h/.cpp` | Frame recording + integral diagnostics | `irr::Recorder` |
-| `world/topology.h/.cpp` | Configurable device topology (WC/PC/lines/VCs) + defaults | `irr::SimTopology`, `makeDefaultTopology`, `findLine`, `findVc`, `addVc`, `removeVc` |
+| `world/topology.h/.cpp` | Configurable device topology (WC/PC/lines/VCs) + defaults + unique VC serials | `irr::SimTopology`, `makeDefaultTopology`, `findLine`, `findVc`, `addVc`, `removeVc`, `nextVcSerial` |
 | `world/environment.h/.cpp` | Hydraulic pressure-propagation pass | `irr::SimEnvironment::propagate` |
 | `world/topology_io.h/.cpp` | Topology JSON (de)serialization + fixture file I/O | `irr::serializeTopology`, `deserializeTopology`, `loadTopologyFile`, `saveTopologyFile` |
+| `world/wc_projection.h/.cpp` | Sim → WC host-model projection (capacity %/ml, water ml, pump/valves/degraded) | `irr::projectWcView` |
+| `world/rs485_network.h/.cpp` | Simulated RS-485 bus + real `irr_vc_t` cores + discovery/command routing (all PCs + VCs, role-aware) | `irr::Rs485Network` (`resync`, `step`, `applyOpen`, `applyClose`, `snapshot`) |
 | `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
 | `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
 | `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
 | `scenario/runtime.h/.cpp` | `ScenarioRuntime`: instantiates real PC/VC/WC controllers + world, applies actions, steps 1 ms, records observations | `irr::ScenarioRuntime` |
 | `scenario/main.cpp` | `irrigation-sim` CLI | `main` |
 | `scenario/yaml_util.h/.cpp` | Strict YAML helpers | — |
-| `api/sim_api.h/.cpp` | Host-only simulator `/api/v1` routes | `irr_sim_api_init/tick/routes`, `irr_sim_api_set_fixture_path` |
+| `api/sim_api.h/.cpp` | Host-only simulator `/api/v1` routes + sim↔WC bridge accessors + WateringLoop runtime | `irr_sim_api_init/tick/routes`, `irr_sim_api_set_fixture_path`, `irr_sim_api_world_read/set_pump/set_valve`, `irr_sim_api_world_read_topology`, `irr_sim_api_world_read_watering_status`, `irr_sim_api_set_watering_cfg_source` |
 
 ## `testui/` — simulator Web UI (static, no build step)
 
@@ -112,6 +114,20 @@ add it here.
 | `js/properties.js` | Per-object property forms (WC/PC/line/VC) + mutation wiring |
 | `js/app.js` | Boot, toolbar (pause/step/reset/speed, physical_sim, save/load, scenario) + polling |
 
+## `webui/` — product WC Web UI (static, no build step)
+
+| File | Purpose |
+| --- | --- |
+| `index.html` | Single-page hash router shell (Dashboard/Control/Diagnostics/Configuration/History) |
+| `style.css` | Layout + status/network online/offline classes |
+| `js/api.js` | `API` base + `getJson`/`postJson`/`getText`/`errorText` |
+| `js/i18n.js` | EN/RU string tables + `t()` lookup |
+| `js/state.js` | `state` + `setState`/`subscribe` |
+| `js/app.js` | Hash router + boot + SSE + footer clock |
+| `js/components/status-card.js` | Uptime/battery/flow/tank capacity/fullness card |
+| `js/components/vc-config.js` | Per-VC calibration/threshold editing |
+| `js/sections/{dashboard,control,diagnostics,configuration,history}.js` | Section loaders + renderers (network/connection panel, sensor readings, maintenance, water usage) |
+
 ## `hal/`, `apps/`, `firmware/`
 
 | File | Purpose |
@@ -121,16 +137,15 @@ add it here.
 | `hal/mcu/freertos/FreeRTOSConfig.h` | Target FreeRTOS config |
 | `hal/mcu/{stm32g0,rp2350}/startup_*.c` | Target startup vectors |
 | `hal/mcu/mem.c`, `codec_exercise.h`, `link_exercise.h` | Skeleton self-check helpers |
-| `apps/wc_server.c` | WC HTTP server (port 8080) |
-| `apps/sim_server.cpp` | Simulator HTTP server (port 8081) |
+| `apps/sim_wc_server.cpp` | Merged WC (8080) + simulator (8081) HTTP server, single-threaded `select()` loop |
 | `firmware/CMakeLists.txt` | Four target ELF definitions + linker regions |
 
 ## `tests/`
 
 | Directory | Contents |
 | --- | --- |
-| `tests/unit/` | One C/C++ unit test per module (`test_<module>`, incl. `test_watering_loop`, `test_simui_topology`) |
-| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_simui_api`, `test_concurrent`) |
+| `tests/unit/` | One C/C++ unit test per module (`test_<module>`, incl. `test_watering_loop`, `test_simui_topology`, `test_simui_wc_projection`) |
+| `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_simui_api`, `test_concurrent`, `test_wc_sim_bridge`) |
 | `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
 | `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |
 

@@ -33,6 +33,13 @@ static void test_default_seeding(void)
     TEST_ASSERT_EQUAL_INT(1, (int)pc.lines[1].vcs.size());
     TEST_ASSERT_EQUAL_INT(1, (int)pc.lines[2].vcs.size());
     TEST_ASSERT_EQUAL_INT(0, (int)pc.lines[3].vcs.size());
+
+    /* VCs get distinct serials (VC-0001..VC-0004); next is VC-0005 */
+    TEST_ASSERT_EQUAL_STRING("VC-0001", pc.lines[0].vcs[0].serial);
+    TEST_ASSERT_EQUAL_STRING("VC-0002", pc.lines[0].vcs[1].serial);
+    TEST_ASSERT_EQUAL_STRING("VC-0003", pc.lines[1].vcs[0].serial);
+    TEST_ASSERT_EQUAL_STRING("VC-0004", pc.lines[2].vcs[0].serial);
+    TEST_ASSERT_EQUAL_INT(5, nextVcSerial(t));
 }
 
 static void test_add_vc_bound(void)

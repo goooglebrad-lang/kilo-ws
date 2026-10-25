@@ -43,6 +43,7 @@ extern "C" {
 #define IRR_HISTORY_CH_TELEMETRY 0u
 #define IRR_HISTORY_CH_EVENT 1u
 #define IRR_HISTORY_CH_CHECKRUN 2u
+#define IRR_HISTORY_CH_WATERING 3u
 
 typedef struct {
     uint32_t seq;

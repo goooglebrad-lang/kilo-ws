@@ -126,6 +126,12 @@ h3 { font-size: 1.05rem; margin: 0 0 0.5rem; }
 .status-ok { color: var(--ok); }
 .status-warn { color: var(--warn); }
 .status-err { color: var(--err); }
+.status-online { color: var(--ok); }
+.status-offline { color: var(--err); }
+.network-bus-ok { color: var(--ok); }
+.network-bus-degraded { color: var(--warn); }
+.network-bus-fault { color: var(--err); }
+.network-bus-unknown { color: var(--muted); }
 .error { color: var(--err); }
 
 /* Status card */

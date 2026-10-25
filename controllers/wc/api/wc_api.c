@@ -6,6 +6,7 @@
 #include "controllers/wc/api/wc_api_util.h"
 #include "controllers/wc/ccu/check_run_c_api.h"
 #include "shared/comm/json.h"
+#include "shared/control/maintenance.h"
 #include "shared/data/config_store.h"
 #include "shared/data/history.h"
 #include "shared/data/query.h"
@@ -13,8 +14,24 @@
 
 /* ---- host model ------------------------------------------------------- */
 
-#define IRR_WC_MAX_VALVES 4u
 #define IRR_WC_MAX_LANES 8u
+
+/* Bounded per-VC configuration store (calibration, valve resource counters,
+ * tolerance/alarm/diagnostic thresholds). Keyed by serial; fixed size, no heap. */
+#define IRR_WC_MAX_VC_CONFIG 32u
+
+typedef struct {
+    char serial[16];
+    bool present;
+    int32_t calib_gain;          /* flow calibration gain, per-mille (1000 = 1x) */
+    int32_t calib_offset;        /* flow calibration offset */
+    uint32_t valve_cycles;       /* valve activation count */
+    int64_t valve_open_us;       /* cumulative open time (us) */
+    int32_t tolerance_pct;       /* 0..100 */
+    int32_t alarm_pct;           /* 0..100 */
+    int32_t diag_pressure_low;   /* diagnostic pressure threshold (Pa) */
+    int32_t diag_pressure_high;  /* diagnostic pressure threshold (Pa) */
+} irr_wc_vc_config_t;
 
 typedef struct {
     uint8_t valve_id[IRR_WC_MAX_VALVES];
@@ -39,6 +56,8 @@ typedef struct {
     bool flow_valid;
     int32_t capacity_pct;
     bool capacity_valid;
+    int64_t capacity_ml;
+    int64_t water_ml;
 
     uint8_t mode;       /* IRR_WC_MODE_* */
     bool pump_running;
@@ -74,9 +93,128 @@ typedef struct {
 
 static wc_state_t g_wc;
 
+/* File-scope maintenance state (fill/blow-out/refill), host-only. */
+static irr_maintenance_t g_maint;
+
+/* Optional host-only world source (see wc_api.h). Kept file-scope so
+ * irr_wc_api_init's memset(&g_wc, ...) never clears a registered source. */
+static irr_wc_world_source_t g_world_src;
+
+void irr_wc_api_set_world_source(const irr_wc_world_source_t *source)
+{
+    if (source == NULL) {
+        memset(&g_world_src, 0, sizeof(g_world_src));
+        return;
+    }
+    g_world_src = *source;
+}
+
+void irr_wc_api_get_watering_cfg(irr_wc_watering_cfg_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->period = g_wc.model.period;
+    memcpy(out->start_time, g_wc.model.start_time, 6u);
+    out->freq_times = g_wc.model.freq_times;
+    out->freq_per_days = g_wc.model.freq_per_days;
+    out->portion_ml = g_wc.model.portion_ml;
+}
+
+/* Project the registered world source into the host model's physical/observed
+ * fields (capacity, pump, valves, degraded). A no-op without a source. */
+static void wc_refresh_world(void)
+{
+    if (g_world_src.read == NULL) {
+        return;
+    }
+    irr_wc_world_t w;
+    memset(&w, 0, sizeof(w));
+    g_world_src.read(&w);
+
+    g_wc.model.capacity_pct = w.capacity_pct;
+    g_wc.model.capacity_valid = w.capacity_valid;
+    g_wc.model.capacity_ml = w.capacity_ml;
+    g_wc.model.water_ml = w.water_ml;
+    g_wc.model.pump_running = w.pump_running;
+    g_wc.model.pump_available = w.pump_available;
+    for (uint8_t i = 0; i < IRR_WC_MAX_VALVES; i++) {
+        g_wc.model.valves.open[i] = w.valve_open[i];
+        g_wc.model.valves.available[i] = w.valve_available[i];
+    }
+    g_wc.model.degraded = w.degraded;
+}
+
+/* Read the projected network/VC tree. Returns false (leaving *out zeroed) when
+ * no topology source is registered. */
+static bool wc_read_topology(irr_wc_topology_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (g_world_src.read_topology == NULL) {
+        return false;
+    }
+    g_world_src.read_topology(out);
+    return true;
+}
+
 static irr_history_t *hist(void)
 {
     return &g_wc.history;
+}
+
+/* ---- per-VC configuration store (bounded, keyed by serial) ------------- */
+
+static irr_wc_vc_config_t g_vc_config[IRR_WC_MAX_VC_CONFIG];
+
+static irr_wc_vc_config_t *vc_config_find(const char *serial)
+{
+    for (uint8_t i = 0; i < IRR_WC_MAX_VC_CONFIG; i++) {
+        if (g_vc_config[i].present && strcmp(g_vc_config[i].serial, serial) == 0) {
+            return &g_vc_config[i];
+        }
+    }
+    return NULL;
+}
+
+/* Find-or-create an entry. Returns NULL when the store is full. */
+static irr_wc_vc_config_t *vc_config_upsert(const char *serial)
+{
+    irr_wc_vc_config_t *c = vc_config_find(serial);
+    if (c != NULL) {
+        return c;
+    }
+    for (uint8_t i = 0; i < IRR_WC_MAX_VC_CONFIG; i++) {
+        if (!g_vc_config[i].present) {
+            irr_wc_vc_config_t *n = &g_vc_config[i];
+            memset(n, 0, sizeof(*n));
+            memcpy(n->serial, serial, 15u);
+            n->serial[15] = '\0';
+            n->present = true;
+            n->calib_gain = 1000;
+            n->calib_offset = 0;
+            n->valve_cycles = 0;
+            n->valve_open_us = 0;
+            n->tolerance_pct = 10;
+            n->alarm_pct = 20;
+            n->diag_pressure_low = 0;
+            n->diag_pressure_high = 0;
+            return n;
+        }
+    }
+    return NULL;
+}
+
+/* True when `serial` is among the discovered VCs (source registered only). */
+static bool vc_config_serial_known(const char *serial)
+{
+    irr_wc_topology_t topo;
+    if (!wc_read_topology(&topo)) {
+        return true; /* no source: do not constrain by discovery */
+    }
+    for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+        if (strcmp(topo.net_vcs[i].serial, serial) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void irr_wc_api_init(void)
@@ -110,6 +248,8 @@ void irr_wc_api_init(void)
     m->flow_valid = true;
     m->capacity_pct = 92;
     m->capacity_valid = true;
+    m->capacity_ml = 50000;
+    m->water_ml = 46000;
 
     m->mode = IRR_WC_MODE_AUTO;
     m->pump_running = false;
@@ -144,11 +284,18 @@ void irr_wc_api_init(void)
     m->lanes[1].status = IRR_WC_LANE_STATUS_PARTIAL;
 
     m->degraded = false;
+
+    irr_maint_init(&g_maint, 50000000u); /* 50 L tank capacity */
 }
 
 void irr_wc_api_append_telemetry(int64_t ts_epoch, int32_t value, uint8_t flags)
 {
     (void)irr_history_append(hist(), IRR_HISTORY_CH_TELEMETRY, flags, ts_epoch, value);
+}
+
+void irr_wc_api_append_watering(int64_t ts_epoch, int32_t value_ml, uint8_t flags)
+{
+    (void)irr_history_append(hist(), IRR_HISTORY_CH_WATERING, flags, ts_epoch, value_ml);
 }
 
 /* ---- small helpers ---------------------------------------------------- */
@@ -178,6 +325,16 @@ static void internal_error(irr_http_response_t *resp)
 
 /* Emit an int reading, or null when the host cannot report it. */
 static void w_int_or_null(irr_json_writer_t *w, int32_t value, bool valid)
+{
+    if (valid) {
+        irr_json_w_int(w, value);
+    } else {
+        irr_json_w_null(w);
+    }
+}
+
+/* Emit a wide int reading, or null when the host cannot report it. */
+static void w_int64_or_null(irr_json_writer_t *w, int64_t value, bool valid)
 {
     if (valid) {
         irr_json_w_int(w, value);
@@ -224,6 +381,7 @@ static bool query_int(const irr_http_request_t *req, const char *key, int64_t *o
 static void handle_status(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    wc_refresh_world();
     char buf[256];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
@@ -246,27 +404,184 @@ static void handle_status(const irr_http_request_t *req, irr_http_response_t *re
 static void handle_devices(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
-    static const char *devices[] = {"ccu", "pc", "vc", "psu"};
-    char buf[256];
+    irr_wc_topology_t topo;
+    const bool have_net = wc_read_topology(&topo);
+
+    char buf[2048];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
     irr_json_w_key(&w, "devices");
     irr_json_w_array_begin(&w);
-    for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+
+    if (have_net) {
+        bool first = true;
+        for (uint8_t i = 0; i < topo.pc_count; i++) {
+            if (!first) {
+                irr_json_w_comma(&w);
+            }
+            first = false;
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_string(&w, "pc");
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "serial");
+            irr_json_w_string(&w, topo.pcs[i].serial);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "online");
+            irr_json_w_bool(&w, topo.pcs[i].online);
+            irr_json_w_obj_end(&w);
+        }
+        for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+            if (!first) {
+                irr_json_w_comma(&w);
+            }
+            first = false;
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_string(&w, "vc");
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "serial");
+            irr_json_w_string(&w, topo.net_vcs[i].serial);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "online");
+            irr_json_w_bool(&w, topo.net_vcs[i].online);
+            irr_json_w_obj_end(&w);
+        }
+        irr_json_w_array_end(&w);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "found");
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "pc");
+        irr_json_w_uint(&w, topo.pc_count);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "vc");
+        irr_json_w_uint(&w, topo.net_vc_count);
+        irr_json_w_obj_end(&w);
+    } else {
+        static const char *devices[] = {"ccu", "pc", "vc", "psu"};
+        for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+            if (i != 0u) {
+                irr_json_w_comma(&w);
+            }
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_string(&w, devices[i]);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "online");
+            irr_json_w_bool(&w, true);
+            irr_json_w_obj_end(&w);
+        }
+        irr_json_w_array_end(&w);
+    }
+
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_network(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    irr_wc_topology_t topo;
+    if (!wc_read_topology(&topo)) {
+        irr_http_respond_json(
+            resp, 200,
+            "{\"bus\":\"fault\",\"pc_count\":0,\"vc_count\":0,\"pcs\":[],\"vcs\":[]}",
+            strlen("{\"bus\":\"fault\",\"pc_count\":0,\"vc_count\":0,\"pcs\":[],\"vcs\":[]}"));
+        return;
+    }
+
+    const char *bus = "ok";
+    if (topo.wc_fault_rs485) {
+        bus = "fault";
+    } else {
+        for (uint8_t i = 0; i < topo.pc_count; i++) {
+            if (!topo.pcs[i].online) {
+                bus = "degraded";
+                break;
+            }
+        }
+        if (bus[0] == 'o') {
+            for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+                if (!topo.net_vcs[i].online) {
+                    bus = "degraded";
+                    break;
+                }
+            }
+        }
+    }
+
+    char buf[8192];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "bus");
+    irr_json_w_string(&w, bus);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "pc_count");
+    irr_json_w_uint(&w, topo.pc_count);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "vc_count");
+    irr_json_w_uint(&w, topo.net_vc_count);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "pcs");
+    irr_json_w_array_begin(&w);
+    for (uint8_t i = 0; i < topo.pc_count; i++) {
         if (i != 0u) {
             irr_json_w_comma(&w);
         }
         irr_json_w_obj_begin(&w);
         irr_json_w_key(&w, "id");
-        irr_json_w_string(&w, devices[i]);
+        irr_json_w_uint(&w, topo.pcs[i].id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "serial");
+        irr_json_w_string(&w, topo.pcs[i].serial);
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "online");
-        irr_json_w_bool(&w, true);
+        irr_json_w_bool(&w, topo.pcs[i].online);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "address");
+        irr_json_w_uint(&w, topo.pcs[i].address);
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "vcs");
+    irr_json_w_array_begin(&w);
+    for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+        if (i != 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "id");
+        irr_json_w_uint(&w, topo.net_vcs[i].id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "serial");
+        irr_json_w_string(&w, topo.net_vcs[i].serial);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "line");
+        irr_json_w_uint(&w, topo.net_vcs[i].line_id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "online");
+        irr_json_w_bool(&w, topo.net_vcs[i].online);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "open");
+        irr_json_w_bool(&w, topo.net_vcs[i].open);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "address");
+        irr_json_w_uint(&w, topo.net_vcs[i].address);
         irr_json_w_obj_end(&w);
     }
     irr_json_w_array_end(&w);
     irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
     respond_json_body(resp, 200, &w);
 }
 
@@ -562,6 +877,7 @@ static void handle_update_activate(const irr_http_request_t *req, irr_http_respo
 static void handle_events(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    wc_refresh_world();
     irr_http_sse_begin(resp);
     /* Resnapshot: full current state on (re)connect. */
     char buf[256];
@@ -586,9 +902,112 @@ static void handle_events(const irr_http_request_t *req, irr_http_response_t *re
 
 /* ---- telemetry / control / config / history handlers ------------------ */
 
+static void handle_telemetry_devices(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    irr_wc_topology_t topo;
+    if (!wc_read_topology(&topo)) {
+        irr_http_respond_json(resp, 200, "{\"devices\":[]}",
+                              strlen("{\"devices\":[]}"));
+        return;
+    }
+
+    char buf[8192];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "devices");
+    irr_json_w_array_begin(&w);
+    for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+        const irr_wc_net_vc_t *vc = &topo.net_vcs[i];
+        if (i != 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "serial");
+        irr_json_w_string(&w, vc->serial);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pc");
+        irr_json_w_uint(&w, vc->pc_id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "line");
+        irr_json_w_uint(&w, vc->line_id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "online");
+        irr_json_w_bool(&w, vc->online);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "light_lux");
+        w_int64_or_null(&w, vc->light_lux, vc->light_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "temp_mc");
+        w_int64_or_null(&w, vc->temp_mc, vc->temp_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "moisture_pct");
+        w_int64_or_null(&w, vc->moisture_pct, vc->moisture_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pressure_pa");
+        w_int64_or_null(&w, vc->pressure_pa, vc->pressure_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "valid");
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "light");
+        irr_json_w_bool(&w, vc->light_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "temp");
+        irr_json_w_bool(&w, vc->temp_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "moisture");
+        irr_json_w_bool(&w, vc->moisture_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pressure");
+        irr_json_w_bool(&w, vc->pressure_valid);
+        irr_json_w_obj_end(&w);
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_watering_status(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    irr_wc_watering_status_t s;
+    memset(&s, 0, sizeof(s));
+    if (g_world_src.read_watering_status != NULL) {
+        g_world_src.read_watering_status(&s);
+    }
+
+    char buf[256];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "active");
+    irr_json_w_bool(&w, s.active);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "accounted_ul");
+    irr_json_w_uint(&w, s.accounted_ul);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "entries");
+    irr_json_w_uint(&w, s.entries);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "schedules_claimed");
+    irr_json_w_uint(&w, s.schedules_claimed);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "doses_released");
+    irr_json_w_uint(&w, s.doses_released);
+    irr_json_w_obj_end(&w);
+    respond_json_body(resp, 200, &w);
+}
+
 static void handle_telemetry_current(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    wc_refresh_world();
     char buf[512];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
@@ -604,6 +1023,12 @@ static void handle_telemetry_current(const irr_http_request_t *req, irr_http_res
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "capacity_pct");
     w_int_or_null(&w, g_wc.model.capacity_pct, g_wc.model.capacity_valid);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "capacity_ml");
+    w_int64_or_null(&w, g_wc.model.capacity_ml, g_wc.model.capacity_valid);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "water_ml");
+    w_int64_or_null(&w, g_wc.model.water_ml, g_wc.model.capacity_valid);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "valid");
     irr_json_w_obj_begin(&w);
@@ -627,6 +1052,7 @@ static void handle_telemetry_current(const irr_http_request_t *req, irr_http_res
 static void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    wc_refresh_world();
     char buf[1024];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
@@ -745,7 +1171,12 @@ static void handle_control_pump(const irr_http_request_t *req, irr_http_response
         return;
     }
 
-    g_wc.model.pump_running = run;
+    if (g_world_src.set_pump != NULL) {
+        (void)g_world_src.set_pump(run);
+        wc_refresh_world();
+    } else {
+        g_wc.model.pump_running = run;
+    }
 
     char buf[64];
     irr_json_writer_t w;
@@ -796,18 +1227,26 @@ static void handle_control_valves(const irr_http_request_t *req, irr_http_respon
         return;
     }
 
-    int idx = -1;
-    for (uint8_t i = 0; i < g_wc.model.valves.valve_count; i++) {
-        if (g_wc.model.valves.valve_id[i] == (uint8_t)id) {
-            idx = (int)i;
-            break;
+    if (g_world_src.set_valve != NULL) {
+        if (!g_world_src.set_valve((uint8_t)id, open)) {
+            not_found(resp);
+            return;
         }
+        wc_refresh_world();
+    } else {
+        int idx = -1;
+        for (uint8_t i = 0; i < g_wc.model.valves.valve_count; i++) {
+            if (g_wc.model.valves.valve_id[i] == (uint8_t)id) {
+                idx = (int)i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            not_found(resp);
+            return;
+        }
+        g_wc.model.valves.open[idx] = open ? 1u : 0u;
     }
-    if (idx < 0) {
-        not_found(resp);
-        return;
-    }
-    g_wc.model.valves.open[idx] = open ? 1u : 0u;
 
     char buf[64];
     irr_json_writer_t w;
@@ -1018,34 +1457,66 @@ static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_
 static void handle_config_lanes_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    irr_wc_topology_t topo;
+    const bool have_net = wc_read_topology(&topo);
+
     char buf[2048];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
     irr_json_w_key(&w, "lanes");
     irr_json_w_array_begin(&w);
-    for (uint32_t i = 0; i < g_wc.model.lane_count; i++) {
-        const wc_lane_t *lane = &g_wc.model.lanes[i];
-        if (i != 0u) {
+
+    if (have_net) {
+        /* One lane per discovered network (read-only derivation). */
+        for (uint8_t li = 0; li < topo.line_count; li++) {
+            if (li != 0u) {
+                irr_json_w_comma(&w);
+            }
+            char valve[8];
+            snprintf(valve, sizeof(valve), "V%02u", (unsigned)topo.lines[li].id);
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_uint(&w, topo.lines[li].id);
             irr_json_w_comma(&w);
+            irr_json_w_key(&w, "valve");
+            irr_json_w_string(&w, valve);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "volume_ml");
+            irr_json_w_int(&w, 20);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "time");
+            irr_json_w_string(&w, "18:05");
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "status");
+            irr_json_w_string(&w, wc_lane_status_str(IRR_WC_LANE_STATUS_PARTIAL));
+            irr_json_w_obj_end(&w);
         }
-        irr_json_w_obj_begin(&w);
-        irr_json_w_key(&w, "id");
-        irr_json_w_uint(&w, lane->id);
-        irr_json_w_comma(&w);
-        irr_json_w_key(&w, "valve");
-        irr_json_w_string(&w, lane->valve);
-        irr_json_w_comma(&w);
-        irr_json_w_key(&w, "volume_ml");
-        irr_json_w_int(&w, lane->volume_ml);
-        irr_json_w_comma(&w);
-        irr_json_w_key(&w, "time");
-        irr_json_w_string(&w, lane->time);
-        irr_json_w_comma(&w);
-        irr_json_w_key(&w, "status");
-        irr_json_w_string(&w, wc_lane_status_str(lane->status));
-        irr_json_w_obj_end(&w);
+    } else {
+        for (uint32_t i = 0; i < g_wc.model.lane_count; i++) {
+            const wc_lane_t *lane = &g_wc.model.lanes[i];
+            if (i != 0u) {
+                irr_json_w_comma(&w);
+            }
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_uint(&w, lane->id);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "valve");
+            irr_json_w_string(&w, lane->valve);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "volume_ml");
+            irr_json_w_int(&w, lane->volume_ml);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "time");
+            irr_json_w_string(&w, lane->time);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "status");
+            irr_json_w_string(&w, wc_lane_status_str(lane->status));
+            irr_json_w_obj_end(&w);
+        }
     }
+
     irr_json_w_array_end(&w);
     irr_json_w_obj_end(&w);
     if (w.overflow) {
@@ -1153,11 +1624,315 @@ static void handle_config_lanes_post(const irr_http_request_t *req, irr_http_res
     respond_json_body(resp, 200, &w);
 }
 
+static void vc_config_write_entry(irr_json_writer_t *w, const irr_wc_vc_config_t *c)
+{
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "serial");
+    irr_json_w_string(w, c->serial);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "calib_gain");
+    irr_json_w_int(w, c->calib_gain);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "calib_offset");
+    irr_json_w_int(w, c->calib_offset);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "valve_cycles");
+    irr_json_w_uint(w, c->valve_cycles);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "valve_open_us");
+    irr_json_w_int(w, c->valve_open_us);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "tolerance_pct");
+    irr_json_w_int(w, c->tolerance_pct);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "alarm_pct");
+    irr_json_w_int(w, c->alarm_pct);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "diag_pressure_low");
+    irr_json_w_int(w, c->diag_pressure_low);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "diag_pressure_high");
+    irr_json_w_int(w, c->diag_pressure_high);
+    irr_json_w_obj_end(w);
+}
+
+static void handle_config_vc_get(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    char buf[8192];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "vcs");
+    irr_json_w_array_begin(&w);
+    bool first = true;
+    for (uint8_t i = 0; i < IRR_WC_MAX_VC_CONFIG; i++) {
+        if (!g_vc_config[i].present) {
+            continue;
+        }
+        if (!first) {
+            irr_json_w_comma(&w);
+        }
+        first = false;
+        vc_config_write_entry(&w, &g_vc_config[i]);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_config_vc_post(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    char serial[16];
+    serial[0] = '\0';
+    bool have_serial = false, have_gain = false, have_offset = false,
+         have_cycles = false, have_open = false, have_tol = false,
+         have_alarm = false, have_low = false, have_high = false;
+    int64_t gain = 0, offset = 0, cycles = 0, open_us = 0, tol = 0, alarm = 0,
+            low = 0, high = 0;
+
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "serial") == 0) {
+            if (!irr_json_read_string(&r, serial, sizeof(serial))) {
+                bad_request(resp);
+                return;
+            }
+            have_serial = true;
+        } else if (strcmp(key, "calib_gain") == 0) {
+            if (!irr_json_read_int(&r, &gain)) { bad_request(resp); return; }
+            have_gain = true;
+        } else if (strcmp(key, "calib_offset") == 0) {
+            if (!irr_json_read_int(&r, &offset)) { bad_request(resp); return; }
+            have_offset = true;
+        } else if (strcmp(key, "valve_cycles") == 0) {
+            if (!irr_json_read_int(&r, &cycles)) { bad_request(resp); return; }
+            have_cycles = true;
+        } else if (strcmp(key, "valve_open_us") == 0) {
+            if (!irr_json_read_int(&r, &open_us)) { bad_request(resp); return; }
+            have_open = true;
+        } else if (strcmp(key, "tolerance_pct") == 0) {
+            if (!irr_json_read_int(&r, &tol)) { bad_request(resp); return; }
+            have_tol = true;
+        } else if (strcmp(key, "alarm_pct") == 0) {
+            if (!irr_json_read_int(&r, &alarm)) { bad_request(resp); return; }
+            have_alarm = true;
+        } else if (strcmp(key, "diag_pressure_low") == 0) {
+            if (!irr_json_read_int(&r, &low)) { bad_request(resp); return; }
+            have_low = true;
+        } else if (strcmp(key, "diag_pressure_high") == 0) {
+            if (!irr_json_read_int(&r, &high)) { bad_request(resp); return; }
+            have_high = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    if (!have_serial || serial[0] == '\0') {
+        bad_request(resp);
+        return;
+    }
+    if (!vc_config_serial_known(serial)) {
+        not_found(resp);
+        return;
+    }
+    if (have_gain && gain <= 0) {
+        bad_request(resp);
+        return;
+    }
+    if (have_tol && (tol < 0 || tol > 100)) {
+        bad_request(resp);
+        return;
+    }
+    if (have_alarm && (alarm < 0 || alarm > 100)) {
+        bad_request(resp);
+        return;
+    }
+    if (have_cycles && cycles < 0) {
+        bad_request(resp);
+        return;
+    }
+    if (have_low && low < 0) {
+        bad_request(resp);
+        return;
+    }
+    if (have_high && high < 0) {
+        bad_request(resp);
+        return;
+    }
+
+    irr_wc_vc_config_t *existing = vc_config_find(serial);
+    int32_t new_low = have_low ? (int32_t)low : (existing ? existing->diag_pressure_low : 0);
+    int32_t new_high = have_high ? (int32_t)high : (existing ? existing->diag_pressure_high : 0);
+    if (new_low > new_high) {
+        bad_request(resp);
+        return;
+    }
+
+    irr_wc_vc_config_t *c = vc_config_upsert(serial);
+    if (c == NULL) {
+        internal_error(resp);
+        return;
+    }
+    if (have_gain) {
+        c->calib_gain = (int32_t)gain;
+    }
+    if (have_offset) {
+        c->calib_offset = (int32_t)offset;
+    }
+    if (have_cycles) {
+        c->valve_cycles = (uint32_t)cycles;
+    }
+    if (have_open) {
+        c->valve_open_us = open_us;
+    }
+    if (have_tol) {
+        c->tolerance_pct = (int32_t)tol;
+    }
+    if (have_alarm) {
+        c->alarm_pct = (int32_t)alarm;
+    }
+    if (have_low) {
+        c->diag_pressure_low = (int32_t)low;
+    }
+    if (have_high) {
+        c->diag_pressure_high = (int32_t)high;
+    }
+
+    char buf[1024];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    vc_config_write_entry(&w, c);
+    respond_json_body(resp, 200, &w);
+}
+
 static void handle_config_zones(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
-    irr_http_respond_json(resp, 200, "{\"configured\":false,\"zones\":[]}",
-                          strlen("{\"configured\":false,\"zones\":[]}"));
+    irr_wc_topology_t topo;
+    if (!wc_read_topology(&topo)) {
+        irr_http_respond_json(resp, 200, "{\"configured\":false,\"zones\":[]}",
+                              strlen("{\"configured\":false,\"zones\":[]}"));
+        return;
+    }
+
+    char buf[8192];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "configured");
+    irr_json_w_bool(&w, topo.configured);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "zones");
+    irr_json_w_array_begin(&w);
+    for (uint8_t li = 0; li < topo.line_count; li++) {
+        if (li != 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "id");
+        irr_json_w_uint(&w, topo.lines[li].id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "vcs");
+        irr_json_w_array_begin(&w);
+        for (uint8_t vi = 0; vi < topo.lines[li].vc_count; vi++) {
+            if (vi != 0u) {
+                irr_json_w_comma(&w);
+            }
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_uint(&w, topo.lines[li].vcs[vi].id);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "serial");
+            irr_json_w_string(&w, topo.lines[li].vcs[vi].serial);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "online");
+            irr_json_w_bool(&w, topo.lines[li].vcs[vi].online);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "open");
+            irr_json_w_bool(&w, topo.lines[li].vcs[vi].open);
+            irr_json_w_obj_end(&w);
+        }
+        irr_json_w_array_end(&w);
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_history_usage(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    int64_t total_ml = 0;
+    uint32_t count = 0;
+    int32_t min_ml = 0, max_ml = 0;
+
+    uint32_t n = irr_history_count(hist());
+    for (uint32_t i = 0; i < n; i++) {
+        irr_history_sample_t s;
+        if (irr_history_sample(hist(), i, &s) != IRR_HISTORY_OK) {
+            continue;
+        }
+        if (s.channel != IRR_HISTORY_CH_WATERING) {
+            continue;
+        }
+        if ((s.flags & IRR_HISTORY_FLAG_SAMPLE_VALID) == 0u) {
+            continue;
+        }
+        total_ml += s.value;
+        if (count == 0u) {
+            min_ml = s.value;
+            max_ml = s.value;
+        } else {
+            if (s.value < min_ml) {
+                min_ml = s.value;
+            }
+            if (s.value > max_ml) {
+                max_ml = s.value;
+            }
+        }
+        count++;
+    }
+
+    char buf[256];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "total_ml");
+    irr_json_w_int(&w, total_ml);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "count");
+    irr_json_w_uint(&w, count);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "min_ml");
+    irr_json_w_int(&w, min_ml);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "max_ml");
+    irr_json_w_int(&w, max_ml);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "mean_ml");
+    irr_json_w_int(&w, count == 0u ? 0 : (total_ml / (int64_t)count));
+    irr_json_w_obj_end(&w);
+    respond_json_body(resp, 200, &w);
 }
 
 static void handle_history_logs(const irr_http_request_t *req, irr_http_response_t *resp)
@@ -1332,12 +2107,143 @@ static void handle_history_export(const irr_http_request_t *req, irr_http_respon
                      (const uint8_t *)w.buf, w.len);
 }
 
+/* ---- maintenance ------------------------------------------------------ */
+
+static const char *maint_op_str(irr_maint_op_t op)
+{
+    switch (op) {
+    case IRR_MAINT_OP_FILL:
+        return "fill";
+    case IRR_MAINT_OP_BLOWOUT:
+        return "blowout";
+    default:
+        return "none";
+    }
+}
+
+static void handle_maintenance_get(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    char buf[512];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "capacity_ul");
+    irr_json_w_uint(&w, g_maint.capacity_ul);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "available_ul");
+    irr_json_w_uint(&w, g_maint.available_ul);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "commissioned_ul");
+    irr_json_w_uint(&w, g_maint.commissioned_ul);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "op");
+    irr_json_w_string(&w, maint_op_str(g_maint.op));
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "op_applied_ul");
+    irr_json_w_uint(&w, g_maint.op_applied_ul);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "op_limit_ul");
+    irr_json_w_uint(&w, g_maint.op_limit_ul);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "ready_for_power_off");
+    irr_json_w_bool(&w, g_maint.ready_for_power_off);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "empty_tank_fault");
+    irr_json_w_bool(&w, g_maint.empty_tank_fault);
+    irr_json_w_obj_end(&w);
+    respond_json_body(resp, 200, &w);
+}
+
+/* Read a required positive volume_ml from the JSON body; returns -1 on error. */
+static int64_t maint_read_volume_ml(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    bool have = false;
+    int64_t ml = 0;
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return -1;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "volume_ml") == 0) {
+            if (!irr_json_read_int(&r, &ml)) {
+                bad_request(resp);
+                return -1;
+            }
+            have = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return -1;
+    }
+    if (!have || ml <= 0) {
+        bad_request(resp);
+        return -1;
+    }
+    return ml;
+}
+
+static void handle_maintenance_fill(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    int64_t ml = maint_read_volume_ml(req, resp);
+    if (ml < 0) {
+        return;
+    }
+    uint64_t ul = (uint64_t)ml * 1000u;
+    if (!irr_maint_begin(&g_maint, IRR_MAINT_OP_FILL, ul)) {
+        irr_http_respond_json(resp, 409, "{\"error\":\"busy\"}", 17);
+        return;
+    }
+    (void)irr_maint_apply(&g_maint, ul);
+    irr_maint_end(&g_maint);
+    handle_maintenance_get(req, resp);
+}
+
+static void handle_maintenance_blowout(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    int64_t ml = maint_read_volume_ml(req, resp);
+    if (ml < 0) {
+        return;
+    }
+    uint64_t ul = (uint64_t)ml * 1000u;
+    if (!irr_maint_begin(&g_maint, IRR_MAINT_OP_BLOWOUT, ul)) {
+        irr_http_respond_json(resp, 409, "{\"error\":\"busy\"}", 17);
+        return;
+    }
+    (void)irr_maint_apply(&g_maint, ul);
+    irr_maint_end(&g_maint);
+    handle_maintenance_get(req, resp);
+}
+
+static void handle_maintenance_load(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    int64_t ml = maint_read_volume_ml(req, resp);
+    if (ml < 0) {
+        return;
+    }
+    uint64_t ul = (uint64_t)ml * 1000u;
+    if (!irr_tank_refill(&g_maint, ul)) {
+        bad_request(resp);
+        return;
+    }
+    handle_maintenance_get(req, resp);
+}
+
 /* ---- route table ------------------------------------------------------ */
 
 static const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/status", handle_status},
     {"GET", "/api/v1/devices", handle_devices},
+    {"GET", "/api/v1/network", handle_network},
     {"GET", "/api/v1/telemetry/current", handle_telemetry_current},
+    {"GET", "/api/v1/telemetry/devices", handle_telemetry_devices},
+    {"GET", "/api/v1/watering/status", handle_watering_status},
     {"GET", "/api/v1/control", handle_control},
     {"POST", "/api/v1/control/mode", handle_control_mode},
     {"POST", "/api/v1/control/pump", handle_control_pump},
@@ -1348,13 +2254,20 @@ static const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/config/schedule", handle_config_schedule_post},
     {"GET", "/api/v1/config/lanes", handle_config_lanes_get},
     {"POST", "/api/v1/config/lanes", handle_config_lanes_post},
+    {"GET", "/api/v1/config/vc", handle_config_vc_get},
+    {"POST", "/api/v1/config/vc", handle_config_vc_post},
     {"GET", "/api/v1/config/zones", handle_config_zones},
+    {"GET", "/api/v1/maintenance", handle_maintenance_get},
+    {"POST", "/api/v1/maintenance/fill", handle_maintenance_fill},
+    {"POST", "/api/v1/maintenance/blowout", handle_maintenance_blowout},
+    {"POST", "/api/v1/maintenance/load", handle_maintenance_load},
     {"POST", "/api/v1/check-runs", handle_checkrun_start},
     {"GET", "/api/v1/check-runs", handle_checkrun_list},
     {"POST", "/api/v1/check-runs/cancel", handle_checkrun_cancel},
     {"GET", "/api/v1/history/telemetry", handle_telemetry},
     {"GET", "/api/v1/history/logs", handle_history_logs},
     {"GET", "/api/v1/history/export", handle_history_export},
+    {"GET", "/api/v1/history/usage", handle_history_usage},
     {"POST", "/api/v1/updates/begin", handle_update_begin},
     {"POST", "/api/v1/updates/chunk", handle_update_chunk},
     {"POST", "/api/v1/updates/activate", handle_update_activate},

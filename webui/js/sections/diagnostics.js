@@ -5,15 +5,16 @@ let diagnosticsRun = null;
 async function loadDiagnostics() {
   const el = document.getElementById("diagnostics-content");
   try {
-    const [status, devices, checkrun, events] = await Promise.all([
+    const [status, devices, checkrun, events, telemetryDevices] = await Promise.all([
       getJson("/status"),
       getJson("/devices"),
       getJson("/check-runs"),
       getJson("/history/logs?channel=event&limit=20"),
+      getJson("/telemetry/devices"),
     ]);
     diagnosticsRun = checkrun;
     setState({ checkrun: checkrun, devices: devices });
-    renderDiagnostics(el, { status, devices, checkrun, events });
+    renderDiagnostics(el, { status, devices, checkrun, events, telemetryDevices });
   } catch (e) {
     el.innerHTML = "";
     el.appendChild(errorText(e));
@@ -44,6 +45,33 @@ function renderDiagnostics(el, data) {
   }
   health.appendChild(ul);
   el.appendChild(health);
+
+  /* Per-device sensor readings. */
+  const sensors = document.createElement("div");
+  sensors.className = "panel";
+  const sensorsTitle = document.createElement("h3");
+  sensorsTitle.textContent = t("diagnostics_sensors");
+  sensors.appendChild(sensorsTitle);
+  const sensorList = document.createElement("ul");
+  for (const vc of (data.telemetryDevices && data.telemetryDevices.devices) || []) {
+    const li = document.createElement("li");
+    const parts = [
+      vc.serial,
+      t("sensor_light") + ": " + (vc.valid && vc.valid.light ? vc.light_lux + " lx" : t("status_unavailable")),
+      t("sensor_temp") + ": " + (vc.valid && vc.valid.temp ? (vc.temp_mc / 1000).toFixed(2) + " \u00b0C" : t("status_unavailable")),
+      t("sensor_moisture") + ": " + (vc.valid && vc.valid.moisture ? vc.moisture_pct + "%" : t("status_unavailable")),
+      t("sensor_pressure") + ": " + (vc.valid && vc.valid.pressure ? vc.pressure_pa + " Pa" : t("status_unavailable")),
+    ];
+    li.textContent = parts.join(" \u2014 ");
+    sensorList.appendChild(li);
+  }
+  if (!(data.telemetryDevices && data.telemetryDevices.devices || []).length) {
+    const empty = document.createElement("li");
+    empty.textContent = t("log_no_entries");
+    sensorList.appendChild(empty);
+  }
+  sensors.appendChild(sensorList);
+  el.appendChild(sensors);
 
   /* Check-run controls. */
   const run = document.createElement("div");

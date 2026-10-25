@@ -5,14 +5,29 @@ HTTP/1.1, strict on bodies/headers, with bounded buffers. Mutations return
 operation state; malformed input returns `400 {"error":"bad_request"}`; unknown
 routes return `404 {"error":"not_found"}`. SSE is chunked `text/event-stream`.
 
-## 1. WC product API — `wc_server` (default port 8080)
+## 1. WC product API — `sim_wc_server` (default port 8080)
 
 Backed by the real S12–S16 primitives (`check_run_c_api`, `query`, `update`).
+When the host bridge is active (the merged `sim_wc_server`), the physical/observed
+`pump` and `valves` fields are projected from the simulator topology, and their
+`POST` mutations (`/control/pump`, `/control/valves`) forward to the simulator.
+The projected field mapping is in §2.
 
 ### Status / devices
 
 - `GET /api/v1/status` → `{"ok":true,"state":"ready","time_valid":true,"degraded":false}`
-- `GET /api/v1/devices` → `{"devices":[{"id":"ccu","online":true}, ...]}`
+- `GET /api/v1/devices` → with the host bridge active:
+  `{"devices":[{"id":"pc","serial":"PC-0001","online":true}, ...],
+   "found":{"pc":N,"vc":M}}` (real discovered PCs/VCs; `online` is never fabricated).
+  Without a source the unchanged stub
+  `{"devices":[{"id":"ccu","online":true},{"id":"pc","online":true},
+   {"id":"vc","online":true},{"id":"psu","online":true}]}` is returned.
+- `GET /api/v1/network` → `{"bus":"ok|degraded|fault","pc_count":N,"vc_count":M,
+   "pcs":[{"id","serial","online","address"},...],
+   "vcs":[{"id","serial","line","online","open","address"},...]}`.
+  `bus` = `fault` when the WC `rs485` fault is set, else `degraded` when any
+  node is offline, else `ok`. Without a source the stub
+  `{"bus":"fault","pc_count":0,"vc_count":0,"pcs":[],"vcs":[]}` is returned.
 
 ### Telemetry / control
 
@@ -23,8 +38,15 @@ the path).
 
 - `GET /api/v1/telemetry/current` →
   `{"uptime_s":<n>,"battery_pct":<n|null>,"flow_ml_min":<n|null>,
-   "capacity_pct":<n|null>,"valid":{"battery":bool,"flow":bool,"capacity":bool}}`.
-  Any reading the host cannot report is `null` (never a fabricated `0`).
+   "capacity_pct":<n|null>,"capacity_ml":<n|null>,"water_ml":<n|null>,
+   "valid":{"battery":bool,"flow":bool,"capacity":bool}}`.
+   Any reading the host cannot report is `null` (never a fabricated `0`).
+- `GET /api/v1/telemetry/devices` → per-VC sensor snapshot:
+  `{"devices":[{"serial":"VC-0001","pc":1,"line":1,"online":true,
+   "light_lux":<n|null>,"temp_mc":<n|null>,"moisture_pct":<n|null>,
+   "pressure_pa":<n|null>,
+   "valid":{"light":bool,"temp":bool,"moisture":bool,"pressure":bool}}, ...]}`.
+  Without a source the stub `{"devices":[]}` is returned.
 - `GET /api/v1/control` →
   `{"mode":"auto|slave|test","pump":{"running":bool,"available":bool},
    "valves":[{"id":<n>,"open":bool,"available":bool}]}`.
@@ -50,15 +72,49 @@ the path).
   ≥ 1 → `200` full object or `400`.
 - `GET /api/v1/config/lanes` →
   `{"lanes":[{"id":<n>,"valve":"V01"..,"volume_ml":<n>,"time":"HH:MM","status":"ok|partial|full"}]}`.
+  With the host bridge active, lanes are derived one per discovered network
+  (read-only); without a source the WC-local stub lanes are returned.
 - `POST /api/v1/config/lanes` — body `{"id":<n>,"volume_ml":<n>,"time":"HH:MM"}`; `id` is
   required; `volume_ml` > 0 and `time` parse per `HH:MM` → `200` updated lane, `400`
   malformed, `404` unknown lane id.
-- `GET /api/v1/config/zones` → `{"configured":false,"zones":[]}` (read-only stub;
-  full zone editing is out of scope).
+- `GET /api/v1/config/zones` → read-only network/VC tree. With the host bridge
+  active the WC runs an RS-485 discovery search over the simulated bus and
+  reports the result: `{"configured":true,"zones":[{"id":<line 1..4>,
+  "vcs":[{"id":<n>,"serial":"VC-%04d","online":bool,"open":bool},…]},…]}`.
+  `open` is the real VC valve state driven by OPEN/CLOSE commands over the bus.
+  Without a source registered the unchanged stub `{"configured":false,
+  "zones":[]}` is returned (full zone editing remains out of scope).
+- `GET /api/v1/config/vc` → per-VC configuration (bounded store, ≤ 32 entries,
+  keyed by serial): `{"vcs":[{"serial","calib_gain","calib_offset",
+  "valve_cycles","valve_open_us","tolerance_pct","alarm_pct",
+  "diag_pressure_low","diag_pressure_high"}, …]}`.
+- `POST /api/v1/config/vc` — subset-patch, `serial` required in the body; any
+  subset of the other fields updates the entry (missing keys keep their value).
+  Validation: `calib_gain` > 0; `tolerance_pct`/`alarm_pct` 0..100;
+  `diag_pressure_low` ≤ `diag_pressure_high`; `valve_cycles` ≥ 0 →
+  `200` full entry, `400` malformed. With a source registered, a `serial` not
+  among the discovered VCs → `404`.
+
+### Maintenance (fill / blow-out / load)
+
+- `GET /api/v1/maintenance` →
+  `{"capacity_ul":<n>,"available_ul":<n>,"commissioned_ul":<n>,"op":"none|fill|blowout",
+  "op_applied_ul":<n>,"op_limit_ul":<n>,"ready_for_power_off":bool,"empty_tank_fault":bool}`.
+- `POST /api/v1/maintenance/fill` — body `{"volume_ml":<n>}` → bounded fill
+  (`irr_maint_begin/apply/end`), `200` state, `400` malformed, `409` busy.
+- `POST /api/v1/maintenance/blowout` — body `{"volume_ml":<n>}` → bounded blow-out.
+- `POST /api/v1/maintenance/load` — body `{"volume_ml":<n>}` → tank refill
+  (`irr_tank_refill`).
+
+### Watering run state
+
+- `GET /api/v1/watering/status` → `{"active":bool,"accounted_ul":<n>,"entries":<n>,
+  "schedules_claimed":<n>,"doses_released":<n>}`. With the host bridge active it
+  reflects the live `WateringLoop`; without a source the zeroed stub is returned.
 
 ### History / logs / export
 
-- `GET /api/v1/history/logs?channel=telemetry|event|checkrun|any&start=<s>&end=<s>&cursor=<n>&limit=<n>`
+- `GET /api/v1/history/logs?channel=telemetry|event|checkrun|watering|any&start=<s>&end=<s>&cursor=<n>&limit=<n>`
   → `{"entries":[{"seq","channel","ts_epoch","value","time_valid"}],"next_cursor":<n|null>}`.
   `limit` defaults 16 and is clamped to ≤ 64; `limit=0` → `400`. `next_cursor` is `null`
   when the range is exhausted (the frontend stops paging on `null`).
@@ -67,6 +123,9 @@ the path).
   (`seq,channel,ts,value,valid\n`) or `application/json` (array of entries). An
   unsupported `format` → `400`. A true streaming exporter is deferred with the real
   SD-backed history.
+- `GET /api/v1/history/usage` → water-usage aggregation over the retained
+  `watering`-channel records: `{"total_ml":<n>,"count":<n>,"min_ml":<n>,
+  "max_ml":<n>,"mean_ml":<n>}`.
 
 ### SSE
 
@@ -105,9 +164,40 @@ the path).
 - `GET /api/v1/events` — `text/event-stream`; emits `event: snapshot` carrying the
   full current state on (re)connect.
 
-## 2. Simulator API — `sim_server` (default port 8081)
+## 2. Simulator API — `sim_wc_server` (default port 8081)
 
 Host-only; ground truth is separate from the WC listener.
+
+### Sim ↔ WC bridge (S27/S29)
+
+The merged server registers `irr_sim_api_world_read/set_pump/set_valve/read_topology`
+as the WC world source, so the two listeners share one in-memory model. The WC
+host model's physical/observed fields are projected from `SimTopology` as:
+
+| WC field | Source from `SimTopology` |
+| --- | --- |
+| `capacity_pct` / `capacity_valid` | `wc.tank_water_ml*100 / wc.tank_capacity_ml` clamped 0..100; valid iff capacity > 0 |
+| `pump.running` | `pcs[0].pump_on` |
+| `pump.available` | `!pcs[0].fault_pump` |
+| `valves[i].open` | `pcs[0].lines[i].valve_open` |
+| `valves[i].available` | `!pcs[0].lines[i].fault_break` |
+| `degraded` | any WC peripheral fault, any PC fault, or any line `fault_break` |
+
+`battery_pct`, `flow_ml_min` and `uptime_s` are not projected and keep their WC
+stub values. The bridge adds no new HTTP routes: WC `POST /control/pump` and
+`POST /control/valves` (POST-only, identifiers in the JSON body, no path
+parameters) forward to the simulator.
+
+The VC inventory is no longer a direct projection (S29): the simulator runs one
+real `irr_vc_t` core per topology VC on a simulated RS-485 bus
+(`sim/world/rs485_network.{h,cpp}`), and the WC learns them by broadcasting a
+discovery `HELLO` and collecting each VC's `HELLO_ACK` serial
+(`irr_discovery_assign` then assigns addresses). `read_topology` returns that
+discovery-derived snapshot (id, serial, `online`, `open`), which feeds
+`GET /config/zones`; the WC derives `GET /config/lanes` one-lane-per-network.
+WC→VC OPEN/CLOSE travel over the bus as link frames and drive the real VC valve
+state (`open`). VC serials are unique `VC-%04d` assigned by `nextVcSerial` on
+`/topology/vc/add` (max+1, never reusing a live serial; removals leave gaps).
 
 - `GET /api/v1/world` → `{"tank_l":<ml>,"outflow_ml":<n>,"pulses":<n>,"residual_ml":<n>}`
 - `POST /api/v1/world` — `{"tank_add_l":<ml>}` (model edit) → `{"ok":true}`

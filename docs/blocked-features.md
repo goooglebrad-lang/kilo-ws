@@ -18,6 +18,7 @@ could not be verified or implemented honestly, rather than fabricating success.
 | CCU FreeRTOS + lwIP + Pico SDK | RP2350 needs Pico SDK boot stage 2 and TrustZone setup; the S02 skeleton is a non-FreeRTOS memory-region placeholder | CCU networking step (S02 item 4 compile-level prototype) |
 | STM32 LL peripheral drivers | Skeletons use self-contained startup; portable controller cores compile but no LL GPIO/UART/I2C/TIM driver is wired to real pins | deferred to hardware bring-up |
 | Real bootloader flash | Only a reserved 16 KiB region is allocated; recovery loader bring-up is a deployment gate | deferred per plan 7.2 |
+| Tank fullness raw source (PC `LEVEL` sensor) | The WC `capacity_pct`/`capacity_ml`/`water_ml` are projected from `SimTopology.wc.tank_*_ml` (a modeling simplification); the raw source per `pc.md:15` is the PC `LEVEL` sensor over RS-485, and empty-tank is also derived from the flow-meter count (`pc.md:86`) | follow-up (D6 in `plans/wc-webui-implementation-plan.md`) |
 
 ## Unsupported-driver policy
 

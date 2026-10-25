@@ -27,7 +27,7 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 | `irr_wc_psu` | C++17 | `psu_controller` |
 | `irr_wc_api` | C11 | `wc/api/wc_api.c` (links `irr_wc_ccu` for the C bridge) |
 | `irr_host` | C | `sim/core/engine.c` |
-| `irr_sim` | C++17 | `sim/world/*`, `sim/scenario/*` (links yaml-cpp) |
+| `irr_sim` | C++17 | `sim/world/*` (incl. `wc_projection.cpp`), `sim/scenario/*` (links yaml-cpp) |
 | `irr_sim_api` | C++17 | `sim/api/sim_api.cpp` |
 | `irr_host_net` | C | `hal/host/socket.c` (host-only POSIX) |
 | `irr_hal_host` / `irr_hal_mcu` | interface | include-dir + `irr_shared_c` |
@@ -36,8 +36,7 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 
 | Target | Type | Notes |
 | --- | --- | --- |
-| `wc_server` | host | WC `/api/v1` server (port 8080) |
-| `sim_server` | host | simulator `/api/v1` server (port 8081) |
+| `sim_wc_server` | host | merged WC (8080) + simulator (8081) server, single-threaded `select()` loop |
 | `irrigation-sim` | host | headless YAML scenario runner |
 | `pc`, `vc`, `wc_psu`, `wc_ccu` | cross | target ELFs (see below) |
 

@@ -66,6 +66,15 @@ size_t irr_msg_payload_size(irr_msg_type_t type)
         return 4; /* seq */
     case IRR_MSG_TELEMETRY:
         return 4 + 4 + 4 + 8 + 1; /* device_id, value, scale, timestamp, quality */
+    case IRR_MSG_HELLO:
+    case IRR_MSG_OPEN:
+    case IRR_MSG_CLOSE:
+    case IRR_MSG_STATUS:
+        return 0;
+    case IRR_MSG_HELLO_ACK:
+        return 4 + 1; /* serial + role */
+    case IRR_MSG_STATUS_ACK:
+        return 1; /* open */
     default:
         return 0;
     }
@@ -91,6 +100,18 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
         put_i64(p + 12, msg->u.telemetry.timestamp_us);
         put_u8(p + 20, msg->u.telemetry.quality);
         return 21;
+    case IRR_MSG_HELLO:
+    case IRR_MSG_OPEN:
+    case IRR_MSG_CLOSE:
+    case IRR_MSG_STATUS:
+        return 0;
+    case IRR_MSG_HELLO_ACK:
+        put_u32(p, msg->u.hello_ack.serial);
+        put_u8(p + 4, msg->u.hello_ack.role);
+        return 5;
+    case IRR_MSG_STATUS_ACK:
+        put_u8(p, msg->u.status_ack.open ? 1u : 0u);
+        return 1;
     default:
         return 0;
     }
@@ -99,7 +120,7 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
 irr_codec_status_t irr_msg_pack(const irr_msg_t *msg, uint8_t *buf,
                                 size_t buf_size, size_t *out_len)
 {
-    if (msg->type < 0 || msg->type >= IRR_MSG_COUNT) {
+    if (msg->type >= IRR_MSG_COUNT) {
         return IRR_CODEC_ERR_UNKNOWN_TYPE;
     }
 
@@ -138,6 +159,18 @@ static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
         msg->u.telemetry.scale = get_i32(p + 8);
         msg->u.telemetry.timestamp_us = get_i64(p + 12);
         msg->u.telemetry.quality = get_u8(p + 20);
+        return IRR_CODEC_OK;
+    case IRR_MSG_HELLO:
+    case IRR_MSG_OPEN:
+    case IRR_MSG_CLOSE:
+    case IRR_MSG_STATUS:
+        return IRR_CODEC_OK;
+    case IRR_MSG_HELLO_ACK:
+        msg->u.hello_ack.serial = get_u32(p);
+        msg->u.hello_ack.role = get_u8(p + 4);
+        return IRR_CODEC_OK;
+    case IRR_MSG_STATUS_ACK:
+        msg->u.status_ack.open = get_u8(p) != 0u;
         return IRR_CODEC_OK;
     default:
         return IRR_CODEC_ERR_UNKNOWN_TYPE;

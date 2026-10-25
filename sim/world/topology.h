@@ -91,6 +91,10 @@ VcState *addVc(LineState &line);
 /* Remove a VC by 1-based id and renumber the remainder to 1..n. */
 bool removeVc(LineState &line, int vcId);
 
+/* Next unique VC serial suffix (VC-%04d): max existing numeric suffix + 1,
+ * minimum 1. Never reuses a live serial (removals leave gaps). */
+int nextVcSerial(const SimTopology &topo);
+
 } /* namespace irr */
 
 #endif /* IRR_SIM_WORLD_TOPOLOGY_H */

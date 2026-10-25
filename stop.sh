@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop the Web UI servers started by start.sh.
+# Stop the merged Web UI server started by start.sh.
 set -uo pipefail
 
 cd "$(dirname "$0")"
@@ -29,5 +29,4 @@ stop_one() {
     rm -f "$pidfile"
 }
 
-stop_one wc_server
-stop_one sim_server
+stop_one sim_wc_server

@@ -180,6 +180,9 @@ static inline uint8_t wc_channel_from_str(const char *s)
     if (strcmp(s, "checkrun") == 0) {
         return IRR_HISTORY_CH_CHECKRUN;
     }
+    if (strcmp(s, "watering") == 0) {
+        return IRR_HISTORY_CH_WATERING;
+    }
     return IRR_QUERY_CHANNEL_ANY;
 }
 
@@ -192,6 +195,8 @@ static inline const char *wc_channel_str(uint8_t ch)
         return "event";
     case IRR_HISTORY_CH_CHECKRUN:
         return "checkrun";
+    case IRR_HISTORY_CH_WATERING:
+        return "watering";
     default:
         return "unknown";
     }

@@ -204,6 +204,8 @@ static void test_telemetry_current(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"battery_pct\":68"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"flow_ml_min\":750"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_pct\":92"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_ml\":50000"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"water_ml\":46000"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"valid\":{\"battery\":true"));
 }
 
@@ -333,6 +335,35 @@ static void test_config_lanes_notfound(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
 }
 
+static void test_config_vc_roundtrip(void)
+{
+    uint8_t out[2048];
+    size_t n = post_json("/api/v1/config/vc",
+                         "{\"serial\":\"VC-0001\",\"tolerance_pct\":15}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"serial\":\"VC-0001\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"tolerance_pct\":15"));
+
+    n = request("GET /api/v1/config/vc HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"serial\":\"VC-0001\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"tolerance_pct\":15"));
+}
+
+static void test_config_vc_invalid(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/config/vc",
+                         "{\"serial\":\"VC-0001\",\"tolerance_pct\":101}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+
+    /* Missing serial -> 400. */
+    n = post_json("/api/v1/config/vc", "{\"tolerance_pct\":10}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
 static void test_config_zones(void)
 {
     uint8_t out[512];
@@ -340,6 +371,37 @@ static void test_config_zones(void)
                        out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"configured\":false"));
+}
+
+static void test_network_stub(void)
+{
+    uint8_t out[1024];
+    size_t n = request("GET /api/v1/network HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"bus\":\"fault\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pc_count\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"vc_count\":0"));
+}
+
+static void test_devices_stub(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/devices HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":\"ccu\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"online\":true"));
+}
+
+static void test_telemetry_devices_stub(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/telemetry/devices HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"devices\":[]"));
 }
 
 static void test_history_logs_pagination(void)
@@ -384,6 +446,41 @@ static void test_history_export_invalid_format(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
 }
 
+static void test_history_usage(void)
+{
+    uint8_t out[512];
+    size_t n = request("GET /api/v1/history/usage HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":50"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"min_ml\":20"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"max_ml\":30"));
+}
+
+static void test_maintenance_lifecycle(void)
+{
+    uint8_t out[1024];
+    size_t n = request("GET /api/v1/maintenance HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"op\":\"none\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_ul\":50000000"));
+
+    n = post_json("/api/v1/maintenance/fill", "{\"volume_ml\":100}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+
+    n = post_json("/api/v1/maintenance/blowout", "{\"volume_ml\":50}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+
+    n = post_json("/api/v1/maintenance/load", "{\"volume_ml\":100}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+
+    /* Missing volume -> 400. */
+    n = post_json("/api/v1/maintenance/fill", "{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -395,6 +492,9 @@ int main(void)
     irr_wc_api_append_telemetry(1099, 30, (uint8_t)(0x01u | 0x02u));
     irr_wc_api_append_telemetry(1100, 40, (uint8_t)(0x01u | 0x02u));
     irr_wc_api_append_telemetry(1150, 60, (uint8_t)(0x01u | 0x02u));
+
+    irr_wc_api_append_watering(2000, 20, (uint8_t)(0x01u | 0x02u));
+    irr_wc_api_append_watering(2050, 30, (uint8_t)(0x01u | 0x02u));
 
     pthread_t tid;
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&tid, NULL, server_thread, NULL));
@@ -421,10 +521,17 @@ int main(void)
     RUN_TEST(test_config_lanes_roundtrip);
     RUN_TEST(test_config_lanes_notfound);
     RUN_TEST(test_config_zones);
+    RUN_TEST(test_config_vc_roundtrip);
+    RUN_TEST(test_config_vc_invalid);
+    RUN_TEST(test_network_stub);
+    RUN_TEST(test_devices_stub);
+    RUN_TEST(test_telemetry_devices_stub);
     RUN_TEST(test_history_logs_pagination);
     RUN_TEST(test_history_logs_limit_zero);
     RUN_TEST(test_history_export_json);
     RUN_TEST(test_history_export_invalid_format);
+    RUN_TEST(test_history_usage);
+    RUN_TEST(test_maintenance_lifecycle);
 
     return UNITY_END();
 }

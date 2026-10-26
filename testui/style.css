@@ -44,8 +44,20 @@ h1 {
   font-size: 0.85rem;
 }
 
-#engine-status {
+#sim-clock-field {
   margin-left: auto;
+}
+
+#sim-clock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.clock-label {
+  color: #666;
+}
+
+#engine-status {
   font-size: 0.8rem;
   color: #666;
 }

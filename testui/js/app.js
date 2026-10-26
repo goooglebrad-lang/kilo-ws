@@ -37,9 +37,22 @@ async function poll() {
   }
 }
 
+function renderSimClock(nowUs) {
+  const el = document.getElementById("sim-clock");
+  if (!el) {
+    return;
+  }
+  const d = new Date(Math.floor(nowUs / 1000));
+  const pad = (n, w) => String(n).padStart(w, "0");
+  el.textContent =
+    d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1, 2) + "-" + pad(d.getUTCDate(), 2) +
+    " " + pad(d.getUTCHours(), 2) + ":" + pad(d.getUTCMinutes(), 2) + ":" + pad(d.getUTCSeconds(), 2);
+}
+
 async function loadEngine() {
   try {
     const j = await getJson("/engine");
+    renderSimClock(j.now_us);
     const el = document.getElementById("engine-status");
     if (el) {
       el.textContent = "paused: " + j.paused + " \u00b7 steps: " + j.steps +
@@ -129,6 +142,7 @@ function boot() {
   refresh();
   loadEngine();
   setInterval(poll, 1000);
+  setInterval(loadEngine, 1000);
 }
 
 boot();

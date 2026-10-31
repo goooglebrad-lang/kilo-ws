@@ -34,6 +34,8 @@
 #include "shared/comm/master_runtime.h"
 #include "shared/comm/message.h"
 
+const irr_uart_driver_t *irr_platform_uart_driver(void);
+
 extern int irr_wc_coordinator_selfcheck(void);
 extern int irr_check_coordinator_selfcheck(void);
 extern int irr_history_selfcheck(void);
@@ -41,11 +43,6 @@ extern int irr_query_selfcheck(void);
 extern int irr_persist_selfcheck(void);
 extern int irr_hash_selfcheck(void);
 extern int irr_update_selfcheck(void);
-
-__attribute__((weak)) const irr_uart_driver_t *irr_platform_uart_driver(void)
-{
-    return NULL;
-}
 
 /* Config-from-flash seam: true when durable config was loaded and validated.
  * Provided by the flash driver at hardware bring-up; weak default fails open
@@ -111,7 +108,21 @@ static void discover_and_commission(irr_master_t *master)
     }
 }
 
-static void ccu_main_task(__unused void *params)
+/* ------------------------------------------------------------------------- */
+/* CCU task set (S39, Phase C)                                               */
+/*                                                                           */
+/* Four tasks share the portable runtime. The bus master is real; the other   */
+/* three are compile-level images with explicit "not wired" status because    */
+/* the HTTP bind (WiFi credentials), PSU UART protocol and storage medium are */
+/* hardware gates. They never report fabricated success.                     */
+/* ------------------------------------------------------------------------- */
+
+/* Published to the local-UI/diagnostics surface when one is wired. */
+static volatile uint32_t g_http_ready;   /* 0 = not wired/not connected */
+static volatile uint32_t g_psu_wired;    /* 0 = PSU UART not wired */
+static volatile uint32_t g_storage_ready;/* 0 = no durable medium attached */
+
+static void bus_master_task(__unused void *params)
 {
     (void)params;
     const irr_uart_driver_t *drv;
@@ -225,6 +236,39 @@ static void ccu_main_task(__unused void *params)
     }
 }
 
+static void http_task(__unused void *params)
+{
+    (void)params;
+    /* lwIP/cyw43 bring-up requires credentials (hardware gate). Keep the task
+     * alive so the scheduler shape is real; do not advertise readiness. */
+    g_http_ready = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+static void psu_task(__unused void *params)
+{
+    (void)params;
+    /* The PSU link pins/protocol are not confirmed; exchange nothing rather
+     * than fabricating power state. */
+    g_psu_wired = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+static void storage_task(__unused void *params)
+{
+    (void)params;
+    /* Durable storage media (flash/SD) is a hardware gate; the coordinator
+     * already runs its in-memory boot/check-run state on the bus task. */
+    g_storage_ready = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 {
     (void)xTask;
@@ -245,7 +289,10 @@ int main(void)
      * bring-up concerns, not part of this compile/size image. */
     cyw43_arch_enable_sta_mode();
 
-    xTaskCreate(ccu_main_task, "ccu", 2048, NULL, 1, NULL);
+    (void)xTaskCreate(bus_master_task, "ccu_bus", 2048, NULL, 3, NULL);
+    (void)xTaskCreate(http_task, "ccu_http", 2048, NULL, 2, NULL);
+    (void)xTaskCreate(psu_task, "ccu_psu", 512, NULL, 2, NULL);
+    (void)xTaskCreate(storage_task, "ccu_store", 512, NULL, 1, NULL);
     vTaskStartScheduler();
 
     for (;;) {

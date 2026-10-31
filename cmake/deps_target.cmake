@@ -54,7 +54,7 @@ set(IRR_FREERTOS_CM33_NTZ_SOURCES
 )
 set(IRR_FREERTOS_CM33_NTZ_INCLUDE "${IRR_FREERTOS_SRC}/portable/GCC/ARM_CM33_NTZ/non_secure")
 
-function(irr_attach_freertos target port)
+function(irr_attach_freertos target port use_heap)
     if(port STREQUAL "CM0")
         set(port_sources ${IRR_FREERTOS_CM0_SOURCES})
         set(port_include ${IRR_FREERTOS_CM0_INCLUDE})
@@ -65,7 +65,11 @@ function(irr_attach_freertos target port)
         message(FATAL_ERROR "Unknown FreeRTOS port: ${port}")
     endif()
 
-    set(all_sources ${IRR_FREERTOS_CORE_SOURCES} ${IRR_FREERTOS_HEAP_SOURCE} ${port_sources})
+    if(use_heap)
+        set(all_sources ${IRR_FREERTOS_CORE_SOURCES} ${IRR_FREERTOS_HEAP_SOURCE} ${port_sources})
+    else()
+        set(all_sources ${IRR_FREERTOS_CORE_SOURCES} ${port_sources})
+    endif()
 
     # Vendor kernel sources compile without the project warning policy.
     set_source_files_properties(${all_sources} PROPERTIES COMPILE_OPTIONS "-w")

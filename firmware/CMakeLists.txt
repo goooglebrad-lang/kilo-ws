@@ -40,6 +40,7 @@ function(irr_add_stm32g0_firmware name app_length heap_size main_src flash_len r
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/link.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/stream_parser.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/node_runtime.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/freertos/static_memory.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/uart_byte_link.c
         ${IRR_STM32G0_LL_SOURCES}
     )
@@ -56,7 +57,7 @@ function(irr_add_stm32g0_firmware name app_length heap_size main_src flash_len r
         ${IRR_NEWLIB_INCLUDE}
     )
 
-    irr_attach_freertos(${name} CM0)
+    irr_attach_freertos(${name} CM0 OFF)
 
     target_link_options(${name} PRIVATE
         -mcpu=cortex-m0plus -mthumb
@@ -92,7 +93,7 @@ set(FLASH_APP_ORIGIN "${IRR_STM32G0_APP_ORIGIN}")
 set(FLASH_APP_LENGTH "0xB800")
 set(RAM_ORIGIN "${IRR_STM32G0_RAM_ORIGIN}")
 set(RAM_LENGTH "${IRR_STM32G0_RAM_LENGTH}")
-irr_add_stm32g0_firmware(pc 0xB800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/main.c" 47104 8192)
+irr_add_stm32g0_firmware(pc 0xB800 0 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/main.c" 47104 8192)
 target_sources(pc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/pc_controller.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/pc_node.c
@@ -100,18 +101,17 @@ target_sources(pc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/stm32g0/flash_identity_stm32g0.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/node_identity.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/scheduler.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/moisture.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/standalone.c
+    # PC runtime duties only (S39 audit): scheduler/moisture/standalone/
+    # calibration are CCU/host concerns; they were linked only for their
+    # self-check calls here. maintenance + local_ui are used at runtime.
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/maintenance.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/calibration.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/local_ui.c
 )
 target_compile_definitions(pc PRIVATE IRR_RS485_PINMAP_PC)
 
 # PSU: STM32G030K6, 32 KiB flash (14 KiB app), 8 KiB SRAM.
 set(FLASH_APP_LENGTH "0x3800")
-irr_add_stm32g0_firmware(wc_psu 0x3800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/psu/main.c" 14336 8192)
+irr_add_stm32g0_firmware(wc_psu 0x3800 0 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/psu/main.c" 14336 8192)
 target_sources(wc_psu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/psu/psu_controller.cpp
 )
@@ -126,7 +126,7 @@ target_compile_options(wc_psu PRIVATE
 )
 
 # VC: STM32G030F6, 32 KiB flash (14 KiB app), 8 KiB SRAM.
-irr_add_stm32g0_firmware(vc 0x3800 4096 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/main.c" 14336 8192)
+irr_add_stm32g0_firmware(vc 0x3800 0 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/main.c" 14336 8192)
 target_sources(vc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/vc_controller.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/vc/vc_node.c
@@ -156,6 +156,7 @@ add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/node_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/master_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/uart_byte_link.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/rp2350/uart_driver_pico.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/hash.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/record.c
@@ -178,7 +179,7 @@ add_executable(wc_ccu
 set_target_properties(wc_ccu PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 
 # FreeRTOS kernel (Cortex-M33 non-secure port) + CCU-specific FreeRTOSConfig.h.
-irr_attach_freertos(wc_ccu CM33_NTZ)
+irr_attach_freertos(wc_ccu CM33_NTZ ON)
 target_include_directories(wc_ccu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/rp2350/freertos
 )

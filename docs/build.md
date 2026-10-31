@@ -11,6 +11,12 @@ cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/host --parallel
 ```
 
+Web UI assets: `-DIRR_WEBUI_MINIFY=ON` (the default outside `Debug`) minifies
+and gzips `webui/` and `testui/` into `build/host/webui/webui_dist/` and
+`build/host/testui/testui_dist/` via the `webui_dist` target. `Debug` defaults
+to `OFF` and the servers serve the source tree verbatim; `test_webui_serve`
+accepts the pipeline end to end.
+
 ## Running tests
 
 ```sh
@@ -93,3 +99,11 @@ The WC UI assets live in `webui/`, the simulator UI in `testui/`. They consume t
 loopback integration tests (`test_wc_api`, `test_sim_api`, `test_simui_api`,
 `test_concurrent`, `test_wc_sim_bridge`) exercise the same routes over real
 sockets.
+
+## S39 target notes
+
+- STM32G0 targets use static FreeRTOS allocation (no heap_4); `pc` no longer
+  links the scheduler/moisture/standalone/calibration modules.
+- `wc_ccu` includes `hal/mcu/rp2350/uart_driver_pico.c` (UART1 GP8/GP9, DE GP7)
+  and the four-task set; HTTP/PSU/storage tasks are compile-level until
+  hardware bring-up.

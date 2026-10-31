@@ -1685,3 +1685,277 @@ Completes `plans/integrate-unwired-modules.md` (all remaining items).
   STM flash *write* driver (the builder writes; firmware reads via memory map),
   config-from-flash (weak `irr_platform_config_load` seam), and WiFi/lwIP/HTTP
   bind on the RP2350 target.
+
+---
+
+## S37 — WebUI update: 9-section UI + per-zone irrigation + full control surface
+
+Implements `plans/1793046562332-webui-update-plan.md` (Phase 1–3). Supersedes the
+S30 5-section UI and closes the `webui2.md` gaps against the per-zone irrigation
+model (D9) and the WC/PC/VC control operations.
+
+### Frontend (Phase 1)
+
+- `webui/index.html` — 9-item nav (Dashboard · Control · Watering · Diagnostics ·
+  Configuration · Maintenance · History · System Checks · Updates) + 4 new section
+  containers + ordered `<script>` tags for the new section/component files.
+- `webui/js/app.js` — registers `watering/maintenance/system-checks/updates`
+  routes; header date/time boxes (`#header-date`/`#header-time`) alongside the
+  footer.
+- `webui/js/sections/watering.js` — watering mode/schedule/lane cards moved out of
+  Configuration (Phase 1 built on the global config), plus per-zone irrigation
+  cards + manual start/stop/abort.
+- `webui/js/sections/maintenance.js` — tank status (`op`, `capacity_ul`,
+  `available_ul`, `commissioned_ul`, `ready_for_power_off`, `empty_tank_fault`)
+  + fill/blow-out/load, moved out of Control.
+- `webui/js/sections/system-checks.js` — check-runs with Minimal/Medium/Maximum
+  preset check-id lists (system.md §5 stage matrix).
+- `webui/js/sections/updates.js` — role picker + file upload (CRC-32 content hash
+  matching `shared/comm/hash.c`) + progress + activate.
+- `webui/js/sections/control.js` — watering run state, pump selection
+  (auto/main/reserve), PWR1/PWR2 power lines + ready-for-power-off.
+- `webui/js/sections/diagnostics.js` — active-fault list grouped by controller
+  (WC/PC/VC fault flags) + RS-485 network + exchange stats + error logs.
+- `webui/js/sections/configuration.js` — network/per-VC/controller-settings.
+- `webui/js/sections/dashboard.js` + `components/status-card.js` — overall
+  OK/Wrn indicator + environmental gauges (pressure/lx/°C) from the first online
+  VC + reserve gauge.
+- `webui/js/sections/history.js` — watering-journal card (channel=watering).
+- `webui/js/components/settings.js`, `zone-config.js` — controller settings +
+  per-zone irrigation/zone-editing cards.
+- `webui/js/i18n.js` — en/ru keys for all new sections/labels.
+- `webui/style.css` — green accent for the Watering section + header boxes.
+
+### Backend (Phase 2 + Phase 3 core)
+
+- `controllers/wc/api/wc_api.h` — `irr_wc_vc_t`/`irr_wc_net_vc_t` gain the five
+  VC fault flags (valve/pressure/temp/light/**moisture**); `irr_wc_pc_t` gains the
+  six PC fault flags + `flow_ml_min`/`delivered_ml`/`pressure_in/out_pa`/
+  `active_pump`/`pump_cycles`/`pump_runtime_s`; `irr_wc_topology_t` gains WC
+  peripheral faults (config_flash/oled/buzzer) + exchange statistics
+  (crc_errors/retries/last_valid_response_age_us); `irr_wc_world_t` gains
+  pressure/active-pump. New world-source callbacks (`set_power`, `poweroff`,
+  `set_pump_select`, `reset_stats`, `watering_cmd`, `zone_cmd`) + the
+  `irr_wc_zone_cmd_t` zone-mutation command.
+- `controllers/wc/api/wc_api.c` — new routes + handlers:
+  - `GET/POST /config/settings` (D6): WC CCU/PSU tolerance/alarm/calibration +
+    timing, with a persisted diagnostic-mode toggle in a second two-slot config
+    store appended to the durable backing.
+  - `GET/POST /config/zones`: per-zone irrigation list (`irrigation`) is
+    field-additive to the legacy topology tree; POST subset-patches one zone.
+  - `POST /config/zones/add|remove|retype` + `/config/zones/vc/replace|reassign`
+    (D4): forwarded to the world model and resynced.
+  - `POST /watering/start|stop|abort` (D3): optional `vc_serial`/`line_id` target,
+    reconciled with the host `WateringLoop` supervisor.
+  - `POST /control/pump/select`, `POST /control/power`, `POST /control/poweroff`,
+    `POST /stats/reset`.
+  - `/network` now emits `wc_faults`, per-node `fault_flags`, `stats`, and
+    per-PC flow/pressure/pump resource state.
+  - Per-zone store (`g_zones[36]`) + idempotent `zones_seed()` migration from the
+    legacy `config/watering`/`config/lanes` (task #29) so the UI never shows empty
+    config.
+- `sim/world/topology.h` — `VcState.fault_moisture_sensor`; `PcState.fault_flow` +
+  `active_pump` (serialized in `topology_io.cpp`, injectable via `/topology/vc|pc`).
+- `sim/world/rs485_network.{h,cpp}` — `snapshot()` fills the new fault/flow/
+  pressure/pump fields + exchange stats; runtime pump cycles/runtime, delivered
+  volume, and CRC/retry counters are accumulated in `step()`; `resetStats()`.
+  `/topology/vc` + `/topology/pc` now resync the network so injected faults are
+  immediately visible to the WC.
+- `sim/api/sim_api.{h,cpp}` + `apps/sim_wc_server.cpp` — the six new world-source
+  callbacks (power, poweroff, pump-select, stats-reset, manual watering, zone
+  mutation) wired through to `g_topo`/`g_network`/`g_watering`.
+- `controllers/wc/ccu/watering_loop.h` — `kMaxEntries` 4 → 36 (32 VC + 4 VC-less
+  lines, D9/D10); `wc_coordinator.cpp` handles `vc_serial == 0` (line-only)
+  deliveries by skipping the VC open/lease/isolate phases.
+- D7: `sim/api/sim_api.cpp` keeps a rolling per-VC sensor ring (`sample_sensors()`
+  every simulated second) + `irr_sim_api_world_read_sensor_history`; `/history/
+  telemetry` accepts `device`/`sensor` and buckets the ring.
+- D11: `fault_flow`/`fault_pressure_diff` (leak → PRESS2 drop > 5% span) derive in
+  `Rs485Network::step()`; `fault_moisture_timeout` tracked in `stepWatering`; all
+  surface in `/network` fault_flags + set `degraded` + emit `EVENT` entries via
+  `wc_log_fault_events` (pull-based onset diff).
+
+### Gate verification
+
+- `cmake --preset sim && cmake --build --preset sim` clean; `ctest` 165/165.
+- `cmake --preset target && cmake --build --preset target` clean; no `Rs485Network`/
+  new `handle_*`/`irr_sim_api_world_*`/`zone_*`/`g_zones`/`g_settings`/`resetStats`/
+  `sample_sensors`/`wc_log_fault_events` symbols in any target ELF (all new code is
+  `wc_api.c`/`irr_sim`/`irr_sim_api`/`webui`, host-only). `wc_ccu` 309828 B flash /
+  286380 B RAM (54%, headroom 45%).
+- New integration coverage: `test_wc_api.c` (config/settings round-trip +
+  validation, config/zones irrigation, no-source 404s for forwarded routes) and
+  `test_wc_sim_bridge.c` (settings, zone add/remove, manual watering, pump-select/
+  power/stats-reset, network stats + injected moisture-sensor fault, sensor
+  history, pressure-diff diagnostic, fault→event log). `test_dose_cycle.c` now
+  covers the four-destination (3 VC lines + VC-less line 4) cycle.
+
+### Deviations / deferred
+
+- Per-zone irrigation is exposed on `GET/POST /config/zones` as a field-additive
+  `irrigation` array alongside the legacy topology tree (rather than replacing the
+  tree), so the existing `config/zones` consumers and the `configured` field stay
+  byte-compatible.
+- `/config/zones/retype` is a registered route but a no-op: the physical model has
+  no network-type field to retype.
+- `flow_ml_min`/`delivered_ml`/`pump_cycles`/`pump_runtime_s`/`PRESS1`/`PRESS2` are
+  runtime-derived and live on the RS-485 `PcNode` (not the editable `PcState`);
+  only `fault_flow`/`active_pump` are editable/serialized on `PcState`.
+- D7 per-device/sensor telemetry history is implemented: the sim keeps a rolling
+  per-VC sensor ring (`sample_sensors()` on every simulated second) and
+  `GET /history/telemetry?device=&sensor=` buckets it via a new
+  `read_sensor_history` world-source callback. The durable history ring remains
+  the scalar channel (unchanged).
+- D11 abnormal monitoring is implemented end-to-end: no-flow (`fault_flow`) and
+  PRESS1/PRESS2 mutual-difference (`fault_pressure_diff`, > 5% span on leak) are
+  derived per PC in `step()`; moisture-timeout (`fault_moisture_timeout`) is
+  tracked in `stepWatering` against `max_duration_s`. All three surface in
+  `/network` fault_flags, set `status.degraded`, and emit `EVENT` history entries
+  on onset via a pull-based diff (`wc_log_fault_events`).
+- D10 VC-less-line volume delivery is implemented: `syncWatering` adds a
+  line-only `WateringEntry` (`vc_serial = 0`) for each empty line, and
+  `WateringCoordinator` skips the VC open/lease/isolate phases for it, metering
+  flow on the PC's own line valve. `test_dose_cycle` now accounts four
+  destinations (3 VC lines + line 4).
+- D12 `IRR_RECUR_MONTHLY` is still not wired: the host `WateringLoop` consumes the
+  legacy global watering config for its schedule entries; the per-zone
+  schedule (period/weekday_mask/interval/`interval_basis`) is stored and editable
+  via `/config/zones` but not yet bound to a monthly recurrence.
+
+---
+
+## S38 — Single RS-485 bus, per-VC flower-valve watering, autonomous operation
+
+Hardens the watering model against the physical topology: all PCs and VCs share
+one RS-485 interface, each VC is a flower-watering valve on its own hydraulic
+line (independent of other VCs on the same or different lines), and watering runs
+from the controller tick with no web client in the loop.
+
+### Findings (no code, already correct)
+
+- **One RS-485 bus**: `Rs485Network::resync()` puts the master, every PC and every
+  VC on a single `bus_`; `controllers/wc/ccu/main.c` drives one `irr_master_t` on
+  one UART. Discovery is role-aware over that single bus.
+- **Autonomous watering**: on the CCU, `ccu_main_task` runs `irr_ccu_runtime_tick`
+  on its own `for(;;)` beat (collect bus feedback → step the loop → apply the
+  command) independent of HTTP; in the simulator, `irr_sim_api_tick` → `stepWatering`
+  does the same. The web UI only configures/observes; nothing gates on a client.
+
+### Changes
+
+- **Per-VC watering**: `sim/api/sim_api.cpp` `syncWatering()` now commissions every
+  discovered VC and binds each to a unique destination (0..N-1 in `net_vcs` order),
+  then creates one `WateringEntry` per VC (previously one per line, first VC only —
+  which dropped the second VC on a line and collided destinations). VC-less lines
+  get one line-only entry per (PC, line), derived from `net_vcs` across all PCs.
+- **Destination/valve decoupling**: `DeliveryRequest` and `WateringEntry` gain a
+  `valve_index` (the PC's line outlet 0..3). The destination is now a pure watering
+  target; the PC outlet comes from `valve_index`, not `destination - 1`. Updated
+  `stepWatering`, `irr_ccu_runtime_tick`, and the manual-watering path to use it.
+- **Multi-PC correctness**: entries reference the owning PC (`pc_id`), not always
+  `pcs[0]`.
+- **Capacity**: `kMaxDevices` 16 → 40 (32 VC + 4 PC + PSU on one inventory) and
+  `kMaxDestinations` 32 → 36 (32 VC + 4 VC-less lines).
+
+### Gate verification
+
+- `cmake --preset sim` + build clean; `ctest` 165/165 (dose-cycle now expects five
+  destinations — four VCs plus the VC-less line 4; schedule-open asserts five
+  claimed schedules).
+- `cmake --preset target` clean; no new host-only symbols; `wc_ccu` 309844 B flash
+  / 287764 B RAM (54%, headroom 45%).
+
+---
+
+## S39 — Remaining implementation plan (Tasks 1–3, 6–12, 22–23, 25, 27)
+
+Implements `plans/remaining-implementation-plan.md`. Host tasks are verified
+end-to-end; firmware tasks are compile/size-gated with hardware gates recorded
+in `docs/blocked-features.md`.
+
+### Docs and WebUI (Task 27, 1)
+
+- Extracted the WebUI update plan into `plans/1793046562332-webui-update-plan.md`
+  and replaced the inline copy in `plans/irrigation-system-plan.md` with a
+  pointer; `plans/GUIDE.md` now lists S01–S38 plus both new plan files.
+- Extracted the host static-file handler into `apps/static_files.{h,c}` (same
+  gzip-sibling + `..` guard), shared by `sim_wc_server` and the new
+  `tests/integration/test_webui_serve.c`. The test builds a minified dist tree
+  with `tools/minify.py`, checks the three representative files + `.gz`
+  siblings, gzip serving, plain serving, and traversal 404. The plan status and
+  build docs are reconciled.
+
+### Watering/config model (Tasks 10–12, 25)
+
+- `shared/control/scheduler.{h,c}`: `IRR_RECUR_MONTHLY`, `day_of_month`,
+  `irr_days_in_month`; month-end clamping for days 29–31.
+- `sim/api/sim_api.cpp`: per-zone schedules bind to `WateringLoop` entries when
+  authored (`explicit_schedule`), with the legacy global schedule as fallback;
+  the fingerprint covers the zone schedules. `/watering/status` exposes the
+  bound plan (`recur`/`day_of_month`).
+- `sim/world/topology.*` + `wc_api`: line `network_type` (line/trunk/pyramid),
+  strict JSON round-trip, `POST /config/zones/retype` (int or string body),
+  and `network_type` in the zone/line projections.
+- `wc_api`: new two-slot zone region (`IRR_WC_API_ZONE_*`) with packed 44-byte
+  records + CRC24; persisted after every zone mutation, loaded on init/persist
+  load, and a valid region suppresses legacy seeding.
+- `PcState.level_ml/level_valid` + PC `TELEMETRY`; `Rs485Network::readPcLevel`;
+  `/telemetry/current` sources tank fullness from a valid LEVEL reading and
+  reports `level_valid`, falling back to the WC tank model when stale.
+
+### Communication checks and sim faults (Tasks 9, 8)
+
+- Check `6` (`COMM_LOAD`) evaluates `irr_wire_budget_compute` for 32 VC at
+  115200 and records `poll_cycle_us`/`lease_us`/`utilization_permille`; it fails
+  at an unrealistic baud (2400) and the check-run list carries the numbers.
+- `Rs485Network` gained per-node `DriverFaults`: RX overrun (real parser
+  overflow + idle resync), DE turnaround delay, teardrop abort, and ADC latency
+  (delayed/stale moisture). `POST /topology/driver-faults` toggles them.
+
+### Storage and provisioning (Tasks 23, 22)
+
+- `hal/host/sd_file_media.{h,c}` + a 144000-slot (100 days at 1/min) long-term
+  history ring; every durable append writes the hot FRAM ring and the SD ring.
+- `shared/net/http`: generic chunked begin/send/end; `/history/export` streams
+  bounded pages from the SD ring (CSV/JSON) instead of building one buffer.
+- `shared/control/provisioning.{h,c}`: bounded credential state machine,
+  validation, AP/connected/fault status and URL display; `wc_api` persists
+  SSID/passphrase in a two-slot NET region and serves
+  `GET/POST /config/network` (passphrase never returned). Configuration and
+  Dashboard render a URL/QR placeholder.
+
+### Firmware (Tasks 2, 3, 6, 7)
+
+- STM32G0 static allocation: `configSUPPORT_STATIC_ALLOCATION=1`,
+  dynamic=0, heap=0, `heap_4.c` not linked, `hal/mcu/freertos/static_memory.c`
+  provides idle/timer memory, and each app uses `xTaskCreateStatic` (256 words).
+- Buffer budget documented in `docs/resource-budgets.md`; the STM32 LL UART is
+  polled with no staging ring (`IRR_UART_RX_RING_BYTES=0`; 82 B minimum if an
+  IRQ ring is added).
+- PC audit removed `scheduler`, `moisture`, `standalone` and `calibration`
+  (self-check-only); `vc` keeps `record`/`config_store` for its identity
+  self-check (documented deferral).
+- CCU Phase C: `hal/mcu/rp2350/uart_driver_pico.c` (UART1 GP8/GP9, DE GP7, IRQ
+  RX ring) and the four-task set (bus master, HTTP, PSU, storage). HTTP/PSU/
+  storage are explicit compile-level "not wired" tasks; no fabricated success.
+
+### Gate verification
+
+- `cmake --preset sim && cmake --build --preset sim` clean; firmware size gate
+  clean: `pc` 11888/47104 B flash, 3324/8192 B RAM; `vc` 11280/14336, 3316/8192;
+  `wc_psu` 8700/14336, 2828/8192; `wc_ccu` 310788/4 MiB, 288292/512 KiB
+  (45% RAM headroom).
+- `ctest --test-dir build/host` 169/169: 56 unit, 8 integration, 4 rtos, 101
+  scenarios. New coverage: `test_webui_serve`, `test_rs485_driver_faults`,
+  `test_provisioning`, `test_sd_history`, monthly scheduler tests, zone persist
+  (torn write), level telemetry, retype, comm-load and streaming export.
+
+### Deviations / deferred
+
+- CCU HTTP/SSE, PSU UART protocol and durable storage stay "not wired" until
+  WiFi credentials/pins/media are confirmed on silicon; the image compiles and
+  passes the size gate.
+- The host SD substitute is byte-addressable (`erase_size 1`); a real SD medium
+  needs a block-aware history layer.
+- `irr_wc_api` remains host-only (file media + 3.4 MiB SD backing), so the CCU
+  does not link the product HTTP route table yet.

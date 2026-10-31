@@ -12,15 +12,21 @@
   <div class="header-status">
     <span id="status-line" role="status">Connecting…</span>
     <span id="device-status" role="status">—</span>
+    <span id="header-date" class="header-box"></span>
+    <span id="header-time" class="header-box"></span>
   </div>
 </header>
 
 <nav class="app-nav" aria-label="Sections">
   <a href="#dashboard" data-route="dashboard">Dashboard</a>
   <a href="#control" data-route="control">Control</a>
+  <a href="#watering" data-route="watering">Watering</a>
   <a href="#diagnostics" data-route="diagnostics">Diagnostics</a>
   <a href="#configuration" data-route="configuration">Configuration</a>
+  <a href="#maintenance" data-route="maintenance">Maintenance</a>
   <a href="#history" data-route="history">History</a>
+  <a href="#system-checks" data-route="system-checks">System Checks</a>
+  <a href="#updates" data-route="updates">Updates</a>
 </nav>
 
 <main>
@@ -30,12 +36,18 @@
       <div id="status-card" class="panel"></div>
       <div id="debug-panel" class="panel"></div>
     </div>
+    <div id="wifi-url" class="panel"></div>
     <div id="log-list" class="panel"></div>
   </section>
 
   <section id="control" class="section" aria-labelledby="h-control" hidden>
     <h2 id="h-control">Control</h2>
     <div id="control-content" class="panel"></div>
+  </section>
+
+  <section id="watering" class="section section-watering" aria-labelledby="h-watering" hidden>
+    <h2 id="h-watering">Watering</h2>
+    <div id="watering-content"></div>
   </section>
 
   <section id="diagnostics" class="section" aria-labelledby="h-diagnostics" hidden>
@@ -48,9 +60,24 @@
     <div id="configuration-content"></div>
   </section>
 
+  <section id="maintenance" class="section" aria-labelledby="h-maintenance" hidden>
+    <h2 id="h-maintenance">Maintenance</h2>
+    <div id="maintenance-content"></div>
+  </section>
+
   <section id="history" class="section" aria-labelledby="h-history" hidden>
     <h2 id="h-history">History</h2>
     <div id="history-content"></div>
+  </section>
+
+  <section id="system-checks" class="section" aria-labelledby="h-system-checks" hidden>
+    <h2 id="h-system-checks">System Checks</h2>
+    <div id="system-checks-content"></div>
+  </section>
+
+  <section id="updates" class="section" aria-labelledby="h-updates" hidden>
+    <h2 id="h-updates">Updates</h2>
+    <div id="updates-content"></div>
   </section>
 </main>
 
@@ -67,13 +94,19 @@
 <script src="js/components/schedule.js"></script>
 <script src="js/components/lane-control.js"></script>
 <script src="js/components/vc-config.js"></script>
+<script src="js/components/settings.js"></script>
+<script src="js/components/zone-config.js"></script>
 <script src="js/components/help-popover.js"></script>
 <script src="js/components/chart.js"></script>
 <script src="js/sections/dashboard.js"></script>
 <script src="js/sections/control.js"></script>
+<script src="js/sections/watering.js"></script>
 <script src="js/sections/diagnostics.js"></script>
 <script src="js/sections/configuration.js"></script>
+<script src="js/sections/maintenance.js"></script>
 <script src="js/sections/history.js"></script>
+<script src="js/sections/system-checks.js"></script>
+<script src="js/sections/updates.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

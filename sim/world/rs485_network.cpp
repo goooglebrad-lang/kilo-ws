@@ -48,12 +48,28 @@ void Rs485Network::resync(const SimTopology &topo)
     vcs_.clear();
     ran_ = false;
     wc_fault_rs485_ = topo.wc.fault_rs485;
+    wc_fault_config_flash_ = topo.wc.fault_config_flash;
+    wc_fault_oled_ = topo.wc.fault_oled;
+    wc_fault_buzzer_ = topo.wc.fault_buzzer;
+    crc_errors_ = 0;
+    retries_ = 0;
+    last_valid_response_us_ = 0;
+    last_valid_response_age_us_ = -1;
+    last_step_us_ = 0;
     std::memset(&bus_, 0, sizeof(bus_));
     irr_bus_init(&bus_);
     (void)irr_bus_add_node(&bus_, IRR_LINK_ADDR_MASTER);
+    for (uint8_t i = 0; i < IRR_WC_MAX_LINES; i++) {
+        line_network_type_[i] = IRR_WC_NET_PYRAMID;
+    }
 
     if (topo.pcs.empty()) {
         return;
+    }
+    for (const LineState &line : topo.pcs[0].lines) {
+        if (line.id >= 1 && line.id <= (int)IRR_WC_MAX_LINES) {
+            line_network_type_[line.id - 1] = (uint8_t)line.network_type;
+        }
     }
 
     /* Every PC is a discoverable bus node (role=PC). */
@@ -62,6 +78,13 @@ void Rs485Network::resync(const SimTopology &topo)
         node.serial = pc_serial_from_string(pc.serial);
         node.pc_id = pc.id;
         node.fault_rs485 = pc.fault_rs485;
+        node.fault_leak = pc.fault_leak;
+        node.fault_config_storage = pc.fault_config_storage;
+        node.fault_pump = pc.fault_pump;
+        node.fault_valve = pc.fault_valve;
+        node.fault_water_meter = pc.fault_water_meter;
+        node.fault_flow = pc.fault_flow;
+        node.active_pump = pc.active_pump;
         node.present = node.serial != 0;
         pcs_.push_back(node);
     }
@@ -118,6 +141,9 @@ void Rs485Network::resync(const SimTopology &topo)
         irr_pc_reset(&pc.core, 0);
         pc.node_ctx.core = &pc.core;
         pc.node_ctx.serial = pc.serial;
+        const PcState &ps = topo.pcs[(size_t)(&pc - pcs_.data())];
+        pc.node_ctx.level_ml = ps.level_ml;
+        pc.node_ctx.level_valid = ps.level_valid;
         irr_bus_byte_link_init(&pc.link, &pc.link_ctx, &bus_, pc.address);
         irr_node_init(&pc.node, &pc.link, pc.address, irr_pc_node_apply,
                       &pc.node_ctx);
@@ -304,6 +330,9 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
     if (!ran_) {
         return;
     }
+    const int64_t dt_us = (last_step_us_ == 0) ? 0 : (now_us - last_step_us_);
+    last_step_us_ = now_us;
+
     for (VcNode &vc : vcs_) {
         const VcState *vs = findVcState(topo, vc.pc_id, vc.line_id, vc.vc_id);
         if (vs == nullptr) {
@@ -312,14 +341,57 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
         copySensors(vc, *vs);
         buildInputs(vc, *vs, now_us);
         irr_vc_step(&vc.core, &vc.in, &vc.out);
+        crc_errors_ += vc.node.rx_errors;
     }
     for (PcNode &pc : pcs_) {
         const PcState *ps = findPcState(topo, pc.pc_id);
         if (ps == nullptr || !pc.present || pc.address == 0) {
             continue;
         }
+        /* Reflect live fault injection + pump selection without a full resync. */
+        pc.fault_rs485 = ps->fault_rs485;
+        pc.fault_leak = ps->fault_leak;
+        pc.fault_config_storage = ps->fault_config_storage;
+        pc.fault_pump = ps->fault_pump;
+        pc.fault_valve = ps->fault_valve;
+        pc.fault_water_meter = ps->fault_water_meter;
+        pc.fault_flow = ps->fault_flow;
+        pc.active_pump = ps->active_pump;
+        pc.node_ctx.level_ml = ps->level_ml;
+        pc.node_ctx.level_valid = ps->level_valid;
+
         buildPcInputs(pc, *ps, now_us);
         irr_pc_step(&pc.core, &pc.in, &pc.out);
+
+        /* Runtime-derived flow / pressure / pump resource state. */
+        pc.delivered_ml = (int64_t)(pc.out.lifetime_ul / 1000u);
+        pc.pressure1_pa = pc.in.pressure_in_pa.value;
+        pc.pressure2_pa = pc.in.pressure_out_pa.value;
+        pc.flow_ml_min = pc.in.flow_lps.value > 0
+            ? (int32_t)((pc.in.flow_lps.value * 60000) / 1000) /* 0.001 L/s -> ml/min */
+            : 0;
+        /* PRESS1/PRESS2 mutual difference > 5% span => pressure diagnostic. */
+        if (pc.pressure1_pa > 0) {
+            pc.fault_pressure_diff = (pc.pressure1_pa - pc.pressure2_pa) > (pc.pressure1_pa / 20);
+        } else {
+            pc.fault_pressure_diff = false;
+        }
+        if (pc.out.pump_on) {
+            if (!pc.pump_was_on) {
+                pc.pump_cycles++;
+                pc.pump_was_on = true;
+            }
+            if (dt_us > 0) {
+                pc.pump_runtime_s += (uint32_t)((uint64_t)dt_us / 1000000u);
+            }
+        } else {
+            pc.pump_was_on = false;
+        }
+        crc_errors_ += pc.node.rx_errors;
+    }
+
+    if (last_valid_response_us_ > 0) {
+        last_valid_response_age_us_ = now_us - last_valid_response_us_;
     }
 }
 
@@ -327,12 +399,39 @@ void Rs485Network::copySensors(VcNode &vc, const VcState &vs)
 {
     vc.light_lux = vs.light_lux;
     vc.temp_mc = vs.temp_mc;
-    vc.moisture_pct = vs.moisture_pct;
     vc.pressure_pa = vs.pressure_pa;
     vc.light_valid = !vs.fault_light_sensor;
     vc.temp_valid = !vs.fault_temp_sensor;
-    vc.moisture_valid = true;
+
+    int64_t moisture = vs.moisture_pct;
+    bool moisture_valid = !vs.fault_moisture_sensor;
+    if (vc.faults.adc_latency_ticks > 0u) {
+        /* Delay the ADC sample by N beats; while the pipeline is filling (and
+         * for every delayed sample) the value is marked stale, surfacing the
+         * existing VALID/STALE path instead of inventing freshness. */
+        vc.adc_moisture[vc.adc_pos] = moisture;
+        vc.adc_pos = (vc.adc_pos + 1u) % VcNode::kAdcRing;
+        if (vc.adc_count < VcNode::kAdcRing) {
+            vc.adc_count++;
+        }
+        size_t delay = vc.faults.adc_latency_ticks;
+        if (delay >= VcNode::kAdcRing) {
+            delay = VcNode::kAdcRing - 1u;
+        }
+        moisture_valid = false;
+        if (vc.adc_count > delay) {
+            size_t idx = (vc.adc_pos + VcNode::kAdcRing - delay) % VcNode::kAdcRing;
+            moisture = vc.adc_moisture[idx];
+        }
+    }
+    vc.moisture_pct = moisture;
+    vc.moisture_valid = moisture_valid;
     vc.pressure_valid = vs.pressure_valid;
+    vc.fault_valve = vs.fault_valve;
+    vc.fault_pressure_sensor = vs.fault_pressure_sensor;
+    vc.fault_temp_sensor = vs.fault_temp_sensor;
+    vc.fault_light_sensor = vs.fault_light_sensor;
+    vc.fault_moisture_sensor = vs.fault_moisture_sensor;
 
     /* Mirror the reading into the node context so TELEMETRY responses carry
      * the live soil-moisture value. */
@@ -394,16 +493,45 @@ bool Rs485Network::sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us)
     }
 
     if (!irr_master_send(&master_, vc.address, type)) {
+        retries_++;
         return false;
     }
 
     /* Drive the wire and the target node until it dispatches the command. */
     uint32_t before = vc.node.rx_frames;
+    bool overrun = vc.faults.overrun;
+    bool overrun_injected = false;
+    int de_delay = (int)vc.faults.de_turnaround_ticks;
     for (int i = 0; i < 100 && vc.node.rx_frames == before; i++) {
         irr_bus_step(&bus_);
+        if (de_delay > 0) {
+            de_delay--; /* slave has not turned DE around yet */
+            continue;
+        }
+        irr_bus_node_t *bn = irr_bus_node(&bus_, vc.address);
+        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
+            vc.node.parser.len = sizeof(vc.node.parser.buf);
+            vc.node.parser.idle = 0u; /* force the real overflow path */
+            overrun = false;
+            overrun_injected = true;
+        }
+        irr_node_tick(&vc.node, now_us);
+        if (vc.faults.teardrop && bn != nullptr && bn->tx_active &&
+            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
+            irr_bus_abort_tx(&bus_, vc.address);
+        }
+    }
+    if (overrun_injected) {
+        /* Idle gap: let the parser discard the torn frame and resync. */
+        irr_node_tick(&vc.node, now_us);
         irr_node_tick(&vc.node, now_us);
     }
-    return vc.node.rx_frames > before;
+    if (vc.node.rx_frames <= before) {
+        retries_++;
+        return false;
+    }
+    last_valid_response_us_ = now_us;
+    return true;
 }
 
 bool Rs485Network::applyOpen(uint32_t serial, int64_t now_us)
@@ -439,14 +567,42 @@ bool Rs485Network::sendPcCommand(PcNode &pc, const irr_msg_t &msg,
         irr_bus_step(&bus_);
     }
     if (!irr_master_send_msg(&master_, pc.address, &msg)) {
+        retries_++;
         return false;
     }
     uint32_t before = pc.node.rx_frames;
+    bool overrun = pc.faults.overrun;
+    bool overrun_injected = false;
+    int de_delay = (int)pc.faults.de_turnaround_ticks;
     for (int i = 0; i < 100 && pc.node.rx_frames == before; i++) {
         irr_bus_step(&bus_);
+        if (de_delay > 0) {
+            de_delay--;
+            continue;
+        }
+        irr_bus_node_t *bn = irr_bus_node(&bus_, pc.address);
+        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
+            pc.node.parser.len = sizeof(pc.node.parser.buf);
+            pc.node.parser.idle = 0u;
+            overrun = false;
+            overrun_injected = true;
+        }
+        irr_node_tick(&pc.node, now_us);
+        if (pc.faults.teardrop && bn != nullptr && bn->tx_active &&
+            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
+            irr_bus_abort_tx(&bus_, pc.address);
+        }
+    }
+    if (overrun_injected) {
+        irr_node_tick(&pc.node, now_us);
         irr_node_tick(&pc.node, now_us);
     }
-    return pc.node.rx_frames > before;
+    if (pc.node.rx_frames <= before) {
+        retries_++;
+        return false;
+    }
+    last_valid_response_us_ = now_us;
+    return true;
 }
 
 bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
@@ -491,6 +647,54 @@ bool Rs485Network::applyPcRenew(uint32_t serial, int64_t permit_us,
     m.type = IRR_MSG_PC_RENEW;
     m.u.pc_renew.permit_us = permit_us;
     return sendPcCommand(*pc, m, now_us);
+}
+
+bool Rs485Network::readPcLevel(uint32_t serial, int64_t now_us,
+                               int64_t *level_ml)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr || pc->address == 0) {
+        return false;
+    }
+    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
+        irr_bus_step(&bus_);
+    }
+    if (!irr_master_send(&master_, pc->address, IRR_MSG_TELEMETRY)) {
+        return false;
+    }
+    bool overrun = pc->faults.overrun;
+    int de_delay = (int)pc->faults.de_turnaround_ticks;
+    for (int i = 0; i < 200; i++) {
+        irr_bus_step(&bus_);
+        if (de_delay > 0) {
+            de_delay--;
+            continue;
+        }
+        irr_bus_node_t *bn = irr_bus_node(&bus_, pc->address);
+        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
+            pc->node.parser.len = sizeof(pc->node.parser.buf);
+            pc->node.parser.idle = 0u;
+            overrun = false;
+        }
+        irr_node_tick(&pc->node, now_us);
+        if (pc->faults.teardrop && bn != nullptr && bn->tx_active &&
+            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
+            irr_bus_abort_tx(&bus_, pc->address);
+        }
+        irr_msg_t m;
+        if (irr_master_receive(&master_, &m) && m.type == IRR_MSG_TELEMETRY) {
+            if (m.u.telemetry.quality != IRR_QUALITY_VALID) {
+                return false; /* stale level is not a valid reading */
+            }
+            if (level_ml != nullptr) {
+                *level_ml = m.u.telemetry.value;
+            }
+            last_valid_response_us_ = now_us;
+            return true;
+        }
+    }
+    retries_++;
+    return false;
 }
 
 bool Rs485Network::pcFeedback(uint32_t serial, bool *terminal,
@@ -541,18 +745,40 @@ bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
     if (!irr_master_send(&master_, vc.address, IRR_MSG_TELEMETRY)) {
         return false;
     }
+    bool overrun = vc.faults.overrun;
+    int de_delay = (int)vc.faults.de_turnaround_ticks;
     for (int i = 0; i < 200; i++) {
         irr_bus_step(&bus_);
+        if (de_delay > 0) {
+            de_delay--;
+            continue;
+        }
+        irr_bus_node_t *bn = irr_bus_node(&bus_, vc.address);
+        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
+            vc.node.parser.len = sizeof(vc.node.parser.buf);
+            vc.node.parser.idle = 0u;
+            overrun = false;
+        }
         irr_node_tick(&vc.node, now_us);
+        if (vc.faults.teardrop && bn != nullptr && bn->tx_active &&
+            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
+            irr_bus_abort_tx(&bus_, vc.address);
+        }
         irr_msg_t m;
         if (irr_master_receive(&master_, &m) &&
             m.type == IRR_MSG_TELEMETRY) {
             if (out != nullptr) {
                 *out = m.u.telemetry;
             }
+            last_valid_response_us_ = now_us;
             return true;
         }
     }
+    if (vc.faults.overrun) {
+        irr_node_tick(&vc.node, now_us);
+        irr_node_tick(&vc.node, now_us);
+    }
+    retries_++;
     return false;
 }
 
@@ -562,11 +788,16 @@ void Rs485Network::buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us)
     const bool pumping = pc.out.pump_on;
     const bool delivering = pc.out.pump_on && pc.out.valve_open;
 
-    /* Pressure follows the pump; flow is present only while metering. */
+    /* Pressure follows the pump; flow is present only while metering. A leak
+     * drops the outlet pressure (PRESS2) so PRESS1/PRESS2 disagree (D11/D26). */
     int64_t pressure = pumping ? ps.pressure_setpoint_pa : 0;
+    int64_t pressure_out = pressure;
+    if (pumping && ps.fault_leak) {
+        pressure_out = pressure * 9 / 10;
+    }
     pc.in.pressure_in_pa.value = pressure;
     pc.in.pressure_in_pa.quality = IRR_QUALITY_VALID;
-    pc.in.pressure_out_pa.value = pressure;
+    pc.in.pressure_out_pa.value = pressure_out;
     pc.in.pressure_out_pa.quality = IRR_QUALITY_VALID;
 
     pc.in.flow_lps.value = delivering ? 500 : 0; /* 0.5 L/s */
@@ -612,6 +843,12 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
     std::memset(out, 0, sizeof(*out));
     out->configured = ran_;
     out->wc_fault_rs485 = wc_fault_rs485_;
+    out->wc_fault_config_flash = wc_fault_config_flash_;
+    out->wc_fault_oled = wc_fault_oled_;
+    out->wc_fault_buzzer = wc_fault_buzzer_;
+    out->crc_errors = crc_errors_;
+    out->retries = retries_;
+    out->last_valid_response_age_us = last_valid_response_age_us_;
     if (!ran_) {
         return true;
     }
@@ -629,6 +866,23 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
         dst->serial[15] = '\0';
         dst->online = pc.present && pc.address != 0 && !pc.fault_rs485;
         dst->address = pc.address;
+        dst->fault_leak = pc.fault_leak;
+        dst->fault_config_storage = pc.fault_config_storage;
+        dst->fault_pump = pc.fault_pump;
+        dst->fault_valve = pc.fault_valve;
+        dst->fault_water_meter = pc.fault_water_meter;
+        dst->fault_rs485 = pc.fault_rs485;
+        dst->fault_flow = pc.fault_flow;
+        dst->fault_pressure_diff = pc.fault_pressure_diff;
+        dst->flow_ml_min = pc.flow_ml_min;
+        dst->flow_valid = !pc.fault_flow && !pc.fault_water_meter;
+        dst->delivered_ml = pc.delivered_ml;
+        dst->pressure_in_pa = (int32_t)pc.pressure1_pa;
+        dst->pressure_out_pa = (int32_t)pc.pressure2_pa;
+        dst->pressure_valid = !pc.fault_pump;
+        dst->active_pump = pc.active_pump;
+        dst->pump_cycles = pc.pump_cycles;
+        dst->pump_runtime_s = pc.pump_runtime_s;
         pi++;
     }
     out->pc_count = pi;
@@ -637,6 +891,7 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
     out->line_count = IRR_WC_MAX_LINES;
     for (uint8_t li = 0; li < IRR_WC_MAX_LINES; li++) {
         out->lines[li].id = (uint8_t)(li + 1);
+        out->lines[li].network_type = line_network_type_[li];
         uint8_t vi = 0;
         for (const VcNode &vc : vcs_) {
             if (vc.pc_id != 1 || vc.line_id != (int)(li + 1)) {
@@ -661,6 +916,12 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
             dst->temp_valid = vc.temp_valid;
             dst->moisture_valid = vc.moisture_valid;
             dst->pressure_valid = vc.pressure_valid;
+            dst->fault_valve = vc.fault_valve;
+            dst->fault_pressure_sensor = vc.fault_pressure_sensor;
+            dst->fault_temp_sensor = vc.fault_temp_sensor;
+            dst->fault_light_sensor = vc.fault_light_sensor;
+            dst->fault_moisture_sensor = vc.fault_moisture_sensor;
+            dst->fault_moisture_timeout = vc.fault_moisture_timeout;
             vi++;
         }
         out->lines[li].vc_count = vi;
@@ -690,11 +951,69 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
         dst->temp_valid = vc.temp_valid;
         dst->moisture_valid = vc.moisture_valid;
         dst->pressure_valid = vc.pressure_valid;
+        dst->fault_valve = vc.fault_valve;
+        dst->fault_pressure_sensor = vc.fault_pressure_sensor;
+        dst->fault_temp_sensor = vc.fault_temp_sensor;
+        dst->fault_light_sensor = vc.fault_light_sensor;
+        dst->fault_moisture_sensor = vc.fault_moisture_sensor;
+        dst->fault_moisture_timeout = vc.fault_moisture_timeout;
         ni++;
     }
     out->net_vc_count = ni;
 
     return true;
+}
+
+bool Rs485Network::setVcDriverFaults(uint32_t serial, const DriverFaults &faults)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr) {
+        return false;
+    }
+    vc->faults = faults;
+    return true;
+}
+
+bool Rs485Network::setPcDriverFaults(uint32_t serial, const DriverFaults &faults)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr) {
+        return false;
+    }
+    pc->faults = faults;
+    return true;
+}
+
+void Rs485Network::resetStats(bool reset_pumps, bool reset_diagnostics)
+{
+    if (reset_pumps) {
+        for (PcNode &pc : pcs_) {
+            pc.pump_cycles = 0;
+            pc.pump_runtime_s = 0;
+        }
+    }
+    if (reset_diagnostics) {
+        crc_errors_ = 0;
+        retries_ = 0;
+        last_valid_response_us_ = 0;
+        last_valid_response_age_us_ = -1;
+    }
+}
+
+void Rs485Network::setMoistureTimeout(uint32_t serial)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc != nullptr) {
+        vc->fault_moisture_timeout = true;
+    }
+}
+
+void Rs485Network::clearMoistureTimeout(uint32_t serial)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc != nullptr) {
+        vc->fault_moisture_timeout = false;
+    }
 }
 
 Rs485Network::VcNode *Rs485Network::findBySerial(uint32_t serial)

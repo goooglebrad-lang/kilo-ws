@@ -100,3 +100,10 @@ point shared with the target `ccu_main_task`.
 - Real WiFi/cyw43 bring-up, real PSU UART, real MCU flash and pin-level driver
   verification remain hardware bring-up; on target these stay the existing
   stubs/sim.
+
+
+## S39 status
+
+The host harness still covers the portable runtime; the CCU task set now exists
+as a compile/size-gated image with a real Pico UART driver and honest stubs for
+HTTP/PSU/storage.

@@ -1,5 +1,10 @@
 #include "controllers/wc/ccu/check_coordinator.h"
 
+extern "C" {
+#include "shared/comm/link.h"
+#include "shared/comm/wire_budget.h"
+}
+
 namespace irr {
 namespace wc {
 
@@ -144,6 +149,40 @@ bool CheckRunCoordinator::record(uint32_t check_id, bool pass, bool skipped,
     r.skipped = skipped;
     r.supported = supported;
     return true;
+}
+
+bool CheckRunCoordinator::recordCommLoad(const CommLoadResult &r)
+{
+    if (!record(IRR_WC_CHECK_COMM_LOAD, r.pass, false, true)) {
+        return false;
+    }
+    CheckResult &res = results_[result_count_ - 1u];
+    res.poll_cycle_us = r.poll_cycle_us;
+    res.lease_us = r.lease_us;
+    res.utilization_permille = r.utilization_permille;
+    return true;
+}
+
+CommLoadResult evaluateCommLoad(uint32_t baud, uint8_t vc_count)
+{
+    irr_wire_budget_input_t in{};
+    in.baud = baud == 0u ? 115200u : baud;
+    in.bits_per_byte = 10u; /* 8N1 */
+    in.vc_count = vc_count == 0u ? 32u : vc_count;
+    in.frame_max_bytes = IRR_LINK_FRAME_MAX;
+    in.active_frame_bytes = IRR_LINK_FRAME_MAX;
+
+    irr_wire_budget_t out{};
+    irr_wire_budget_compute(&in, &out);
+
+    CommLoadResult r;
+    r.poll_cycle_us = out.poll_cycle_us;
+    r.lease_us = out.lease_us;
+    r.utilization_permille = out.utilization_permille;
+    r.pass = out.lease_us > out.poll_cycle_us + out.active_cycle_us &&
+             out.utilization_permille <= 1000u &&
+             out.lease_us <= IRR_WC_COMM_LEASE_LIMIT_US;
+    return r;
 }
 
 bool CheckRunCoordinator::cancel()

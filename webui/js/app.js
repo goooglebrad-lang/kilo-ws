@@ -3,9 +3,13 @@
 const routes = {
   dashboard: loadDashboard,
   control: loadControl,
+  watering: loadWatering,
   diagnostics: loadDiagnostics,
   configuration: loadConfiguration,
+  maintenance: loadMaintenance,
   history: loadHistory,
+  "system-checks": loadSystemChecks,
+  updates: loadUpdates,
 };
 
 function currentRoute() {
@@ -33,6 +37,20 @@ function updateFooterTs() {
   document.getElementById("footer-ts").textContent =
     pad2num(d.getDate()) + "/" + pad2num(d.getMonth() + 1) + "/" + yy + " "
     + pad2num(d.getHours()) + ":" + pad2num(d.getMinutes());
+  updateHeaderClock(d, yy);
+}
+
+/* Header date/time boxes (DD/MM/YY + HH:MM), matching the footer. */
+function updateHeaderClock(d, yy) {
+  const dateEl = document.getElementById("header-date");
+  const timeEl = document.getElementById("header-time");
+  if (dateEl) {
+    dateEl.textContent = pad2num(d.getDate()) + "/" + pad2num(d.getMonth() + 1)
+      + "/" + yy;
+  }
+  if (timeEl) {
+    timeEl.textContent = pad2num(d.getHours()) + ":" + pad2num(d.getMinutes());
+  }
 }
 
 function pad2num(n) {

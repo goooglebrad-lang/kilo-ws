@@ -38,7 +38,7 @@ static void test_watering_step_opens_vc(void)
     rt.supervisor().noteLink(vc, true, 0);
     rt.supervisor().noteLink(pc, true, 0);
 
-    TEST_ASSERT_TRUE(rt.loop().manualDeliver(1, vc, pc, 5000, 60000000, 30000000));
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(1, vc, pc, 0, 5000, 60000000, 30000000));
 
     WateringCoordinator::Feedback fb;
     WcCommand cmd = rt.step(1000000, 1, fb, nullptr, 0);

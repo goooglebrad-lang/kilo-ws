@@ -72,6 +72,10 @@ not change the fixed parts.
 | 5 | W25Q16 NOR CS |
 | 10/11/12/13/14 | LCD SPI CLK/DIN/RESET/DC/CS |
 
+The S39 `hal/mcu/rp2350/uart_driver_pico.c` uses UART1 GP8/GP9 with DE GP7 for
+the RS-485 bus. The UART0 PSU link and the display/button/buzzer drivers remain
+hardware bring-up items (no fabricated success).
+
 ## Known discrepancies (UNVERIFIED, require schematic)
 
 1. PC pressure: pc.md §1 lists PRESS1/PRESS2 on I2C; pin table shows only PA0

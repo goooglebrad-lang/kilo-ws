@@ -8,7 +8,7 @@ UIs (product WC UI + simulator UI). The work is driven by
 
 - **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
   `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S31).
+- **What was built so far**: `implementing.md` (S01–S38).
 - **Known limitations**: `docs/blocked-features.md`.
 
 ## Repository layout
@@ -63,16 +63,20 @@ Run a YAML behavioral scenario against a fixture:
 ```
 
 Serves the `/api/v1` product routes on port 8080 and the simulator routes on
-8081 from a single process (see §3). The simulator runs one real `irr_vc_t` core
-per topology VC on a simulated RS-485 bus; the WC discovers PCs + VCs by
-broadcasting a discovery `HELLO` and reports them via `/devices`, `/network` and
-`/config/zones`. The WC host model's physical/observed fields (tank capacity,
-pump, valves, degraded) are projected from the simulator, and WC
-`POST /control/pump` / `/control/valves` forward back. A host-only
-`WateringLoop` (fed by the WC schedule/lanes) runs on the sim tick and drives
-`VcOpen`/`VcClose` over the bus; its run state is exposed via
-`/watering/status`. Open `webui/index.html` in a browser (via `file://`), or
-query directly:
+8081 from a single process (see §3). All PCs and VCs sit on **one** simulated
+RS-485 bus; the WC discovers them by broadcasting a discovery `HELLO` and reports
+them via `/devices`, `/network` and `/config/zones`. Each VC is a flower-watering
+valve on its own hydraulic line, so the watering plan is **per VC** (one
+destination per VC, plus one per VC-less line): a delivery opens that VC's valve
+and the owning PC's line outlet. The WC host model's physical/observed fields
+(tank capacity, pump, valves, degraded) are projected from the simulator, and WC
+`POST /control/pump` / `/control/valves` forward back. A host-only `WateringLoop`
+(fed by the WC schedule) runs on the sim tick and drives
+`VcOpen`/`VcClose`/`PcStart` over the bus; its run state is exposed via
+`/watering/status`. Watering is **autonomous**: the loop is driven by the tick
+(both on the CCU firmware and in the simulator), never by a web client — the web
+UI only configures and observes. Open `webui/index.html` in a browser (via
+`file://`), or query directly:
 
 ```sh
 curl http://127.0.0.1:8080/api/v1/status
@@ -86,26 +90,45 @@ curl http://127.0.0.1:8080/api/v1/maintenance
 curl http://127.0.0.1:8080/api/v1/watering/status
 curl "http://127.0.0.1:8080/api/v1/history/logs?channel=telemetry&limit=10"
 curl "http://127.0.0.1:8080/api/v1/history/usage"
-curl "http://127.0.0.1:8080/api/v1/history/export?format=csv"
+curl "http://127.0.0.1:8080/api/v1/history/export?format=csv"   # chunked stream
+curl http://127.0.0.1:8080/api/v1/config/network
+curl -X POST http://127.0.0.1:8080/api/v1/config/network \
+  -H 'Content-Type: application/json' \
+  -d '{"ssid":"GardenNet","passphrase":"correct-horse"}'
+curl -X POST http://127.0.0.1:8080/api/v1/config/zones/retype \
+  -H 'Content-Type: application/json' -d '{"pc":1,"line":1,"kind":1}'
 ```
 
-The Web UI is a single-page hash router with five sections:
+History export streams from the long-term SD ring in bounded chunks (the hot
+FRAM ring is the fallback); zone edits and WiFi credentials persist across a
+`--persist` restart.
 
-- **Dashboard** (`#dashboard`) — Status Card (uptime/battery/flow, tank capacity
-  in ml + fullness %), Debug Panel (expand + navigate), and a scrollable Log List
-  with cursor paging.
+The Web UI is a single-page hash router with nine sections:
+
+- **Dashboard** (`#dashboard`) — Status Card (overall OK/Wrn, uptime/battery/flow,
+  tank capacity in ml + fullness %, reserve + environmental gauges), Debug Panel
+  (expand + navigate), and a scrollable Log List with cursor paging.
 - **Control** (`#control`) — mode selection (AUTO/SLAVE/TEST), pump toggle,
-  per-valve open/close (`POST /control/*`), and Maintenance fill/blow-out/load.
+  per-valve open/close (`POST /control/*`), pump selection (auto/main/reserve),
+  PWR1/PWR2 power lines + ready-for-power-off, and the watering run state.
+- **Watering** (`#watering`) — watering mode, schedule, per-zone (per-VC)
+  irrigation cards + zone editing (`/config/zones`), and manual start/stop/abort.
 - **Diagnostics** (`#diagnostics`) — health overview, per-device sensor readings,
-  check-run controls + report (`/check-runs`), and error logs.
-- **Configuration** (`#configuration`) — watering mode, schedule settings,
-  per-lane cards (`/config/*`), the RS-485 network/connection panel (`/network`),
-  per-VC configuration (`/config/vc`), and read-only zone status showing the
-  network/VC tree the WC discovered over the simulated RS-485 bus
-  (`/config/zones`).
-- **History** (`#history`) — telemetry canvas chart (`/history/telemetry`), water
-  usage statistics (`/history/usage`), log paging (`/history/logs`) and CSV/JSON
-  export (`/history/export`).
+  active-fault list (WC/PC/VC fault flags), RS-485 network + exchange stats, and
+  error logs.
+- **Configuration** (`#configuration`) — WiFi provisioning (`/config/network`,
+  SSID/passphrase + local URL/QR placeholder), network panel (`/network`),
+  per-VC configuration (`/config/vc`), controller settings
+  (`/config/settings`), and the zone tree with network-type editing.
+- **Maintenance** (`#maintenance`) — tank status (op/capacity/commissioned/
+  ready-for-power-off) + fill/blow-out/load.
+- **History** (`#history`) — telemetry canvas chart (`/history/telemetry`, with
+  optional device/sensor filters), water usage (`/history/usage`), watering
+  journal (`/history/logs?channel=watering`), log paging and CSV/JSON export.
+- **System Checks** (`#system-checks`) — self-test scenarios (minimal/medium/
+  maximum) + check-run report.
+- **Updates** (`#updates`) — firmware role picker, upload (CRC-32 hash), progress,
+  activate.
 
 All mutations are `POST` and identifiers ride in the JSON body or query string
 (no path parameters); see `plans/API.md` for the full route/JSON contract.
@@ -168,6 +191,10 @@ ctest --test-dir build/host --output-on-failure --no-tests=error
 # Target firmware only (cross-compiled, STM32G0 + RP2350)
 cmake --preset target && cmake --build --preset target
 ```
+
+`IRR_WEBUI_MINIFY` (default ON outside `Debug`) minifies and gzips the Web UI
+into `build/host/webui/webui_dist/` and `build/host/testui/testui_dist/`; the
+`webui_dist` target produces them, and `Debug` serves the plain source tree.
 
 The `sim` build's `firmware` step (enabled by `IRR_BUILD_TARGET=ON`, default)
 configures and builds `build/target`. Every firmware target runs a post-build
@@ -333,5 +360,5 @@ ticks). See `plans/TESTING.md` for details.
 - `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
 - `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
 - `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S31).
+- `implementing.md` — step-by-step implementation record (S01–S38).
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.

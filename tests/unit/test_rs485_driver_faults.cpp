@@ -1,0 +1,130 @@
+#include <cstring>
+
+#include "unity.h"
+
+#include "sim/world/rs485_network.h"
+#include "sim/world/topology.h"
+
+using namespace irr;
+
+extern "C" void setUp(void) {}
+extern "C" void tearDown(void) {}
+
+static void test_baseline_reachable(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+    TEST_ASSERT_TRUE(net.applyOpen(1u, 1000));
+    TEST_ASSERT_TRUE(net.vcMoisturePct(1u, 2000, NULL));
+}
+
+static void test_rx_overrun_one_error_then_resync(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+
+    irr_wc_topology_t before;
+    TEST_ASSERT_TRUE(net.snapshot(&before));
+
+    DriverFaults f;
+    f.overrun = true;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+
+    /* The received frame is torn by the ring overrun: no dispatch, one retry. */
+    TEST_ASSERT_FALSE(net.applyOpen(1u, 1000));
+
+    irr_wc_topology_t after;
+    TEST_ASSERT_TRUE(net.snapshot(&after));
+    TEST_ASSERT_TRUE(after.retries > before.retries);
+
+    /* The next idle gap resynchronizes; the command succeeds. */
+    f.overrun = false;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    TEST_ASSERT_TRUE(net.applyOpen(1u, 2000));
+
+    irr_wc_topology_t out;
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_TRUE(out.net_vcs[0].open);
+}
+
+static void test_de_turnaround_too_long_loses_response(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+
+    DriverFaults f;
+    f.de_turnaround_ticks = 200; /* beyond the 100-slot command window */
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    TEST_ASSERT_FALSE(net.applyOpen(1u, 1000));
+
+    /* Removing the fault lets the response through. */
+    f.de_turnaround_ticks = 0;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    TEST_ASSERT_TRUE(net.applyOpen(1u, 2000));
+}
+
+static void test_teardrop_drops_telemetry(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+
+    DriverFaults f;
+    f.teardrop = true;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    TEST_ASSERT_FALSE(net.vcMoisturePct(1u, 1000, NULL));
+
+    f.teardrop = false;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    TEST_ASSERT_TRUE(net.vcMoisturePct(1u, 2000, NULL));
+}
+
+static void test_adc_latency_surfaces_stale(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+
+    DriverFaults f;
+    f.adc_latency_ticks = 3;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+
+    /* Fill the pipeline with the original 30% reading. */
+    for (int i = 0; i < 3; i++) {
+        net.step(t, 1000 + i * 10000);
+    }
+    irr_wc_topology_t out;
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_TRUE(out.net_vcs[0].moisture_pct == 30);
+    TEST_ASSERT_FALSE(out.net_vcs[0].moisture_valid); /* delayed => stale */
+
+    /* A new reading arrives but the core still sees the delayed value. */
+    t.pcs[0].lines[0].vcs[0].moisture_pct = 55;
+    net.step(t, 100000);
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_TRUE(out.net_vcs[0].moisture_pct == 30);
+    TEST_ASSERT_FALSE(out.net_vcs[0].moisture_valid);
+    TEST_ASSERT_FALSE(net.vcMoisturePct(1u, 110000, NULL));
+
+    /* Disabling the latency restores a fresh, valid sample. */
+    f.adc_latency_ticks = 0;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    net.step(t, 120000);
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_TRUE(out.net_vcs[0].moisture_pct == 55);
+    TEST_ASSERT_TRUE(out.net_vcs[0].moisture_valid);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_baseline_reachable);
+    RUN_TEST(test_rx_overrun_one_error_then_resync);
+    RUN_TEST(test_de_turnaround_too_long_loses_response);
+    RUN_TEST(test_teardrop_drops_telemetry);
+    RUN_TEST(test_adc_latency_surfaces_stale);
+    return UNITY_END();
+}

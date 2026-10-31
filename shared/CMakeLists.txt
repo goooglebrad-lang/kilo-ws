@@ -13,6 +13,7 @@ add_library(irr_shared_c STATIC
     control/maintenance.c
     control/calibration.c
     control/local_ui.c
+    control/provisioning.c
     comm/crc24.c
     comm/codec.c
     comm/codec_json.c

@@ -30,6 +30,23 @@ static bool stream_write_u(irr_http_stream_t *s, size_t v)
     return true;
 }
 
+static bool stream_write_hex(irr_http_stream_t *s, unsigned long v)
+{
+    static const char digits[] = "0123456789abcdef";
+    char tmp[2 * sizeof(unsigned long)];
+    int i = 0;
+    do {
+        tmp[i++] = digits[v & 0xFu];
+        v >>= 4;
+    } while (v != 0ul);
+    while (i > 0) {
+        if (!stream_write(s, &tmp[--i], 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool ci_equal(const char *a, const char *b)
 {
     while (*a != '\0' && *b != '\0') {
@@ -186,6 +203,36 @@ void irr_http_sse_send(irr_http_response_t *resp, const char *event, const char 
     stream_write_str(s, "\r\n");
     stream_write(s, buf, n);
     stream_write_str(s, "\r\n");
+}
+
+void irr_http_chunked_begin(irr_http_response_t *resp, int status,
+                            const char *content_type)
+{
+    send_status(resp, status);
+    send_cors_headers(resp);
+    send_header(resp, "Content-Type", content_type);
+    send_header(resp, "Cache-Control", "no-store");
+    send_header(resp, "Connection", "close");
+    send_header(resp, "Transfer-Encoding", "chunked");
+    end_headers(resp);
+    resp->chunked = true;
+}
+
+void irr_http_send_chunk(irr_http_response_t *resp, const uint8_t *data, size_t len)
+{
+    if (len == 0u) {
+        return;
+    }
+    stream_write_hex(resp->stream, (unsigned long)len);
+    stream_write_str(resp->stream, "\r\n");
+    stream_write(resp->stream, data, len);
+    stream_write_str(resp->stream, "\r\n");
+}
+
+void irr_http_chunked_end(irr_http_response_t *resp)
+{
+    stream_write_str(resp->stream, "0\r\n\r\n");
+    resp->chunked = false;
 }
 
 void irr_http_sse_end(irr_http_response_t *resp)

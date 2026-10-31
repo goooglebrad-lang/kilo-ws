@@ -81,6 +81,8 @@ irr_add_unit_test(test_config_store unit/test_config_store.c)
 irr_add_unit_test(test_append_log unit/test_append_log.c)
 irr_add_unit_test(test_revision unit/test_revision.c)
 irr_add_unit_test(test_history unit/test_history.c)
+irr_add_unit_test(test_sd_history unit/test_sd_history.c)
+target_link_libraries(test_sd_history PRIVATE irr_hal_host_io)
 irr_add_unit_test(test_node_identity unit/test_node_identity.c)
 irr_add_unit_test(test_query unit/test_query.c)
 irr_add_unit_test(test_persist unit/test_persist.c)
@@ -95,6 +97,7 @@ irr_add_unit_test(test_standalone unit/test_standalone.c)
 irr_add_unit_test(test_maintenance unit/test_maintenance.c)
 irr_add_unit_test(test_calibration unit/test_calibration.c)
 irr_add_unit_test(test_local_ui unit/test_local_ui.c)
+irr_add_unit_test(test_provisioning unit/test_provisioning.c)
 irr_add_host_unit_test(test_engine unit/test_engine.c)
 irr_add_cpp_unit_test(test_config unit/test_config.cpp)
 irr_add_cpp_unit_test(test_scenario unit/test_scenario.cpp)
@@ -103,6 +106,7 @@ irr_add_cpp_unit_test(test_telemetry unit/test_telemetry.cpp)
 irr_add_cpp_unit_test(test_simui_topology unit/test_simui_topology.cpp)
 irr_add_cpp_unit_test(test_simui_wc_projection unit/test_simui_wc_projection.cpp)
 irr_add_cpp_unit_test(test_rs485_network unit/test_rs485_network.cpp)
+irr_add_cpp_unit_test(test_rs485_driver_faults unit/test_rs485_driver_faults.cpp)
 irr_add_controller_cpp_unit_test(test_psu unit/test_psu.cpp)
 irr_add_controller_sim_unit_test(test_pc unit/test_pc.cpp irr_pc)
 irr_add_controller_c_unit_test(test_pc_node unit/test_pc_node.c irr_pc)
@@ -163,6 +167,37 @@ function(irr_add_wc_api_integration_test name source)
 endfunction()
 
 irr_add_wc_api_integration_test(test_wc_api integration/test_wc_api.c)
+
+# WebUI asset pipeline acceptance: the minified dist tree (with .gz siblings) is
+# served by the same host static-file helper as sim_wc_server.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+add_executable(test_webui_serve integration/test_webui_serve.c)
+target_link_libraries(test_webui_serve PRIVATE irr_host_static irr_host_net unity pthread)
+set_target_properties(test_webui_serve PROPERTIES LINKER_LANGUAGE CXX)
+irr_set_project_warnings(test_webui_serve)
+target_compile_definitions(test_webui_serve PRIVATE
+    IRR_TEST_WEBUI_SRC="${CMAKE_SOURCE_DIR}/webui")
+if(Python3_Interpreter_FOUND)
+    set(IRR_TEST_WEBUI_DIST_DIR "${CMAKE_BINARY_DIR}/webui_test_dist")
+    add_custom_command(
+        OUTPUT "${IRR_TEST_WEBUI_DIST_DIR}/index.html"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${IRR_TEST_WEBUI_DIST_DIR}"
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/minify.py"
+                --in "${CMAKE_SOURCE_DIR}/webui" --out "${IRR_TEST_WEBUI_DIST_DIR}" --gzip
+        DEPENDS "${CMAKE_SOURCE_DIR}/tools/minify.py"
+                "${CMAKE_SOURCE_DIR}/webui/index.html"
+                "${CMAKE_SOURCE_DIR}/webui/style.css"
+                "${CMAKE_SOURCE_DIR}/webui/js/app.js"
+        COMMENT "Building WebUI test dist tree"
+        VERBATIM)
+    add_custom_target(webui_test_dist ALL
+        DEPENDS "${IRR_TEST_WEBUI_DIST_DIR}/index.html")
+    add_dependencies(test_webui_serve webui_test_dist)
+    target_compile_definitions(test_webui_serve PRIVATE
+        IRR_TEST_WEBUI_DIST="${IRR_TEST_WEBUI_DIST_DIR}")
+endif()
+add_test(NAME test_webui_serve COMMAND test_webui_serve)
+set_tests_properties(test_webui_serve PROPERTIES LABELS "integration")
 
 # Simulator API integration: loopback HTTP against the host world model.
 function(irr_add_sim_api_integration_test name source)

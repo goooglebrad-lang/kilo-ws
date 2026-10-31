@@ -56,13 +56,15 @@ bool WateringLoop::addEntry(const WateringEntry &e)
 }
 
 bool WateringLoop::manualDeliver(int destination, uint32_t vc_serial,
-                                 uint32_t pc_serial, uint64_t volume_ul,
-                                 irr_time_us deadline_us, irr_time_us permit_us)
+                                 uint32_t pc_serial, uint8_t valve_index,
+                                 uint64_t volume_ul, irr_time_us deadline_us,
+                                 irr_time_us permit_us)
 {
     DeliveryRequest r;
     r.destination = destination;
     r.vc_serial = vc_serial;
     r.pc_serial = pc_serial;
+    r.valve_index = valve_index;
     r.volume_ul = volume_ul;
     r.deadline = deadline_us;
     r.pc_permit_us = permit_us;
@@ -76,6 +78,7 @@ bool WateringLoop::enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
     r.destination = e.destination;
     r.vc_serial = e.vc_serial;
     r.pc_serial = e.pc_serial;
+    r.valve_index = e.valve_index;
     r.volume_ul = volume_ul;
     r.deadline = now_us + e.deadline_us;
     r.pc_permit_us = e.permit_us;

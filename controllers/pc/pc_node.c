@@ -30,6 +30,16 @@ bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
         (void)irr_pc_renew(c->core, in->u.pc_renew.permit_us, now_us);
         return false;
 
+    case IRR_MSG_TELEMETRY:
+        out->type = IRR_MSG_TELEMETRY;
+        out->u.telemetry.device_id = c->serial;
+        out->u.telemetry.value = (int32_t)c->level_ml;
+        out->u.telemetry.scale = 0;
+        out->u.telemetry.timestamp_us = now_us;
+        out->u.telemetry.quality =
+            c->level_valid ? IRR_QUALITY_VALID : IRR_QUALITY_INVALID;
+        return true;
+
     case IRR_MSG_PC_STATUS:
         out->type = IRR_MSG_PC_STATUS_ACK;
         out->u.pc_status_ack.state = (uint8_t)c->core->state;

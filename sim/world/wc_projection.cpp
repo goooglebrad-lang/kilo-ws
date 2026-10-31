@@ -34,6 +34,9 @@ void projectWcView(const SimTopology &topo, irr_wc_world_t *out)
         const PcState &pc = topo.pcs[0];
         out->pump_running = pc.pump_on;
         out->pump_available = !pc.fault_pump;
+        out->active_pump = pc.active_pump;
+        out->pressure_pa = (int32_t)pc.pressure_setpoint_pa;
+        out->pressure_valid = !pc.fault_pump;
         for (int i = 0; i < (int)pc.lines.size(); i++) {
             if (i >= (int)IRR_WC_MAX_VALVES) {
                 break;

@@ -38,6 +38,7 @@ irr_set_project_warnings(irr_hal_uart)
 add_library(irr_hal_host_io STATIC
     host/hal_host.c
     host/file_media.c
+    host/sd_file_media.c
 )
 target_include_directories(irr_hal_host_io PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

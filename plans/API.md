@@ -77,13 +77,35 @@ the path).
 - `POST /api/v1/config/lanes` — body `{"id":<n>,"volume_ml":<n>,"time":"HH:MM"}`; `id` is
   required; `volume_ml` > 0 and `time` parse per `HH:MM` → `200` updated lane, `400`
   malformed, `404` unknown lane id.
-- `GET /api/v1/config/zones` → read-only network/VC tree. With the host bridge
-  active the WC runs an RS-485 discovery search over the simulated bus and
-  reports the result: `{"configured":true,"zones":[{"id":<line 1..4>,
-  "vcs":[{"id":<n>,"serial":"VC-%04d","online":bool,"open":bool},…]},…]}`.
+- `GET /api/v1/config/zones` → network/VC tree plus the per-zone irrigation
+  config. With the host bridge active the WC runs an RS-485 discovery search over
+  the single simulated bus (all PCs + VCs, role-aware) and reports:
+  `{"configured":true,"zones":[{"id":<line 1..4>,
+  "vcs":[{"id":<n>,"serial":"VC-%04d","online":bool,"open":bool},…]},…],
+  "irrigation":[{kind:"vc"|"line",vc_serial|pc_id+line_id,irrigation_mode:
+  "volume"|"moisture",volume_ml,target_moisture_pct,max_duration_s,
+  schedule:{period,start_time,weekday_mask,interval_days,interval_basis}},…]}`.
   `open` is the real VC valve state driven by OPEN/CLOSE commands over the bus.
   Without a source registered the unchanged stub `{"configured":false,
-  "zones":[]}` is returned (full zone editing remains out of scope).
+  "zones":[],"irrigation":[…]}` is returned (seeded from the legacy lanes).
+- `POST /api/v1/config/zones` — subset-patch one irrigation zone, targeted by
+  `kind` + (`vc_serial` | `pc_id`+`line_id`); accepts `irrigation_mode`,
+  `volume_ml`, `target_moisture_pct`, `max_duration_s`, and a nested `schedule`
+  object. Unknown zone kinds are upserted. `400` on out-of-range values.
+- `POST /api/v1/config/zones/add|remove|retype` and
+  `/api/v1/config/zones/vc/replace|reassign` — topology mutations forwarded to
+  the simulator world model (add/remove a VC, replace its serial, move it across
+  lines) and resynced. `retype` body `{"pc":1,"line":1,"kind":1}` changes the
+  line network type (`0=line`, `1=trunk`, `2=pyramid`); unknown ids/types `404`.
+  `GET /config/zones` reports each line's `network_type` and each irrigation
+  zone's `network_type`.
+- `GET /api/v1/config/network` → `{"ssid","passphrase_set","state","status",
+  "url","system_fault"}`. `POST` accepts `{"ssid","passphrase"}` (SSID 1..32,
+  passphrase empty or 8..64); credentials persist in the durable NET region and
+  the passphrase is never returned. Invalid input `400`.
+- `GET /api/v1/watering/status` also carries `plan:[{destination,vc_serial,
+  recur,day_of_month}]` (the bound WateringLoop schedules; `recur=4` is
+  monthly).
 - `GET /api/v1/config/vc` → per-VC configuration (bounded store, ≤ 32 entries,
   keyed by serial): `{"vcs":[{"serial","calib_gain","calib_offset",
   "valve_cycles","valve_open_us","tolerance_pct","alarm_pct",
@@ -94,6 +116,32 @@ the path).
   `diag_pressure_low` ≤ `diag_pressure_high`; `valve_cycles` ≥ 0 →
   `200` full entry, `400` malformed. With a source registered, a `serial` not
   among the discovered VCs → `404`.
+
+### Controller settings
+
+- `GET /api/v1/config/settings` →
+  `{"diagnostic_mode":bool,"battery_alarm_pct":<n>,"battery_warn_pct":<n>,
+  "pressure_tolerance_pct":<n>,"pressure_alarm_pct":<n>,"flow_tolerance_pct":<n>,
+  "temp_tolerance_mc":<n>,"poll_period_ms":<n>,"timeout_ms":<n>,
+  "retry_delay_ms":<n>}`.
+- `POST /api/v1/config/settings` — accepts any subset; `diagnostic_mode` is a
+  bool, the numeric fields must be ≥ 0 → `200` full object or `400`. The
+  diagnostic-mode toggle persists to a dedicated durable config store.
+
+### Watering + power + pump selection
+
+- `POST /api/v1/watering/start` — body `{vc_serial|line_id,volume_ml?}`; resolves
+  the target VC and enqueues a manual delivery through the same `WateringLoop`
+  the schedules use → `{"active":true}` or `404` (no source / unknown target).
+- `POST /api/v1/watering/stop` — `{vc_serial|line_id}` aborts the active delivery
+  → `{"active":false}`.
+- `POST /api/v1/watering/abort` — hard-abort the active delivery → `{"active":false}`.
+- `POST /api/v1/control/pump/select` — body `{"pump":"auto|main|reserve"}` →
+  `{"active_pump":<0|1|2>}`.
+- `POST /api/v1/control/power` — body `{"line":"pwr1|pwr2","on":bool}` → `{"ok":true}`.
+- `POST /api/v1/control/poweroff` — ready-for-power-off → `{"ready_for_power_off":true}`.
+- `POST /api/v1/stats/reset` — body `{"scope":"pumps|valves|diagnostics|all"}` →
+  `{"ok":true}`.
 
 ### Maintenance (fill / blow-out / load)
 
@@ -118,7 +166,9 @@ the path).
   → `{"entries":[{"seq","channel","ts_epoch","value","time_valid"}],"next_cursor":<n|null>}`.
   `limit` defaults 16 and is clamped to ≤ 64; `limit=0` → `400`. `next_cursor` is `null`
   when the range is exhausted (the frontend stops paging on `null`).
-- `GET /api/v1/history/export?start=<s>&end=<s>&format=csv|json` — bounded serialization
+- `GET /api/v1/history/export?start=<s>&end=<s>&format=csv|json` — chunked
+  streaming serialization from the long-term SD ring (falls back to the hot
+  ring); pages are bounded and RAM does not scale with retained samples.
   of the retained ring (≤ 64 slots) as `text/csv`
   (`seq,channel,ts,value,valid\n`) or `application/json` (array of entries). An
   unsupported `format` → `400`. A true streaming exporter is deferred with the real
@@ -135,7 +185,10 @@ the path).
 
 ### System Checks (check-runs)
 
-- `POST /api/v1/check-runs` — body `{"checks":[1,2,3]}`.
+- `POST /api/v1/check-runs` — body `{"checks":[1,2,3]}`. Check `6`
+  (`COMM_LOAD`) is evaluated from the real wire budget for the 32-VC / 115200
+  8N1 worst case; its result carries `poll_cycle_us`, `lease_us` and
+  `utilization_permille`.
   - `201 {"run_id":<n>,"status":"running"}`, or `409 {"error":"busy"}` when a run
     is already active.
 - `GET /api/v1/check-runs` — `{"run_id":<n>,"status":"running|completed|incomplete|
@@ -148,6 +201,11 @@ the path).
   `{"bucket_sec":<n>,"uncertain":<n>,"buckets":[{"t","count","gaps","min","max","mean"}]}`.
   Buckets have exact edges `start + i*bucket`; invalid samples show as `gaps`,
   uncertain-time samples are reported separately and never bucketed.
+- `GET /api/v1/history/telemetry?device=<serial>&sensor=<name>&start=<s>&end=<s>&bucket=<s>`
+  → a per-device/sensor series bucketed from the simulator's rolling per-VC sensor
+  ring (`light`|`temp`|`moisture`|`pressure` for a `VC-%04d`, `pressure`|`flow`
+  for a `PC-%04d`): `{"device","sensor","bucket_sec","buckets":[…]}`. Without a
+  source the request falls back to the scalar channel.
 
 ### Updates
 
@@ -224,6 +282,10 @@ serializing; per-object mutations recompute it too.
 - `POST /api/v1/topology/vc` — `{"pc":<n>,"line":<n>,"vc":<n>,...props}` → `200 {"vc":{...}}` / `400` / `404`.
 - `POST /api/v1/topology/vc/add` — `{"pc":<n>,"line":<n>}` → `200 {"vc":{...}}` / `400` when the line already has 30 VCs.
 - `POST /api/v1/topology/vc/remove` — `{"pc":<n>,"line":<n>,"vc":<n>}` → `200 {"ok":true}` / `404`; renumbers the remaining VCs to 1..n.
+- `POST /api/v1/topology/driver-faults` — `{"target":"VC-0001","overrun":bool,
+  "de_turnaround_ticks":n,"adc_latency_ticks":n,"teardrop":bool}` → `200
+  {"ok":true}` / `404`. Host-only low-level driver fault injection; PC targets
+  accept the same fields (ADC latency applies to VCs).
 - `POST /api/v1/topology/save` — `{}` → `200 {"ok":true}` / `500` (writes the fixture file).
 - `POST /api/v1/topology/load` — `{}` → `200 {"ok":true}` / `400` (replaces in-memory state from the fixture file).
 

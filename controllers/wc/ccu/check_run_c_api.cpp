@@ -3,6 +3,7 @@
 #include "controllers/wc/ccu/check_coordinator.h"
 
 using irr::wc::CheckRunCoordinator;
+using irr::wc::evaluateCommLoad;
 using irr::wc::RunStatus;
 
 namespace {
@@ -21,6 +22,28 @@ bool irr_ccu_checkrun_start(const uint32_t *check_ids, uint32_t check_count)
 bool irr_ccu_checkrun_record(uint32_t check_id, bool pass, bool skipped, bool supported)
 {
     return g_run.record(check_id, pass, skipped, supported);
+}
+
+bool irr_ccu_checkrun_run_comm_load(uint32_t baud, uint8_t vc_count)
+{
+    const auto r = evaluateCommLoad(baud, vc_count);
+    return g_run.recordCommLoad(r) && r.pass;
+}
+
+void irr_ccu_checkrun_result_metrics(uint32_t i, uint32_t *poll_cycle_us,
+                                     uint32_t *lease_us,
+                                     uint32_t *utilization_permille)
+{
+    const auto &r = g_run.result(static_cast<size_t>(i));
+    if (poll_cycle_us != nullptr) {
+        *poll_cycle_us = r.poll_cycle_us;
+    }
+    if (lease_us != nullptr) {
+        *lease_us = r.lease_us;
+    }
+    if (utilization_permille != nullptr) {
+        *utilization_permille = r.utilization_permille;
+    }
 }
 
 bool irr_ccu_checkrun_cancel(void)

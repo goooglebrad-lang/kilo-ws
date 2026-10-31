@@ -84,6 +84,20 @@ static int64_t day_index(int64_t epoch)
     return floor_div(epoch, IRR_SECONDS_PER_DAY);
 }
 
+int irr_days_in_month(int year, int month)
+{
+    static const uint8_t kDays[12] = {31, 28, 31, 30, 31, 30,
+                                      31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12) {
+        return 0;
+    }
+    if (month == 2) {
+        bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        return leap ? 29 : 28;
+    }
+    return (int)kDays[month - 1];
+}
+
 bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
 {
     int64_t day = day_index(epoch);
@@ -97,6 +111,20 @@ bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
             return false;
         }
         return ((day - day_index(r->anchor_epoch)) % (int64_t)r->n_days) == 0;
+    case IRR_RECUR_MONTHLY: {
+        if (r->day_of_month == 0u) {
+            return false;
+        }
+        int64_t y;
+        unsigned m, d;
+        civil_from_days(day, &y, &m, &d);
+        unsigned dim = (unsigned)irr_days_in_month((int)y, (int)m);
+        unsigned want = r->day_of_month;
+        if (want > dim) {
+            want = dim; /* 29..31 clamp to the last day of shorter months */
+        }
+        return d == want;
+    }
     case IRR_RECUR_NONE:
     default:
         return false;
@@ -205,6 +233,7 @@ int irr_scheduler_selfcheck(void)
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
+    r.day_of_month = 0;
     r.anchor_epoch = 0;
     r.hour = 6;
     r.minute = 0;

@@ -1,18 +1,17 @@
-/* Configuration section: watering mode, schedule, lanes, zones (read-only). */
+/* Configuration section: network, per-VC config, zones, controller settings. */
 
 async function loadConfiguration() {
   const el = document.getElementById("configuration-content");
   try {
-    const [watering, schedule, lanes, zones, network, vcConfig] = await Promise.all([
-      getJson("/config/watering"),
-      getJson("/config/schedule"),
-      getJson("/config/lanes"),
+    const [zones, network, vcConfig, settings, provisioning] = await Promise.all([
       getJson("/config/zones"),
       getJson("/network"),
       getJson("/config/vc"),
+      getJson("/config/settings"),
+      getJson("/config/network"),
     ]);
-    setState({ config: { watering, schedule, lanes, zones, network, vcConfig } });
-    renderConfiguration(el, { watering, schedule, lanes, zones, network, vcConfig });
+    setState({ config: Object.assign({}, state.config, { zones, network, vcConfig, settings, provisioning }) });
+    renderConfiguration(el, { zones, network, vcConfig, settings, provisioning });
   } catch (e) {
     el.innerHTML = "";
     el.appendChild(errorText(e));
@@ -22,17 +21,9 @@ async function loadConfiguration() {
 function renderConfiguration(el, cfg) {
   el.innerHTML = "";
 
-  const wateringCard = document.createElement("div");
-  renderWateringMode(wateringCard, cfg.watering, saveWatering);
-  el.appendChild(wateringCard);
-
-  const scheduleCard = document.createElement("div");
-  renderSchedule(scheduleCard, cfg.schedule, saveSchedule);
-  el.appendChild(scheduleCard);
-
-  const lanesCard = document.createElement("div");
-  renderLaneControl(lanesCard, cfg.lanes.lanes || [], saveLane);
-  el.appendChild(lanesCard);
+  const provisioningCard = document.createElement("div");
+  renderProvisioning(provisioningCard, cfg.provisioning);
+  el.appendChild(provisioningCard);
 
   const networkCard = document.createElement("div");
   renderNetwork(networkCard, cfg.network);
@@ -41,6 +32,10 @@ function renderConfiguration(el, cfg) {
   const vcConfigCard = document.createElement("div");
   renderVcConfig(vcConfigCard, cfg.zones.zones || [], cfg.vcConfig, saveVcConfig);
   el.appendChild(vcConfigCard);
+
+  const settingsCard = document.createElement("div");
+  renderSettings(settingsCard, cfg.settings, saveSettings);
+  el.appendChild(settingsCard);
 
   const zonesCard = document.createElement("div");
   zonesCard.className = "config-card";
@@ -68,6 +63,65 @@ function renderConfiguration(el, cfg) {
   }
   zonesCard.appendChild(zonesList);
   el.appendChild(zonesCard);
+}
+
+
+function renderProvisioning(el, info) {
+  el.className = "config-card";
+  const title = document.createElement("h3");
+  title.textContent = t("config_wifi");
+  el.appendChild(title);
+
+  const status = document.createElement("p");
+  status.textContent = t("config_wifi_status") + ": "
+    + (info ? t("wifi_status_" + (info.status || "disconnected")) : t("status_unavailable"));
+  el.appendChild(status);
+
+  const ssidLabel = document.createElement("label");
+  ssidLabel.textContent = t("config_wifi_ssid");
+  const ssid = document.createElement("input");
+  ssid.value = info ? info.ssid || "" : "";
+  ssid.maxLength = 32;
+  ssidLabel.appendChild(ssid);
+  el.appendChild(ssidLabel);
+
+  const passLabel = document.createElement("label");
+  passLabel.textContent = t("config_wifi_passphrase");
+  const pass = document.createElement("input");
+  pass.type = "password";
+  pass.maxLength = 64;
+  pass.placeholder = info && info.passphrase_set ? t("config_wifi_keep_pass") : "";
+  passLabel.appendChild(pass);
+  el.appendChild(passLabel);
+
+  const save = document.createElement("button");
+  save.type = "button";
+  save.textContent = t("config_wifi_save");
+  save.addEventListener("click", async () => {
+    try {
+      await postJson("/config/network", {
+        ssid: ssid.value,
+        passphrase: pass.value,
+      });
+      await loadConfiguration();
+    } catch (e) {
+      report(e);
+    }
+  });
+  el.appendChild(save);
+
+  /* URL/QR placeholder: rendered client-side from the reported local URL. */
+  const url = info && info.url ? info.url : "";
+  const urlLine = document.createElement("p");
+  urlLine.className = "wifi-url";
+  urlLine.textContent = url ? t("config_wifi_url") + ": " + url : t("config_wifi_no_url");
+  el.appendChild(urlLine);
+  if (url) {
+    const qr = document.createElement("pre");
+    qr.className = "qr-placeholder";
+    qr.textContent = "[QR] " + url;
+    el.appendChild(qr);
+  }
 }
 
 function renderNetwork(el, network) {
@@ -111,36 +165,18 @@ function renderNetwork(el, network) {
   el.appendChild(list);
 }
 
-async function saveWatering(patch) {
-  try {
-    await postJson("/config/watering", patch);
-    await loadConfiguration();
-  } catch (e) {
-    report(e);
-  }
-}
-
-async function saveSchedule(patch) {
-  try {
-    await postJson("/config/schedule", patch);
-    await loadConfiguration();
-  } catch (e) {
-    report(e);
-  }
-}
-
-async function saveLane(patch) {
-  try {
-    await postJson("/config/lanes", patch);
-    await loadConfiguration();
-  } catch (e) {
-    report(e);
-  }
-}
-
 async function saveVcConfig(patch) {
   try {
     await postJson("/config/vc", patch);
+    await loadConfiguration();
+  } catch (e) {
+    report(e);
+  }
+}
+
+async function saveSettings(patch) {
+  try {
+    await postJson("/config/settings", patch);
     await loadConfiguration();
   } catch (e) {
     report(e);

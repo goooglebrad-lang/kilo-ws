@@ -156,8 +156,40 @@ void write_vc(irr_json_writer_t *w, const VcState &vc)
     irr_json_w_bool(w, vc.fault_temp_sensor);
     fl.key("light");
     irr_json_w_bool(w, vc.fault_light_sensor);
+    fl.key("moisture");
+    irr_json_w_bool(w, vc.fault_moisture_sensor);
     irr_json_w_obj_end(w);
     irr_json_w_obj_end(w);
+}
+
+const char *network_type_str(NetworkType t)
+{
+    switch (t) {
+    case NetworkType::kLine:
+        return "line";
+    case NetworkType::kTrunk:
+        return "trunk";
+    case NetworkType::kPyramid:
+    default:
+        return "pyramid";
+    }
+}
+
+bool parse_network_type(const char *s, NetworkType *out)
+{
+    if (strcmp(s, "line") == 0) {
+        *out = NetworkType::kLine;
+        return true;
+    }
+    if (strcmp(s, "trunk") == 0) {
+        *out = NetworkType::kTrunk;
+        return true;
+    }
+    if (strcmp(s, "pyramid") == 0) {
+        *out = NetworkType::kPyramid;
+        return true;
+    }
+    return false;
 }
 
 void write_line(irr_json_writer_t *w, const LineState &line)
@@ -179,6 +211,8 @@ void write_line(irr_json_writer_t *w, const LineState &line)
         write_vc(w, line.vcs[i]);
     }
     irr_json_w_array_end(w);
+    f.key("network_type");
+    irr_json_w_string(w, network_type_str(line.network_type));
     irr_json_w_obj_end(w);
 }
 
@@ -196,6 +230,12 @@ void write_pc(irr_json_writer_t *w, const PcState &pc)
     irr_json_w_bool(w, pc.pump_on);
     f.key("pressure_pa");
     irr_json_w_int(w, pc.pressure_setpoint_pa);
+    f.key("active_pump");
+    irr_json_w_int(w, pc.active_pump);
+    f.key("level_ml");
+    irr_json_w_int(w, pc.level_ml);
+    f.key("level_valid");
+    irr_json_w_bool(w, pc.level_valid);
     f.key("faults");
     irr_json_w_obj_begin(w);
     FieldWriter fl(w);
@@ -211,6 +251,8 @@ void write_pc(irr_json_writer_t *w, const PcState &pc)
     irr_json_w_bool(w, pc.fault_water_meter);
     fl.key("rs485");
     irr_json_w_bool(w, pc.fault_rs485);
+    fl.key("flow");
+    irr_json_w_bool(w, pc.fault_flow);
     irr_json_w_obj_end(w);
     f.key("lines");
     irr_json_w_array_begin(w);
@@ -425,7 +467,8 @@ bool read_vc_faults(irr_json_reader_t *r, VcState *vc, std::string *err)
     if (!irr_json_begin_object(r)) {
         return fail(err, "bad faults object");
     }
-    bool seen_valve = false, seen_ps = false, seen_temp = false, seen_light = false;
+    bool seen_valve = false, seen_ps = false, seen_temp = false, seen_light = false,
+         seen_moist = false;
     char key[32];
     while (irr_json_next_key(r, key, sizeof(key))) {
         if (strcmp(key, "valve") == 0) {
@@ -436,6 +479,8 @@ bool read_vc_faults(irr_json_reader_t *r, VcState *vc, std::string *err)
             if (!field_bool(r, &seen_temp, &vc->fault_temp_sensor, err)) return false;
         } else if (strcmp(key, "light") == 0) {
             if (!field_bool(r, &seen_light, &vc->fault_light_sensor, err)) return false;
+        } else if (strcmp(key, "moisture") == 0) {
+            if (!field_bool(r, &seen_moist, &vc->fault_moisture_sensor, err)) return false;
         } else {
             return fail(err, "unknown fault field");
         }
@@ -538,6 +583,7 @@ bool read_line(irr_json_reader_t *r, LineState *line, std::string *err)
         return fail(err, "bad line object");
     }
     bool seen_id = false, seen_vo = false, seen_break = false, seen_vcs = false;
+    bool seen_nt = false;
     char key[32];
     while (irr_json_next_key(r, key, sizeof(key))) {
         if (strcmp(key, "id") == 0) {
@@ -545,6 +591,16 @@ bool read_line(irr_json_reader_t *r, LineState *line, std::string *err)
             if (!field_i64(r, &seen_id, &v, err)) return false;
             if (v < 1 || v > kLinesPerPc) return fail(err, "line id out of range");
             line->id = (int)v;
+        } else if (strcmp(key, "network_type") == 0) {
+            if (seen_nt) return fail(err, "duplicate field");
+            seen_nt = true;
+            char nt[16];
+            if (!irr_json_read_string(r, nt, sizeof(nt))) {
+                return fail(err, "bad network_type");
+            }
+            if (!parse_network_type(nt, &line->network_type)) {
+                return fail(err, "unknown network_type");
+            }
         } else if (strcmp(key, "valve_open") == 0) {
             if (!field_bool(r, &seen_vo, &line->valve_open, err)) return false;
         } else if (strcmp(key, "fault_break") == 0) {
@@ -599,7 +655,7 @@ bool read_pc_faults(irr_json_reader_t *r, PcState *pc, std::string *err)
         return fail(err, "bad faults object");
     }
     bool seen_leak = false, seen_cs = false, seen_pump = false, seen_valve = false,
-         seen_wm = false, seen_rs485 = false;
+         seen_wm = false, seen_rs485 = false, seen_flow = false;
     char key[32];
     while (irr_json_next_key(r, key, sizeof(key))) {
         if (strcmp(key, "leak") == 0) {
@@ -614,6 +670,8 @@ bool read_pc_faults(irr_json_reader_t *r, PcState *pc, std::string *err)
             if (!field_bool(r, &seen_wm, &pc->fault_water_meter, err)) return false;
         } else if (strcmp(key, "rs485") == 0) {
             if (!field_bool(r, &seen_rs485, &pc->fault_rs485, err)) return false;
+        } else if (strcmp(key, "flow") == 0) {
+            if (!field_bool(r, &seen_flow, &pc->fault_flow, err)) return false;
         } else {
             return fail(err, "unknown fault field");
         }
@@ -634,7 +692,8 @@ bool read_pc(irr_json_reader_t *r, PcState *pc, std::string *err)
         return fail(err, "bad pc object");
     }
     bool seen_id = false, seen_serial = false, seen_addr = false, seen_pump = false,
-         seen_press = false, seen_faults = false, seen_lines = false;
+         seen_press = false, seen_apump = false, seen_faults = false, seen_lines = false;
+    bool seen_level = false, seen_level_valid = false;
     char key[32];
     while (irr_json_next_key(r, key, sizeof(key))) {
         if (strcmp(key, "id") == 0) {
@@ -657,6 +716,18 @@ bool read_pc(irr_json_reader_t *r, PcState *pc, std::string *err)
             if (!field_i64(r, &seen_press, &v, err)) return false;
             if (v < 0) return fail(err, "pressure out of range");
             pc->pressure_setpoint_pa = v;
+        } else if (strcmp(key, "active_pump") == 0) {
+            int64_t v;
+            if (!field_i64(r, &seen_apump, &v, err)) return false;
+            if (v < 0 || v > 2) return fail(err, "active_pump out of range");
+            pc->active_pump = (uint8_t)v;
+        } else if (strcmp(key, "level_ml") == 0) {
+            int64_t v;
+            if (!field_i64(r, &seen_level, &v, err)) return false;
+            if (v < 0) return fail(err, "level out of range");
+            pc->level_ml = v;
+        } else if (strcmp(key, "level_valid") == 0) {
+            if (!field_bool(r, &seen_level_valid, &pc->level_valid, err)) return false;
         } else if (strcmp(key, "faults") == 0) {
             if (seen_faults) return fail(err, "duplicate field");
             seen_faults = true;

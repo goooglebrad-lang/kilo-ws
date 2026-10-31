@@ -114,6 +114,29 @@ static void test_checkrun_lifecycle(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "cancelled"));
 }
 
+
+static void test_comm_load_check(void)
+{
+    uint8_t out[4096];
+    size_t n = request("POST /api/v1/check-runs HTTP/1.1\r\n"
+                       "Content-Type: application/json\r\n"
+                       "Content-Length: 14\r\n\r\n"
+                       "{\"checks\":[6]}",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "201"));
+
+    n = request("GET /api/v1/check-runs HTTP/1.1\r\nHost: x\r\n\r\n",
+                out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":6"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pass\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"poll_cycle_us\":"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"lease_us\":"));
+
+    (void)request("POST /api/v1/check-runs/cancel HTTP/1.1\r\nHost: x\r\n\r\n",
+                  out, sizeof(out));
+}
+
 static void test_bad_checkrun_rejected(void)
 {
     uint8_t out[512];
@@ -437,6 +460,37 @@ static void test_history_export_json(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"seq\":1"));
 }
 
+
+static int count_substr(const char *hay, const char *needle)
+{
+    int n = 0;
+    const char *p = hay;
+    while ((p = strstr(p, needle)) != NULL) {
+        n++;
+        p += strlen(needle);
+    }
+    return n;
+}
+
+static void test_history_export_streams_pages(void)
+{
+    /* More samples than one hot-ring page (64): the SD ring retains them and
+     * the export streams multiple chunks with a terminating chunk. */
+    for (int i = 0; i < 150; i++) {
+        irr_wc_api_append_telemetry(3000 + i, i,
+                                    (uint8_t)(0x01u | 0x02u));
+    }
+    static uint8_t out[65536];
+    size_t n = request("GET /api/v1/history/export?format=json HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "Transfer-Encoding: chunked"));
+    TEST_ASSERT_TRUE(count_substr((char *)out, "\"seq\":") >= 150);
+    size_t len = strlen((char *)out);
+    TEST_ASSERT_TRUE(len >= 5u);
+    TEST_ASSERT_EQUAL_STRING("0\r\n\r\n", (char *)out + len - 5u);
+}
+
 static void test_history_export_invalid_format(void)
 {
     uint8_t out[512];
@@ -481,6 +535,105 @@ static void test_maintenance_lifecycle(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
 }
 
+static void test_config_settings_roundtrip(void)
+{
+    uint8_t out[1024];
+    size_t n = request("GET /api/v1/config/settings HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"diagnostic_mode\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"battery_alarm_pct\":10"));
+
+    n = post_json("/api/v1/config/settings",
+                  "{\"diagnostic_mode\":true,\"battery_alarm_pct\":15}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"diagnostic_mode\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"battery_alarm_pct\":15"));
+
+    /* Negative value rejected. */
+    n = post_json("/api/v1/config/settings", "{\"poll_period_ms\":-1}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_config_zones_watering(void)
+{
+    uint8_t out[8192];
+    size_t n = request("GET /api/v1/config/zones HTTP/1.1\r\nHost: x\r\n\r\n",
+                       out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"configured\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"irrigation\":["));
+
+    /* Upsert a per-zone config by serial. */
+    n = post_json("/api/v1/config/zones",
+                  "{\"kind\":\"vc\",\"vc_serial\":\"VC-0001\","
+                  "\"irrigation_mode\":\"moisture\",\"target_moisture_pct\":55}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"irrigation_mode\":\"moisture\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"target_moisture_pct\":55"));
+
+    /* Invalid target rejected. */
+    n = post_json("/api/v1/config/zones",
+                  "{\"kind\":\"vc\",\"vc_serial\":\"VC-0001\",\"target_moisture_pct\":101}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+
+static void test_config_network_provisioning(void)
+{
+    uint8_t out[2048];
+    size_t n = post_json("/api/v1/config/network",
+                         "{\"ssid\":\"GardenNet\",\"passphrase\":\"correct-horse\"}",
+                         out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"GardenNet\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"status\":\"disconnected\""));
+
+    /* The passphrase is never returned. */
+    TEST_ASSERT_NULL(strstr((char *)out, "correct-horse"));
+
+    n = request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n",
+                out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "GardenNet"));
+
+    n = post_json("/api/v1/config/network", "{\"ssid\":\"\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void test_watering_no_source(void)
+{
+    uint8_t out[512];
+    /* With no world source registered, manual watering forwards return 404. */
+    size_t n = post_json("/api/v1/watering/start", "{}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+}
+
+static void test_power_no_source(void)
+{
+    uint8_t out[512];
+    size_t n = post_json("/api/v1/control/power", "{\"line\":\"pwr1\",\"on\":true}",
+                         out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    n = post_json("/api/v1/control/pump/select", "{\"pump\":\"main\"}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    n = post_json("/api/v1/stats/reset", "{\"scope\":\"all\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    n = post_json("/api/v1/config/zones/add", "{\"pc\":1,\"line\":1}",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -502,6 +655,7 @@ int main(void)
 
     RUN_TEST(test_status);
     RUN_TEST(test_checkrun_lifecycle);
+    RUN_TEST(test_comm_load_check);
     RUN_TEST(test_bad_checkrun_rejected);
     RUN_TEST(test_telemetry_aggregation);
     RUN_TEST(test_update_flow);
@@ -523,6 +677,11 @@ int main(void)
     RUN_TEST(test_config_zones);
     RUN_TEST(test_config_vc_roundtrip);
     RUN_TEST(test_config_vc_invalid);
+    RUN_TEST(test_config_settings_roundtrip);
+    RUN_TEST(test_config_zones_watering);
+    RUN_TEST(test_config_network_provisioning);
+    RUN_TEST(test_watering_no_source);
+    RUN_TEST(test_power_no_source);
     RUN_TEST(test_network_stub);
     RUN_TEST(test_devices_stub);
     RUN_TEST(test_telemetry_devices_stub);
@@ -532,6 +691,7 @@ int main(void)
     RUN_TEST(test_history_export_invalid_format);
     RUN_TEST(test_history_usage);
     RUN_TEST(test_maintenance_lifecycle);
+    RUN_TEST(test_history_export_streams_pages);
 
     return UNITY_END();
 }

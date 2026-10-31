@@ -78,9 +78,14 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
     }
 }
 
+/* Static task storage (configSUPPORT_DYNAMIC_ALLOCATION = 0). */
+static StaticTask_t g_app_tcb;
+static StackType_t g_app_stack[256];
+
 int main(void)
 {
-    xTaskCreate(vApplicationTask, "psu_app", 256, NULL, 1, NULL);
+    (void)xTaskCreateStatic(vApplicationTask, "psu_app", 256, NULL, 1,
+                            g_app_stack, &g_app_tcb);
     vTaskStartScheduler();
 
     for (;;) {

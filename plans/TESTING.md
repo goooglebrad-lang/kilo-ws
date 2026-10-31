@@ -31,12 +31,18 @@ Filter by label: `ctest --test-dir build/host -L integration --output-on-failure
 | `test_link`, `test_transport`, `test_discovery`, `test_wire_budget`, `test_host_adapter` | bus/framing/discovery |
 | `test_media`, `test_record`, `test_config_store`, `test_revision`, `test_append_log` | storage commit/recovery |
 | `test_history`, `test_query`, `test_persist`, `test_update` | durable history/query/update |
-| `test_scheduler`, `test_moisture`, `test_standalone` | recurrence, moisture, standalone |
+| `test_scheduler`, `test_moisture`, `test_standalone` | recurrence (incl. monthly), moisture, standalone |
 | `test_maintenance`, `test_calibration`, `test_local_ui` | fill/blow-out, calibration, local UI |
 | `test_pc`, `test_vc`, `test_psu`, `test_wc_coordinator`, `test_check_coordinator` | role controllers |
 | `test_engine`, `test_config`, `test_scenario`, `test_physics`, `test_telemetry` | simulator harness |
 | `test_json`, `test_http` | JSON parser, HTTP server core |
 | `test_wc_api`, `test_sim_api`, `test_concurrent` | loopback HTTP APIs (incl. concurrent) |
+| `test_rs485_driver_faults` | RX overrun/resync, DE turnaround, teardrop, ADC latency |
+| `test_comm_load` (`test_check_coordinator` + `test_wc_api`) | bus-budget PASS at 115200 and FAIL at 2400 |
+| `test_webui_serve` | minified dist tree, gzip serving, traversal guard |
+| `test_provisioning` | credential round-trip, invalid SSID, AP/connected/fault status |
+| `test_sd_history` | large-ring wrap/eviction, torn write, SD-removal gaps, file round-trip |
+| `test_wc_persist` | settings + zone persistence, torn-slot recovery, seed fallback |
 | `rtos_*` | FreeRTOS real-time integration |
 
 ## 3. Adding a unit test

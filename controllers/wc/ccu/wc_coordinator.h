@@ -30,9 +30,11 @@ enum class DeviceRole : uint8_t {
 };
 
 static constexpr int kNoDestination = -1;
-static constexpr size_t kMaxDevices = 16;
+/* One RS-485 inventory covers up to 32 VCs, 4 PCs, and the PSU (D9). */
+static constexpr size_t kMaxDevices = 40;
 static constexpr size_t kMaxQueue = 4;
-static constexpr int kMaxDestinations = 32;
+/* One watering destination per VC (32) plus one per VC-less line (4). */
+static constexpr int kMaxDestinations = 36;
 
 struct DeviceRecord {
     uint32_t serial = 0;
@@ -114,6 +116,7 @@ struct DeliveryRequest {
     int destination = kNoDestination;
     uint32_t vc_serial = 0;
     uint32_t pc_serial = 0;
+    uint8_t valve_index = 0; /* PC outlet (0..3) for this delivery's line */
     uint64_t volume_ul = 0;
     irr_time_us deadline = 0;
     irr_time_us pc_permit_us = 0;

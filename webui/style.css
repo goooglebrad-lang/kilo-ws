@@ -5,6 +5,7 @@
   --text: #1c2733;
   --muted: #5c6b7a;
   --accent: #2684ff;
+  --water: #2e7d32;
   --ok: #1f8a4c;
   --warn: #b8860b;
   --err: #c0392b;
@@ -85,6 +86,20 @@ body {
   background: var(--accent);
   color: #fff;
 }
+.app-nav a.active[data-route="watering"] { background: var(--water); }
+
+.header-box {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Watering section green accent (ui_draft.md page 2). */
+.section-watering h2 { color: var(--water); }
+.section-watering button.primary {
+  background: var(--water);
+  border-color: var(--water);
+}
+.section-watering button.primary:hover { background: #256428; }
 
 main {
   max-width: 64rem;
@@ -135,6 +150,12 @@ h3 { font-size: 1.05rem; margin: 0 0 0.5rem; }
 .error { color: var(--err); }
 
 /* Status card */
+.status-overall {
+  font-weight: 700;
+  font-size: 1.1rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid #eef1f4;
+}
 .kv {
   display: flex;
   align-items: center;

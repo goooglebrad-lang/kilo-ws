@@ -6,8 +6,11 @@
 #include "controllers/wc/api/wc_api_util.h"
 #include "controllers/wc/ccu/check_run_c_api.h"
 #include "hal/host/file_media.h"
+#include "hal/host/sd_file_media.h"
+#include "shared/comm/crc24.h"
 #include "shared/comm/json.h"
 #include "shared/control/maintenance.h"
+#include "shared/control/provisioning.h"
 #include "shared/data/config_store.h"
 #include "shared/data/history.h"
 #include "shared/data/query.h"
@@ -57,6 +60,7 @@ typedef struct {
     bool flow_valid;
     int32_t capacity_pct;
     bool capacity_valid;
+    bool level_valid;
     int64_t capacity_ml;
     int64_t water_ml;
 
@@ -95,6 +99,50 @@ typedef struct {
 
 static wc_state_t g_wc;
 
+/* Long-term SD ring (S39). The host substitute is a logical byte-addressable
+ * IRR_MEDIA_SD region; persistence to a file is explicit via sd_load/save. */
+static uint8_t g_sd_backing[IRR_WC_API_SD_HISTORY_SLOTS * IRR_HISTORY_ENTRY_SIZE];
+static irr_media_t g_sd_media;
+static irr_history_t g_sd_history;
+static bool g_sd_ready;
+
+/* WiFi provisioning (S39). Credentials are persisted in the NET region; the
+ * radio link itself is a hardware bring-up gate. */
+static irr_provisioning_t g_prov;
+static uint32_t g_net_commit;
+static int g_net_active_slot = -1;
+
+static void sd_history_init(void)
+{
+    memset(g_sd_backing, 0xFF, sizeof(g_sd_backing));
+    irr_media_init(&g_sd_media, IRR_MEDIA_SD, g_sd_backing,
+                   (uint32_t)sizeof(g_sd_backing), 1u);
+    irr_history_init(&g_sd_history, &g_sd_media, 0, IRR_WC_API_SD_HISTORY_SLOTS);
+    (void)irr_history_recover(&g_sd_history);
+    g_sd_ready = true;
+}
+
+/* Every durable append writes the hot FRAM ring and the long-term SD ring. */
+static void history_append(uint8_t channel, uint8_t flags, int64_t ts_epoch,
+                           int32_t value)
+{
+    (void)irr_history_append(&g_wc.history, channel, flags, ts_epoch, value);
+    if (g_sd_ready) {
+        (void)irr_history_append(&g_sd_history, channel, flags, ts_epoch, value);
+    }
+}
+
+/* D11: previous fault snapshot for pull-based event emission. */
+static irr_wc_topology_t g_prev_topo;
+static bool g_prev_topo_valid = false;
+
+static bool wc_read_topology(irr_wc_topology_t *out);
+static void respond_json_body(irr_http_response_t *resp, int status,
+                              irr_json_writer_t *w);
+static void bad_request(irr_http_response_t *resp);
+static void wc_log_fault_events(const irr_wc_topology_t *cur);
+static irr_history_t *hist(void);
+
 /* File-scope maintenance state (fill/blow-out/refill), host-only. */
 static irr_maintenance_t g_maint;
 
@@ -121,6 +169,9 @@ void irr_wc_api_get_watering_cfg(irr_wc_watering_cfg_t *out)
     out->portion_ml = g_wc.model.portion_ml;
     out->moisture_enabled = g_wc.model.moisture_enabled;
     out->humidity_target_pct = g_wc.model.humidity_target_pct;
+    /* Per-zone delivery timeout (D11); the sim uses this as the moisture
+     * timeout bound. Default 600 s. */
+    out->max_duration_s = 600;
 }
 
 /* Project the registered world source into the host model's physical/observed
@@ -136,6 +187,7 @@ static void wc_refresh_world(void)
 
     g_wc.model.capacity_pct = w.capacity_pct;
     g_wc.model.capacity_valid = w.capacity_valid;
+    g_wc.model.level_valid = w.level_valid;
     g_wc.model.capacity_ml = w.capacity_ml;
     g_wc.model.water_ml = w.water_ml;
     g_wc.model.pump_running = w.pump_running;
@@ -145,6 +197,23 @@ static void wc_refresh_world(void)
         g_wc.model.valves.available[i] = w.valve_available[i];
     }
     g_wc.model.degraded = w.degraded;
+
+    /* D11: runtime-derived faults (no-flow, pressure-diff, moisture-timeout)
+     * also mark the device degraded. */
+    irr_wc_topology_t topo;
+    if (wc_read_topology(&topo)) {
+        for (uint8_t i = 0; i < topo.pc_count; i++) {
+            if (topo.pcs[i].fault_flow || topo.pcs[i].fault_pressure_diff) {
+                g_wc.model.degraded = true;
+            }
+        }
+        for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+            if (topo.net_vcs[i].fault_moisture_timeout) {
+                g_wc.model.degraded = true;
+            }
+        }
+        wc_log_fault_events(&topo);
+    }
 }
 
 /* Read the projected network/VC tree. Returns false (leaving *out zeroed) when
@@ -157,6 +226,56 @@ static bool wc_read_topology(irr_wc_topology_t *out)
     }
     g_world_src.read_topology(out);
     return true;
+}
+
+/* D11: append an EVENT history entry for each fault that became active since
+ * the previous observation (pull-based fault -> event-log emission). The value
+ * encodes the fault kind (1xx WC, 2xx PC, 3xx VC); the timestamp is the device
+ * uptime so range queries see a valid epoch. */
+static void wc_append_fault_event(int32_t code)
+{
+    history_append(IRR_HISTORY_CH_EVENT,
+                   IRR_HISTORY_FLAG_TIME_VALID | IRR_HISTORY_FLAG_SAMPLE_VALID,
+                   g_wc.model.uptime_s, code);
+}
+
+static void wc_log_fault_events(const irr_wc_topology_t *cur)
+{
+    if (!g_prev_topo_valid) {
+        g_prev_topo = *cur;
+        g_prev_topo_valid = true;
+        return;
+    }
+
+    if (cur->wc_fault_rs485 && !g_prev_topo.wc_fault_rs485) wc_append_fault_event(101);
+    if (cur->wc_fault_config_flash && !g_prev_topo.wc_fault_config_flash) wc_append_fault_event(102);
+    if (cur->wc_fault_oled && !g_prev_topo.wc_fault_oled) wc_append_fault_event(103);
+    if (cur->wc_fault_buzzer && !g_prev_topo.wc_fault_buzzer) wc_append_fault_event(104);
+
+    for (uint8_t i = 0; i < cur->pc_count && i < g_prev_topo.pc_count; i++) {
+        const irr_wc_pc_t *c = &cur->pcs[i];
+        const irr_wc_pc_t *p = &g_prev_topo.pcs[i];
+        if (c->fault_leak && !p->fault_leak) wc_append_fault_event(201);
+        if (c->fault_config_storage && !p->fault_config_storage) wc_append_fault_event(202);
+        if (c->fault_pump && !p->fault_pump) wc_append_fault_event(203);
+        if (c->fault_valve && !p->fault_valve) wc_append_fault_event(204);
+        if (c->fault_water_meter && !p->fault_water_meter) wc_append_fault_event(205);
+        if (c->fault_rs485 && !p->fault_rs485) wc_append_fault_event(206);
+        if (c->fault_flow && !p->fault_flow) wc_append_fault_event(207);
+        if (c->fault_pressure_diff && !p->fault_pressure_diff) wc_append_fault_event(208);
+    }
+    for (uint8_t i = 0; i < cur->net_vc_count && i < g_prev_topo.net_vc_count; i++) {
+        const irr_wc_net_vc_t *c = &cur->net_vcs[i];
+        const irr_wc_net_vc_t *p = &g_prev_topo.net_vcs[i];
+        if (c->fault_valve && !p->fault_valve) wc_append_fault_event(301);
+        if (c->fault_pressure_sensor && !p->fault_pressure_sensor) wc_append_fault_event(302);
+        if (c->fault_temp_sensor && !p->fault_temp_sensor) wc_append_fault_event(303);
+        if (c->fault_light_sensor && !p->fault_light_sensor) wc_append_fault_event(304);
+        if (c->fault_moisture_sensor && !p->fault_moisture_sensor) wc_append_fault_event(305);
+        if (c->fault_moisture_timeout && !p->fault_moisture_timeout) wc_append_fault_event(306);
+    }
+
+    g_prev_topo = *cur;
 }
 
 static irr_history_t *hist(void)
@@ -221,6 +340,656 @@ static bool vc_config_serial_known(const char *serial)
     return false;
 }
 
+/* ---- per-zone irrigation model (D9/D10/D12) --------------------------- */
+
+typedef struct {
+    uint8_t kind;            /* IRR_WC_ZONE_KIND_* */
+    char vc_serial[16];      /* kind=vc */
+    uint8_t pc_id;           /* kind=line owner */
+    uint8_t line_id;         /* kind=line id (also vc context, informational) */
+    bool present;
+    uint8_t irrigation_mode; /* IRR_WC_ZONE_VOLUME / IRR_WC_ZONE_MOISTURE */
+    int32_t volume_ml;
+    int32_t target_moisture_pct;
+    int32_t max_duration_s;
+    uint8_t period;          /* IRR_WC_SCHED_* */
+    char start_time[6];      /* "HH:MM" (specific) */
+    uint8_t weekday_mask;    /* bit0=Mon..bit6=Sun */
+    uint8_t interval_days;   /* 1..4 */
+    uint8_t interval_basis;  /* IRR_WC_BASIS_* */
+    bool explicit_schedule;  /* set by POST /config/zones, not by zones_seed() */
+    uint8_t network_type;    /* IRR_WC_NET_* (line zones; VC zones inherit) */
+} irr_wc_zone_t;
+
+static irr_wc_zone_t g_zones[IRR_WC_MAX_ZONES];
+static bool g_zones_seeded = false;
+
+static const char *wc_zone_period_str(uint8_t p)
+{
+    switch (p) {
+    case IRR_WC_SCHED_MORNING: return "morning";
+    case IRR_WC_SCHED_DAY: return "day";
+    case IRR_WC_SCHED_EVENING: return "evening";
+    case IRR_WC_SCHED_NIGHT: return "night";
+    case IRR_WC_SCHED_ALLDAY: return "allday";
+    case IRR_WC_SCHED_SPECIFIC: return "specific";
+    default: return "night";
+    }
+}
+
+static int wc_zone_period_from_str(const char *s)
+{
+    if (strcmp(s, "morning") == 0) return (int)IRR_WC_SCHED_MORNING;
+    if (strcmp(s, "day") == 0) return (int)IRR_WC_SCHED_DAY;
+    if (strcmp(s, "evening") == 0) return (int)IRR_WC_SCHED_EVENING;
+    if (strcmp(s, "night") == 0) return (int)IRR_WC_SCHED_NIGHT;
+    if (strcmp(s, "allday") == 0) return (int)IRR_WC_SCHED_ALLDAY;
+    if (strcmp(s, "specific") == 0) return (int)IRR_WC_SCHED_SPECIFIC;
+    return -1;
+}
+
+static const char *wc_zone_kind_str(uint8_t k)
+{
+    return k == IRR_WC_ZONE_KIND_LINE ? "line" : "vc";
+}
+
+static const char *wc_zone_mode_str(uint8_t m)
+{
+    return m == IRR_WC_ZONE_MOISTURE ? "moisture" : "volume";
+}
+
+static const char *wc_zone_basis_str(uint8_t b)
+{
+    return b == IRR_WC_BASIS_MONTH ? "month" : "week";
+}
+
+static const char *wc_net_type_str(uint8_t t)
+{
+    switch (t) {
+    case IRR_WC_NET_LINE:
+        return "line";
+    case IRR_WC_NET_TRUNK:
+        return "trunk";
+    case IRR_WC_NET_PYRAMID:
+    default:
+        return "pyramid";
+    }
+}
+
+static void zone_find_vc(const char *serial, irr_wc_zone_t **out)
+{
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        if (g_zones[i].present && g_zones[i].kind == IRR_WC_ZONE_KIND_VC &&
+            strcmp(g_zones[i].vc_serial, serial) == 0) {
+            *out = &g_zones[i];
+            return;
+        }
+    }
+    *out = NULL;
+}
+
+static void zone_find_line(uint8_t pc_id, uint8_t line_id, irr_wc_zone_t **out)
+{
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        if (g_zones[i].present && g_zones[i].kind == IRR_WC_ZONE_KIND_LINE &&
+            g_zones[i].pc_id == pc_id && g_zones[i].line_id == line_id) {
+            *out = &g_zones[i];
+            return;
+        }
+    }
+    *out = NULL;
+}
+
+static irr_wc_zone_t *zone_upsert_vc(const char *serial)
+{
+    irr_wc_zone_t *z = NULL;
+    zone_find_vc(serial, &z);
+    if (z != NULL) {
+        return z;
+    }
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        if (!g_zones[i].present) {
+            irr_wc_zone_t *n = &g_zones[i];
+            memset(n, 0, sizeof(*n));
+            n->kind = IRR_WC_ZONE_KIND_VC;
+            n->network_type = IRR_WC_NET_PYRAMID;
+            memcpy(n->vc_serial, serial, 15u);
+            n->vc_serial[15] = '\0';
+            n->present = true;
+            return n;
+        }
+    }
+    return NULL;
+}
+
+static irr_wc_zone_t *zone_upsert_line(uint8_t pc_id, uint8_t line_id)
+{
+    irr_wc_zone_t *z = NULL;
+    zone_find_line(pc_id, line_id, &z);
+    if (z != NULL) {
+        return z;
+    }
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        if (!g_zones[i].present) {
+            irr_wc_zone_t *n = &g_zones[i];
+            memset(n, 0, sizeof(*n));
+            n->kind = IRR_WC_ZONE_KIND_LINE;
+            n->pc_id = pc_id;
+            n->line_id = line_id;
+            n->network_type = IRR_WC_NET_PYRAMID;
+            n->present = true;
+            return n;
+        }
+    }
+    return NULL;
+}
+
+/* Seed zones from the legacy global watering/schedule/lane config + the
+ * discovered topology so the UI never shows an empty config (task #29).
+ * Idempotent: existing zones are kept, only missing zones are seeded. */
+static void zones_seed(void)
+{
+    if (g_zones_seeded) {
+        return;
+    }
+    g_zones_seeded = true;
+
+    irr_wc_topology_t topo;
+    if (wc_read_topology(&topo)) {
+        for (uint8_t li = 0; li < topo.line_count; li++) {
+            for (uint8_t vi = 0; vi < topo.lines[li].vc_count; vi++) {
+                const char *serial = topo.lines[li].vcs[vi].serial;
+                irr_wc_zone_t *z = NULL;
+                zone_find_vc(serial, &z);
+                if (z != NULL) {
+                    continue;
+                }
+                z = zone_upsert_vc(serial);
+                if (z == NULL) {
+                    return;
+                }
+                z->irrigation_mode = g_wc.model.moisture_enabled
+                    ? IRR_WC_ZONE_MOISTURE : IRR_WC_ZONE_VOLUME;
+                z->volume_ml = g_wc.model.portion_ml;
+                z->target_moisture_pct = g_wc.model.humidity_target_pct;
+                z->max_duration_s = 600;
+                z->period = g_wc.model.period == IRR_WC_PERIOD_ALLDAY
+                    ? IRR_WC_SCHED_ALLDAY
+                    : (g_wc.model.period == IRR_WC_PERIOD_DAY
+                           ? IRR_WC_SCHED_DAY : IRR_WC_SCHED_NIGHT);
+                memcpy(z->start_time, g_wc.model.start_time, 6u);
+                z->weekday_mask = 0x7F;
+                z->interval_days = (uint8_t)g_wc.model.freq_per_days;
+                z->interval_basis = IRR_WC_BASIS_WEEK;
+                z->network_type = topo.lines[li].network_type;
+            }
+            /* Seed a VC-less line zone. */
+            irr_wc_zone_t *lz = NULL;
+            zone_find_line(1u, topo.lines[li].id, &lz);
+            if (lz != NULL) {
+                continue;
+            }
+            lz = zone_upsert_line(1u, topo.lines[li].id);
+            if (lz == NULL) {
+                return;
+            }
+            lz->irrigation_mode = IRR_WC_ZONE_VOLUME;
+            lz->volume_ml = 20;
+            lz->target_moisture_pct = g_wc.model.humidity_target_pct;
+            lz->max_duration_s = 600;
+            lz->period = IRR_WC_SCHED_NIGHT;
+            memcpy(lz->start_time, g_wc.model.start_time, 6u);
+            lz->weekday_mask = 0x7F;
+            lz->interval_days = (uint8_t)g_wc.model.freq_per_days;
+            lz->interval_basis = IRR_WC_BASIS_WEEK;
+            lz->network_type = topo.lines[li].network_type;
+        }
+        return;
+    }
+
+    /* No source: seed from the legacy lane list. */
+    for (uint32_t i = 0; i < g_wc.model.lane_count; i++) {
+        char serial[16];
+        snprintf(serial, sizeof(serial), "VC-%04u", g_wc.model.lanes[i].id);
+        irr_wc_zone_t *z = NULL;
+        zone_find_vc(serial, &z);
+        if (z != NULL) {
+            continue;
+        }
+        z = zone_upsert_vc(serial);
+        if (z == NULL) {
+            return;
+        }
+        z->irrigation_mode = IRR_WC_ZONE_VOLUME;
+        z->volume_ml = g_wc.model.lanes[i].volume_ml;
+        z->target_moisture_pct = g_wc.model.humidity_target_pct;
+        z->max_duration_s = 600;
+        z->period = IRR_WC_SCHED_NIGHT;
+        memcpy(z->start_time, g_wc.model.lanes[i].time, 6u);
+        z->weekday_mask = 0x7F;
+        z->interval_days = (uint8_t)g_wc.model.freq_per_days;
+        z->interval_basis = IRR_WC_BASIS_WEEK;
+    }
+}
+
+/* ---- per-zone durable persistence (S39) ------------------------------- */
+
+static uint32_t g_zone_commit;
+static int g_zone_active_slot = -1;
+
+static void put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static uint32_t get_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static void put_be16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static uint16_t get_be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+/* Packed zone record: fixed little-endian field order, no struct padding. */
+static void zone_encode(const irr_wc_zone_t *z, uint8_t *out)
+{
+    memset(out, 0, IRR_WC_API_ZONE_RECORD_SIZE);
+    out[0] = z->kind;
+    out[1] = z->explicit_schedule ? 1u : 0u;
+    out[2] = z->network_type;
+    out[3] = z->pc_id;
+    out[4] = z->line_id;
+    out[5] = z->irrigation_mode;
+    out[6] = z->period;
+    out[7] = z->weekday_mask;
+    out[8] = z->interval_days;
+    out[9] = z->interval_basis;
+    put_be32(&out[10], (uint32_t)z->volume_ml);
+    put_be32(&out[14], (uint32_t)z->target_moisture_pct);
+    put_be32(&out[18], (uint32_t)z->max_duration_s);
+    memcpy(&out[22], z->start_time, 6u);
+    memcpy(&out[28], z->vc_serial, 16u);
+}
+
+static void zone_decode(const uint8_t *in, irr_wc_zone_t *z)
+{
+    memset(z, 0, sizeof(*z));
+    z->present = true;
+    z->kind = in[0];
+    z->explicit_schedule = in[1] != 0u;
+    z->network_type = in[2];
+    z->pc_id = in[3];
+    z->line_id = in[4];
+    z->irrigation_mode = in[5];
+    z->period = in[6];
+    z->weekday_mask = in[7];
+    z->interval_days = in[8];
+    z->interval_basis = in[9];
+    z->volume_ml = (int32_t)get_be32(&in[10]);
+    z->target_moisture_pct = (int32_t)get_be32(&in[14]);
+    z->max_duration_s = (int32_t)get_be32(&in[18]);
+    memcpy(z->start_time, &in[22], 6u);
+    memcpy(z->vc_serial, &in[28], 16u);
+    z->vc_serial[15] = '\0';
+}
+
+static uint32_t zone_slot_off(int slot)
+{
+    return IRR_WC_API_ZONES_OFF + (uint32_t)slot * IRR_WC_API_ZONE_SLOT_SIZE;
+}
+
+static void zones_persist(void)
+{
+    uint8_t slot[IRR_WC_API_ZONE_SLOT_SIZE];
+    memset(slot, 0xFF, sizeof(slot));
+
+    uint8_t count = 0;
+    size_t off = 6u;
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        if (!g_zones[i].present) {
+            continue;
+        }
+        zone_encode(&g_zones[i], &slot[off]);
+        off += IRR_WC_API_ZONE_RECORD_SIZE;
+        count++;
+    }
+    uint32_t next = g_zone_commit + 1u;
+    put_be32(&slot[0], next);
+    put_be16(&slot[4], count);
+    uint32_t crc = irr_crc24(slot, off);
+    slot[off] = (uint8_t)(crc >> 16);
+    slot[off + 1u] = (uint8_t)(crc >> 8);
+    slot[off + 2u] = (uint8_t)crc;
+    size_t used = off + 3u;
+
+    int target = g_zone_active_slot == 0 ? 1 : 0;
+    uint32_t o = zone_slot_off(target);
+    if (irr_media_erase(&g_wc.media, o, (uint32_t)sizeof(slot)) != IRR_MEDIA_OK) {
+        return;
+    }
+    if (irr_media_write(&g_wc.media, o, slot, (uint32_t)used) != IRR_MEDIA_OK) {
+        return;
+    }
+    g_zone_commit = next;
+    g_zone_active_slot = target;
+}
+
+/* Returns the number of zones loaded (>=0), or -1 when neither slot is valid. */
+static int zones_load(void)
+{
+    uint8_t slot[IRR_WC_API_ZONE_SLOT_SIZE];
+    irr_wc_zone_t best[IRR_WC_MAX_ZONES];
+    uint32_t best_commit = 0;
+    int best_slot = -1;
+    int best_count = -1;
+
+    memset(best, 0, sizeof(best));
+    for (int s = 0; s < 2; s++) {
+        uint32_t o = zone_slot_off(s);
+        if (irr_media_read(&g_wc.media, o, slot, (uint32_t)sizeof(slot)) !=
+            IRR_MEDIA_OK) {
+            continue;
+        }
+        uint16_t count = get_be16(&slot[4]);
+        if (count > IRR_WC_MAX_ZONES) {
+            continue;
+        }
+        size_t used = 6u + (size_t)count * IRR_WC_API_ZONE_RECORD_SIZE;
+        uint32_t crc = irr_crc24(slot, used);
+        uint32_t stored = ((uint32_t)slot[used] << 16) |
+                          ((uint32_t)slot[used + 1u] << 8) |
+                          (uint32_t)slot[used + 2u];
+        if (stored != crc) {
+            continue;
+        }
+        uint32_t commit = get_be32(&slot[0]);
+        if (best_slot >= 0 && commit < best_commit) {
+            continue;
+        }
+        irr_wc_zone_t parsed[IRR_WC_MAX_ZONES];
+        memset(parsed, 0, sizeof(parsed));
+        for (uint16_t i = 0; i < count; i++) {
+            zone_decode(&slot[6u + (size_t)i * IRR_WC_API_ZONE_RECORD_SIZE],
+                        &parsed[i]);
+        }
+        memcpy(best, parsed, sizeof(best));
+        best_commit = commit;
+        best_slot = s;
+        best_count = (int)count;
+    }
+    if (best_slot < 0) {
+        g_zone_commit = 0;
+        g_zone_active_slot = -1;
+        memset(g_zones, 0, sizeof(g_zones));
+        return -1;
+    }
+    memcpy(g_zones, best, sizeof(g_zones));
+    g_zone_commit = best_commit;
+    g_zone_active_slot = best_slot;
+    return best_count;
+}
+
+/* ---- WiFi provisioning persistence (S39) ------------------------------- */
+
+static uint32_t net_slot_off(int slot)
+{
+    return IRR_WC_API_NET_OFF + (uint32_t)slot * IRR_WC_API_NET_SLOT_SIZE;
+}
+
+static void network_persist(void)
+{
+    uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
+    memset(slot, 0, sizeof(slot));
+    uint32_t next = g_net_commit + 1u;
+    put_be32(&slot[0], next);
+    slot[4] = g_prov.have_credentials ? 1u : 0u;
+    memcpy(&slot[5], g_prov.ssid, 32u);
+    memcpy(&slot[37], g_prov.passphrase, 64u);
+    uint32_t crc = irr_crc24(slot, 101u);
+    slot[101] = (uint8_t)(crc >> 16);
+    slot[102] = (uint8_t)(crc >> 8);
+    slot[103] = (uint8_t)crc;
+
+    int target = g_net_active_slot == 0 ? 1 : 0;
+    uint32_t off = net_slot_off(target);
+    if (irr_media_erase(&g_wc.media, off, IRR_WC_API_NET_SLOT_SIZE) != IRR_MEDIA_OK) {
+        return;
+    }
+    if (irr_media_write(&g_wc.media, off, slot, IRR_WC_API_NET_SLOT_SIZE) != IRR_MEDIA_OK) {
+        return;
+    }
+    g_net_commit = next;
+    g_net_active_slot = target;
+}
+
+static void network_load(void)
+{
+    uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
+    uint32_t best_commit = 0;
+    int best_slot = -1;
+    for (int s = 0; s < 2; s++) {
+        if (irr_media_read(&g_wc.media, net_slot_off(s), slot,
+                           IRR_WC_API_NET_SLOT_SIZE) != IRR_MEDIA_OK) {
+            continue;
+        }
+        uint32_t crc = irr_crc24(slot, 101u);
+        uint32_t stored = ((uint32_t)slot[101] << 16) |
+                          ((uint32_t)slot[102] << 8) | slot[103];
+        if (crc != stored) {
+            continue;
+        }
+        uint32_t commit = get_be32(&slot[0]);
+        if (best_slot >= 0 && commit < best_commit) {
+            continue;
+        }
+        best_commit = commit;
+        best_slot = s;
+    }
+    irr_provisioning_init(&g_prov);
+    if (best_slot < 0) {
+        g_net_commit = 0;
+        g_net_active_slot = -1;
+        return;
+    }
+    (void)irr_media_read(&g_wc.media, net_slot_off(best_slot), slot,
+                         IRR_WC_API_NET_SLOT_SIZE);
+    g_net_commit = best_commit;
+    g_net_active_slot = best_slot;
+    if (slot[4] != 0u) {
+        char ssid[IRR_PROV_SSID_MAX + 1u];
+        char pass[IRR_PROV_PASS_MAX + 1u];
+        memcpy(ssid, &slot[5], 32u);
+        ssid[32] = '\0';
+        memcpy(pass, &slot[37], 64u);
+        pass[64] = '\0';
+        (void)irr_provisioning_set_credentials(&g_prov, ssid, pass);
+    }
+}
+
+
+/* ---- WiFi provisioning + local UI status (S39) ------------------------- */
+
+static void network_write_json(irr_json_writer_t *w)
+{
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "ssid");
+    irr_json_w_string(w, g_prov.ssid);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "passphrase_set");
+    irr_json_w_bool(w, g_prov.have_credentials && g_prov.passphrase[0] != '\0');
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "state");
+    irr_json_w_string(w, irr_provisioning_state_str(&g_prov));
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "status");
+    irr_json_w_string(w, irr_provisioning_status_str(&g_prov));
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "url");
+    irr_json_w_string(w, irr_provisioning_display_url(&g_prov));
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "system_fault");
+    irr_json_w_bool(w, g_prov.system_fault);
+    irr_json_w_obj_end(w);
+}
+
+static void handle_config_network_get(const irr_http_request_t *req,
+                                      irr_http_response_t *resp)
+{
+    (void)req;
+    char buf[512];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    network_write_json(&w);
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_config_network_post(const irr_http_request_t *req,
+                                       irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char ssid[IRR_PROV_SSID_MAX + 1u];
+    char pass[IRR_PROV_PASS_MAX + 1u];
+    ssid[0] = '\0';
+    pass[0] = '\0';
+    bool have_ssid = false;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "ssid") == 0) {
+            if (!irr_json_read_string(&r, ssid, sizeof(ssid))) {
+                bad_request(resp);
+                return;
+            }
+            have_ssid = true;
+        } else if (strcmp(key, "passphrase") == 0) {
+            if (!irr_json_read_string(&r, pass, sizeof(pass))) {
+                bad_request(resp);
+                return;
+            }
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r) || !have_ssid) {
+        bad_request(resp);
+        return;
+    }
+    if (!irr_provisioning_set_credentials(&g_prov, ssid, pass)) {
+        bad_request(resp);
+        return;
+    }
+    network_persist();
+
+    char buf[512];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    network_write_json(&w);
+    respond_json_body(resp, 200, &w);
+}
+
+/* ---- controller settings (D6) ----------------------------------------- */
+
+typedef struct {
+    bool present;
+    bool diagnostic_mode;
+    /* WC CCU/PSU tolerance/alarm/calibration/diagnostic limits. */
+    int32_t battery_alarm_pct;
+    int32_t battery_warn_pct;
+    int32_t pressure_tolerance_pct;
+    int32_t pressure_alarm_pct;
+    int32_t flow_tolerance_pct;
+    int32_t temp_tolerance_mc;
+    /* Timing characteristics (system.md §7). */
+    int32_t poll_period_ms;
+    int32_t timeout_ms;
+    int32_t retry_delay_ms;
+} irr_wc_settings_t;
+
+static irr_wc_settings_t g_settings;
+static irr_config_store_t g_settings_store;
+
+static void settings_defaults(void)
+{
+    g_settings.diagnostic_mode = false;
+    g_settings.battery_alarm_pct = 10;
+    g_settings.battery_warn_pct = 20;
+    g_settings.pressure_tolerance_pct = 5;
+    g_settings.pressure_alarm_pct = 10;
+    g_settings.flow_tolerance_pct = 5;
+    g_settings.temp_tolerance_mc = 2000;
+    g_settings.poll_period_ms = 1000;
+    g_settings.timeout_ms = 500;
+    g_settings.retry_delay_ms = 100;
+}
+
+static void settings_persist(void)
+{
+    uint8_t data[IRR_CONFIG_MAX_SIZE];
+    memset(data, 0, sizeof(data));
+    data[0] = g_settings.diagnostic_mode ? 1u : 0u;
+    /* Pack the int32 fields big-endian after the flags byte. */
+    size_t off = 1;
+    const int32_t fields[9] = {
+        g_settings.battery_alarm_pct, g_settings.battery_warn_pct,
+        g_settings.pressure_tolerance_pct, g_settings.pressure_alarm_pct,
+        g_settings.flow_tolerance_pct, g_settings.temp_tolerance_mc,
+        g_settings.poll_period_ms, g_settings.timeout_ms,
+        g_settings.retry_delay_ms,
+    };
+    for (size_t i = 0; i < 9; i++) {
+        uint32_t v = (uint32_t)fields[i];
+        data[off] = (uint8_t)(v >> 24);
+        data[off + 1] = (uint8_t)(v >> 16);
+        data[off + 2] = (uint8_t)(v >> 8);
+        data[off + 3] = (uint8_t)v;
+        off += 4;
+    }
+    (void)irr_config_store_commit(&g_settings_store, 1u, data, (uint16_t)off);
+}
+
+static void settings_load(void)
+{
+    settings_defaults();
+    uint8_t data[IRR_CONFIG_MAX_SIZE];
+    uint16_t len = 0;
+    uint16_t version = 0;
+    if (irr_config_store_load(&g_settings_store, &version, data, sizeof(data),
+                              &len) != 0 || len < 37u) {
+        return;
+    }
+    g_settings.diagnostic_mode = data[0] != 0u;
+    size_t off = 1;
+    int32_t *fields[9] = {
+        &g_settings.battery_alarm_pct, &g_settings.battery_warn_pct,
+        &g_settings.pressure_tolerance_pct, &g_settings.pressure_alarm_pct,
+        &g_settings.flow_tolerance_pct, &g_settings.temp_tolerance_mc,
+        &g_settings.poll_period_ms, &g_settings.timeout_ms,
+        &g_settings.retry_delay_ms,
+    };
+    for (size_t i = 0; i < 9; i++) {
+        uint32_t v = ((uint32_t)data[off] << 24) | ((uint32_t)data[off + 1] << 16) |
+                     ((uint32_t)data[off + 2] << 8) | (uint32_t)data[off + 3];
+        *fields[i] = (int32_t)v;
+        off += 4;
+    }
+}
+
 void irr_wc_api_init(void)
 {
     memset(&g_wc, 0, sizeof(g_wc));
@@ -239,6 +1008,13 @@ void irr_wc_api_init(void)
                     IRR_WC_API_STAGE_SIZE, IRR_UPDATE_ROLE_WC_CCU, true);
     irr_update_set_maintenance(&g_wc.update, true);
     irr_update_recover(&g_wc.update);
+
+    irr_config_store_init(&g_settings_store, &g_wc.media, IRR_WC_API_SETTINGS_OFF,
+                          IRR_WC_API_SETTINGS_OFF + IRR_CONFIG_SLOT_SIZE);
+    settings_load();
+
+    /* A valid zone region (even with zero zones) suppresses the legacy seed. */
+    g_zones_seeded = zones_load() >= 0;
 
     g_wc.time_valid = true;
 
@@ -291,16 +1067,49 @@ void irr_wc_api_init(void)
     m->degraded = false;
 
     irr_maint_init(&g_maint, 50000000u); /* 50 L tank capacity */
+
+    sd_history_init();
+    network_load();
+}
+
+int irr_wc_api_sd_load(const char *path)
+{
+    if (!g_sd_ready) {
+        sd_history_init();
+    }
+    if (path == NULL) {
+        return -1;
+    }
+    irr_sd_file_media_t fm;
+    irr_sd_file_media_init(&fm, &g_sd_media, path);
+    int rc = irr_sd_file_media_load(&fm);
+    if (rc == 0 || rc == 1) {
+        (void)irr_history_recover(&g_sd_history);
+    }
+    return rc;
+}
+
+int irr_wc_api_sd_save(const char *path)
+{
+    if (!g_sd_ready) {
+        sd_history_init();
+    }
+    if (path == NULL) {
+        return -1;
+    }
+    irr_sd_file_media_t fm;
+    irr_sd_file_media_init(&fm, &g_sd_media, path);
+    return irr_sd_file_media_save(&fm);
 }
 
 void irr_wc_api_append_telemetry(int64_t ts_epoch, int32_t value, uint8_t flags)
 {
-    (void)irr_history_append(hist(), IRR_HISTORY_CH_TELEMETRY, flags, ts_epoch, value);
+    history_append(IRR_HISTORY_CH_TELEMETRY, flags, ts_epoch, value);
 }
 
 void irr_wc_api_append_watering(int64_t ts_epoch, int32_t value_ml, uint8_t flags)
 {
-    (void)irr_history_append(hist(), IRR_HISTORY_CH_WATERING, flags, ts_epoch, value_ml);
+    history_append(IRR_HISTORY_CH_WATERING, flags, ts_epoch, value_ml);
 }
 
 int irr_wc_api_persist_load(const char *path)
@@ -318,6 +1127,13 @@ int irr_wc_api_persist_load(const char *path)
         (void)irr_config_store_recover(&g_wc.store);
         (void)irr_history_recover(&g_wc.history);
         irr_update_recover(&g_wc.update);
+        (void)irr_config_store_recover(&g_settings_store);
+        settings_load();
+        g_zones_seeded = zones_load() >= 0;
+        char sdpath[512];
+        snprintf(sdpath, sizeof(sdpath), "%s.sd", path);
+        (void)irr_wc_api_sd_load(sdpath);
+        network_load();
     }
     return rc;
 }
@@ -330,7 +1146,15 @@ int irr_wc_api_persist_save(const char *path)
         return -1;
     }
     irr_file_media_init(&fm, &g_wc.media, path);
-    return irr_file_media_save(&fm);
+    int rc = irr_file_media_save(&fm);
+    char sdpath[512];
+    snprintf(sdpath, sizeof(sdpath), "%s.sd", path);
+    network_persist();
+    int sdrc = irr_wc_api_sd_save(sdpath);
+    if (sdrc != 0 && sdrc != 1) {
+        return sdrc;
+    }
+    return rc;
 }
 
 /* ---- small helpers ---------------------------------------------------- */
@@ -518,6 +1342,23 @@ static void handle_devices(const irr_http_request_t *req, irr_http_response_t *r
     respond_json_body(resp, 200, &w);
 }
 
+static void w_str_array(irr_json_writer_t *w, const char *const *names, const bool *flags, size_t n)
+{
+    irr_json_w_array_begin(w);
+    bool first = true;
+    for (size_t i = 0; i < n; i++) {
+        if (!flags[i]) {
+            continue;
+        }
+        if (!first) {
+            irr_json_w_comma(w);
+        }
+        first = false;
+        irr_json_w_string(w, names[i]);
+    }
+    irr_json_w_array_end(w);
+}
+
 static void handle_network(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -550,6 +1391,14 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
         }
     }
 
+    static const char *const wc_fault_names[] = {"rs485", "config_flash", "oled", "buzzer"};
+    const bool wc_faults[4] = {
+        topo.wc_fault_rs485, topo.wc_fault_config_flash,
+        topo.wc_fault_oled, topo.wc_fault_buzzer,
+    };
+    static const char *const pc_fault_names[] = {"leak", "config_storage", "pump", "valve", "water_meter", "rs485", "flow", "pressure_diff"};
+    static const char *const vc_fault_names[] = {"valve", "pressure_sensor", "temp_sensor", "light_sensor", "moisture_sensor", "moisture_timeout"};
+
     char buf[8192];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
@@ -562,6 +1411,25 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "vc_count");
     irr_json_w_uint(&w, topo.net_vc_count);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "wc_faults");
+    w_str_array(&w, wc_fault_names, wc_faults, 4);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "stats");
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "crc_errors");
+    irr_json_w_uint(&w, topo.crc_errors);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "retries");
+    irr_json_w_uint(&w, topo.retries);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "last_valid_response_age_us");
+    if (topo.last_valid_response_age_us < 0) {
+        irr_json_w_null(&w);
+    } else {
+        irr_json_w_int(&w, topo.last_valid_response_age_us);
+    }
+    irr_json_w_obj_end(&w);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "pcs");
     irr_json_w_array_begin(&w);
@@ -581,6 +1449,32 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "address");
         irr_json_w_uint(&w, topo.pcs[i].address);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "fault_flags");
+        {
+            const bool f[8] = {
+                topo.pcs[i].fault_leak, topo.pcs[i].fault_config_storage,
+                topo.pcs[i].fault_pump, topo.pcs[i].fault_valve,
+                topo.pcs[i].fault_water_meter, topo.pcs[i].fault_rs485,
+                topo.pcs[i].fault_flow, topo.pcs[i].fault_pressure_diff,
+            };
+            w_str_array(&w, pc_fault_names, f, 8);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "flow_ml_min");
+        w_int_or_null(&w, topo.pcs[i].flow_ml_min, topo.pcs[i].flow_valid);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "delivered_ml");
+        irr_json_w_int(&w, topo.pcs[i].delivered_ml);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "active_pump");
+        irr_json_w_uint(&w, topo.pcs[i].active_pump);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pump_cycles");
+        irr_json_w_uint(&w, topo.pcs[i].pump_cycles);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pump_runtime_s");
+        irr_json_w_uint(&w, topo.pcs[i].pump_runtime_s);
         irr_json_w_obj_end(&w);
     }
     irr_json_w_array_end(&w);
@@ -609,6 +1503,16 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "address");
         irr_json_w_uint(&w, topo.net_vcs[i].address);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "fault_flags");
+        {
+            const bool f[6] = {
+                topo.net_vcs[i].fault_valve, topo.net_vcs[i].fault_pressure_sensor,
+                topo.net_vcs[i].fault_temp_sensor, topo.net_vcs[i].fault_light_sensor,
+                topo.net_vcs[i].fault_moisture_sensor, topo.net_vcs[i].fault_moisture_timeout,
+            };
+            w_str_array(&w, vc_fault_names, f, 6);
+        }
         irr_json_w_obj_end(&w);
     }
     irr_json_w_array_end(&w);
@@ -681,6 +1585,14 @@ static void handle_checkrun_start(const irr_http_request_t *req, irr_http_respon
         irr_http_respond_json(resp, 409, "{\"error\":\"busy\"}", 17);
         return;
     }
+    /* COMM_LOAD is evaluated from the real wire-budget model for the 32-VC /
+     * 115200 8N1 worst case and recorded with its numeric evidence. */
+    for (uint32_t i = 0; i < n; i++) {
+        if (ids[i] == IRR_CCU_CHECK_COMM_LOAD) {
+            (void)irr_ccu_checkrun_run_comm_load(115200u, 32u);
+            break;
+        }
+    }
 
     char buf[128];
     irr_json_writer_t w;
@@ -741,6 +1653,19 @@ static void handle_checkrun_list(const irr_http_request_t *req, irr_http_respons
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "supported");
         irr_json_w_bool(&w, supported);
+        uint32_t poll_us = 0, lease_us = 0, util = 0;
+        irr_ccu_checkrun_result_metrics(i, &poll_us, &lease_us, &util);
+        if (poll_us != 0u || lease_us != 0u) {
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "poll_cycle_us");
+            irr_json_w_uint(&w, poll_us);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "lease_us");
+            irr_json_w_uint(&w, lease_us);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "utilization_permille");
+            irr_json_w_uint(&w, util);
+        }
         irr_json_w_obj_end(&w);
     }
     irr_json_w_array_end(&w);
@@ -768,6 +1693,76 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
     (void)query_int(req, "bucket", &bucket);
     if (bucket <= 0 || end <= start) {
         irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+        return;
+    }
+
+    /* Per-device/sensor series (D7): forward to the sim's rolling sensor ring. */
+    char device[16];
+    char sensor[16];
+    device[0] = '\0';
+    sensor[0] = '\0';
+    const bool have_device = wc_query_str(req, "device", device, sizeof(device));
+    const bool have_sensor = wc_query_str(req, "sensor", sensor, sizeof(sensor));
+
+    if (have_device && have_sensor && g_world_src.read_sensor_history != NULL) {
+        irr_wc_sensor_history_t h;
+        g_world_src.read_sensor_history(device, sensor, start, end,
+                                        (uint32_t)bucket, &h);
+        char buf[4096];
+        irr_json_writer_t w;
+        irr_json_writer_init(&w, buf, sizeof(buf));
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "device");
+        irr_json_w_string(&w, device);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "sensor");
+        irr_json_w_string(&w, sensor);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "bucket_sec");
+        irr_json_w_int(&w, bucket);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "uncertain");
+        irr_json_w_uint(&w, 0);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "buckets");
+        irr_json_w_array_begin(&w);
+        bool first = true;
+        for (uint32_t i = 0; i < IRR_WC_SENSOR_BUCKETS; i++) {
+            const irr_wc_sensor_bucket_t *b = &h.buckets[i];
+            if (!b->has_data) {
+                continue;
+            }
+            if (!first) {
+                irr_json_w_comma(&w);
+            }
+            first = false;
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "t");
+            irr_json_w_int(&w, b->bucket_start_epoch);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "count");
+            irr_json_w_uint(&w, b->count);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "gaps");
+            irr_json_w_uint(&w, 0);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "min");
+            irr_json_w_int(&w, b->min);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "max");
+            irr_json_w_int(&w, b->max);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "mean");
+            irr_json_w_int(&w, b->mean);
+            irr_json_w_obj_end(&w);
+        }
+        irr_json_w_array_end(&w);
+        irr_json_w_obj_end(&w);
+        if (w.overflow) {
+            internal_error(resp);
+            return;
+        }
+        respond_json_body(resp, 200, &w);
         return;
     }
 
@@ -1017,7 +2012,7 @@ static void handle_watering_status(const irr_http_request_t *req, irr_http_respo
         g_world_src.read_watering_status(&s);
     }
 
-    char buf[256];
+    char buf[4096];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
@@ -1035,6 +2030,28 @@ static void handle_watering_status(const irr_http_request_t *req, irr_http_respo
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "doses_released");
     irr_json_w_uint(&w, s.doses_released);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "plan");
+    irr_json_w_array_begin(&w);
+    for (uint8_t i = 0; i < s.plan_count; i++) {
+        if (i > 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "destination");
+        irr_json_w_int(&w, s.plan[i].destination);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "vc_serial");
+        irr_json_w_uint(&w, s.plan[i].vc_serial);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "recur");
+        irr_json_w_uint(&w, s.plan[i].recur_kind);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "day_of_month");
+        irr_json_w_uint(&w, s.plan[i].day_of_month);
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
     irr_json_w_obj_end(&w);
     respond_json_body(resp, 200, &w);
 }
@@ -1058,6 +2075,9 @@ static void handle_telemetry_current(const irr_http_request_t *req, irr_http_res
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "capacity_pct");
     w_int_or_null(&w, g_wc.model.capacity_pct, g_wc.model.capacity_valid);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "level_valid");
+    irr_json_w_bool(&w, g_wc.model.level_valid);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "capacity_ml");
     w_int64_or_null(&w, g_wc.model.capacity_ml, g_wc.model.capacity_valid);
@@ -1869,65 +2889,6 @@ static void handle_config_vc_post(const irr_http_request_t *req, irr_http_respon
     respond_json_body(resp, 200, &w);
 }
 
-static void handle_config_zones(const irr_http_request_t *req, irr_http_response_t *resp)
-{
-    (void)req;
-    irr_wc_topology_t topo;
-    if (!wc_read_topology(&topo)) {
-        irr_http_respond_json(resp, 200, "{\"configured\":false,\"zones\":[]}",
-                              strlen("{\"configured\":false,\"zones\":[]}"));
-        return;
-    }
-
-    char buf[8192];
-    irr_json_writer_t w;
-    irr_json_writer_init(&w, buf, sizeof(buf));
-    irr_json_w_obj_begin(&w);
-    irr_json_w_key(&w, "configured");
-    irr_json_w_bool(&w, topo.configured);
-    irr_json_w_comma(&w);
-    irr_json_w_key(&w, "zones");
-    irr_json_w_array_begin(&w);
-    for (uint8_t li = 0; li < topo.line_count; li++) {
-        if (li != 0u) {
-            irr_json_w_comma(&w);
-        }
-        irr_json_w_obj_begin(&w);
-        irr_json_w_key(&w, "id");
-        irr_json_w_uint(&w, topo.lines[li].id);
-        irr_json_w_comma(&w);
-        irr_json_w_key(&w, "vcs");
-        irr_json_w_array_begin(&w);
-        for (uint8_t vi = 0; vi < topo.lines[li].vc_count; vi++) {
-            if (vi != 0u) {
-                irr_json_w_comma(&w);
-            }
-            irr_json_w_obj_begin(&w);
-            irr_json_w_key(&w, "id");
-            irr_json_w_uint(&w, topo.lines[li].vcs[vi].id);
-            irr_json_w_comma(&w);
-            irr_json_w_key(&w, "serial");
-            irr_json_w_string(&w, topo.lines[li].vcs[vi].serial);
-            irr_json_w_comma(&w);
-            irr_json_w_key(&w, "online");
-            irr_json_w_bool(&w, topo.lines[li].vcs[vi].online);
-            irr_json_w_comma(&w);
-            irr_json_w_key(&w, "open");
-            irr_json_w_bool(&w, topo.lines[li].vcs[vi].open);
-            irr_json_w_obj_end(&w);
-        }
-        irr_json_w_array_end(&w);
-        irr_json_w_obj_end(&w);
-    }
-    irr_json_w_array_end(&w);
-    irr_json_w_obj_end(&w);
-    if (w.overflow) {
-        internal_error(resp);
-        return;
-    }
-    respond_json_body(resp, 200, &w);
-}
-
 static void handle_history_usage(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2081,79 +3042,69 @@ static void handle_history_export(const irr_http_request_t *req, irr_http_respon
         return;
     }
 
-    char buf[8192];
-    irr_json_writer_t w;
-    irr_json_writer_init(&w, buf, sizeof(buf));
+    /* Long-term ring when attached; the hot ring is the smaller fallback.
+     * Pages are emitted as HTTP chunks so RAM stays bounded regardless of the
+     * number of retained samples. */
+    const irr_history_t *src = g_sd_ready ? &g_sd_history : hist();
+    const uint32_t total = irr_history_count(src);
 
-    irr_history_sample_t samples[64];
+    irr_http_chunked_begin(resp, 200,
+                           as_json ? "application/json; charset=utf-8" : "text/csv");
     if (as_json) {
-        irr_json_w_array_begin(&w);
-        uint32_t cursor = 0;
-        bool first = true;
-        for (;;) {
-            uint32_t next = 0;
-            uint32_t n = irr_query_range(hist(), IRR_QUERY_CHANNEL_ANY, start, end,
-                                         cursor, samples, 64u, &next);
-            for (uint32_t i = 0; i < n; i++) {
-                const irr_history_sample_t *s = &samples[i];
-                if (!first) {
-                    irr_json_w_comma(&w);
-                }
-                first = false;
-                irr_json_w_obj_begin(&w);
-                irr_json_w_key(&w, "seq");
-                irr_json_w_uint(&w, s->seq);
-                irr_json_w_comma(&w);
-                irr_json_w_key(&w, "channel");
-                irr_json_w_string(&w, wc_channel_str(s->channel));
-                irr_json_w_comma(&w);
-                irr_json_w_key(&w, "ts_epoch");
-                irr_json_w_int(&w, s->ts_epoch);
-                irr_json_w_comma(&w);
-                irr_json_w_key(&w, "value");
-                irr_json_w_int(&w, s->value);
-                irr_json_w_comma(&w);
-                irr_json_w_key(&w, "time_valid");
-                irr_json_w_bool(&w, (s->flags & IRR_HISTORY_FLAG_TIME_VALID) != 0u);
-                irr_json_w_obj_end(&w);
-            }
-            if (n < 64u) {
-                break;
-            }
-            cursor = next;
-        }
-        irr_json_w_array_end(&w);
+        (void)irr_http_send_chunk(resp, (const uint8_t *)"[", 1u);
     } else {
-        irr_json_w_raw(&w, "seq,channel,ts,value,valid\n");
-        uint32_t cursor = 0;
-        for (;;) {
-            uint32_t next = 0;
-            uint32_t n = irr_query_range(hist(), IRR_QUERY_CHANNEL_ANY, start, end,
-                                         cursor, samples, 64u, &next);
-            for (uint32_t i = 0; i < n; i++) {
-                const irr_history_sample_t *s = &samples[i];
-                char row[128];
-                int rn = snprintf(row, sizeof(row), "%u,%s,%lld,%d,%u\n",
-                                  s->seq, wc_channel_str(s->channel),
-                                  (long long)s->ts_epoch, (int)s->value,
-                                  (s->flags & IRR_HISTORY_FLAG_TIME_VALID) != 0u ? 1u : 0u);
-                if (rn > 0 && (size_t)rn < sizeof(row)) {
-                    irr_json_w_raw(&w, row);
-                }
-            }
-            if (n < 64u) {
-                break;
-            }
-            cursor = next;
-        }
+        static const char header[] = "seq,channel,ts,value,valid\n";
+        (void)irr_http_send_chunk(resp, (const uint8_t *)header, sizeof(header) - 1u);
     }
 
-    if (w.overflow) {
-        internal_error(resp);
-        return;
+    char page[4096];
+    size_t plen = 0;
+    bool first = true;
+    for (uint32_t i = 0; i < total; i++) {
+        irr_history_sample_t s;
+        if (irr_history_sample(src, i, &s) != IRR_HISTORY_OK) {
+            continue;
+        }
+        if ((s.flags & IRR_HISTORY_FLAG_TIME_VALID) == 0u ||
+            s.ts_epoch < start || s.ts_epoch >= end) {
+            continue;
+        }
+        char row[192];
+        int rn;
+        if (as_json) {
+            rn = snprintf(row, sizeof(row),
+                          "%s{\"seq\":%u,\"channel\":\"%s\",\"ts_epoch\":%lld,"
+                          "\"value\":%d,\"time_valid\":true}",
+                          first ? "" : ",", s.seq, wc_channel_str(s.channel),
+                          (long long)s.ts_epoch, (int)s.value);
+        } else {
+            rn = snprintf(row, sizeof(row), "%u,%s,%lld,%d,%u\n",
+                          s.seq, wc_channel_str(s.channel),
+                          (long long)s.ts_epoch, (int)s.value,
+                          (s.flags & IRR_HISTORY_FLAG_TIME_VALID) != 0u ? 1u : 0u);
+        }
+        if (rn <= 0 || (size_t)rn >= sizeof(row)) {
+            continue;
+        }
+        if (plen + (size_t)rn > sizeof(page)) {
+            (void)irr_http_send_chunk(resp, (const uint8_t *)page, plen);
+            plen = 0;
+        }
+        memcpy(&page[plen], row, (size_t)rn);
+        plen += (size_t)rn;
+        first = false;
+        if (plen >= sizeof(page) - sizeof(row)) {
+            (void)irr_http_send_chunk(resp, (const uint8_t *)page, plen);
+            plen = 0;
+        }
     }
-    irr_http_respond(resp, 200, as_json ? "application/json; charset=utf-8" : "text/csv",
-                     (const uint8_t *)w.buf, w.len);
+    if (plen != 0u) {
+        (void)irr_http_send_chunk(resp, (const uint8_t *)page, plen);
+    }
+    if (as_json) {
+        (void)irr_http_send_chunk(resp, (const uint8_t *)"]", 1u);
+    }
+    irr_http_chunked_end(resp);
 }
 
 /* ---- maintenance ------------------------------------------------------ */
@@ -2284,6 +3235,822 @@ static void handle_maintenance_load(const irr_http_request_t *req, irr_http_resp
     handle_maintenance_get(req, resp);
 }
 
+/* ---- per-zone irrigation + settings + control/watering handlers --------- */
+
+size_t irr_wc_api_get_zones(irr_wc_zone_cfg_t *out, size_t cap)
+{
+    zones_seed();
+    size_t n = 0;
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        const irr_wc_zone_t *z = &g_zones[i];
+        if (!z->present) {
+            continue;
+        }
+        if (out != NULL && n < cap) {
+            irr_wc_zone_cfg_t *o = &out[n];
+            memset(o, 0, sizeof(*o));
+            o->kind = z->kind;
+            memcpy(o->vc_serial, z->vc_serial, sizeof(o->vc_serial));
+            o->pc_id = z->pc_id;
+            o->line_id = z->line_id;
+            o->irrigation_mode = z->irrigation_mode;
+            o->volume_ml = z->volume_ml;
+            o->target_moisture_pct = z->target_moisture_pct;
+            o->max_duration_s = z->max_duration_s;
+            o->period = z->period;
+            memcpy(o->start_time, z->start_time, sizeof(o->start_time));
+            o->weekday_mask = z->weekday_mask;
+            o->interval_days = z->interval_days;
+            o->interval_basis = z->interval_basis;
+            o->explicit_schedule = z->explicit_schedule;
+            o->network_type = z->network_type;
+        }
+        n++;
+    }
+    return n;
+}
+
+static void zone_write(irr_json_writer_t *w, const irr_wc_zone_t *z)
+{
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "kind");
+    irr_json_w_string(w, wc_zone_kind_str(z->kind));
+    irr_json_w_comma(w);
+    if (z->kind == IRR_WC_ZONE_KIND_VC) {
+        irr_json_w_key(w, "vc_serial");
+        irr_json_w_string(w, z->vc_serial);
+    } else {
+        irr_json_w_key(w, "pc_id");
+        irr_json_w_uint(w, z->pc_id);
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "line_id");
+        irr_json_w_uint(w, z->line_id);
+    }
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "irrigation_mode");
+    irr_json_w_string(w, wc_zone_mode_str(z->irrigation_mode));
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "volume_ml");
+    irr_json_w_int(w, z->volume_ml);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "target_moisture_pct");
+    irr_json_w_int(w, z->target_moisture_pct);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "max_duration_s");
+    irr_json_w_int(w, z->max_duration_s);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "network_type");
+    irr_json_w_string(w, wc_net_type_str(z->network_type));
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "schedule");
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "period");
+    irr_json_w_string(w, wc_zone_period_str(z->period));
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "start_time");
+    irr_json_w_string(w, z->start_time);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "weekday_mask");
+    irr_json_w_uint(w, z->weekday_mask);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "interval_days");
+    irr_json_w_uint(w, z->interval_days);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "interval_basis");
+    irr_json_w_string(w, wc_zone_basis_str(z->interval_basis));
+    irr_json_w_obj_end(w);
+    irr_json_w_obj_end(w);
+}
+
+/* GET /config/zones: topology tree (backward-compatible) + per-zone irrigation. */
+static void handle_config_zones(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    irr_wc_topology_t topo;
+    const bool have_net = wc_read_topology(&topo);
+    zones_seed();
+    if (have_net) {
+        for (uint8_t li = 0; li < topo.line_count; li++) {
+            for (uint8_t zi = 0; zi < IRR_WC_MAX_ZONES; zi++) {
+                if (g_zones[zi].present && g_zones[zi].kind == IRR_WC_ZONE_KIND_LINE &&
+                    g_zones[zi].line_id == topo.lines[li].id) {
+                    g_zones[zi].network_type = topo.lines[li].network_type;
+                }
+            }
+        }
+    }
+
+    char buf[16384];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "configured");
+    irr_json_w_bool(&w, have_net && topo.configured);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "zones");
+    irr_json_w_array_begin(&w);
+    if (have_net) {
+        for (uint8_t li = 0; li < topo.line_count; li++) {
+            if (li != 0u) {
+                irr_json_w_comma(&w);
+            }
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "id");
+            irr_json_w_uint(&w, topo.lines[li].id);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "vcs");
+            irr_json_w_array_begin(&w);
+            for (uint8_t vi = 0; vi < topo.lines[li].vc_count; vi++) {
+                if (vi != 0u) {
+                    irr_json_w_comma(&w);
+                }
+                irr_json_w_obj_begin(&w);
+                irr_json_w_key(&w, "id");
+                irr_json_w_uint(&w, topo.lines[li].vcs[vi].id);
+                irr_json_w_comma(&w);
+                irr_json_w_key(&w, "serial");
+                irr_json_w_string(&w, topo.lines[li].vcs[vi].serial);
+                irr_json_w_comma(&w);
+                irr_json_w_key(&w, "online");
+                irr_json_w_bool(&w, topo.lines[li].vcs[vi].online);
+                irr_json_w_comma(&w);
+                irr_json_w_key(&w, "open");
+                irr_json_w_bool(&w, topo.lines[li].vcs[vi].open);
+                irr_json_w_obj_end(&w);
+            }
+            irr_json_w_array_end(&w);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "network_type");
+            irr_json_w_string(&w, wc_net_type_str(topo.lines[li].network_type));
+            irr_json_w_obj_end(&w);
+        }
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "irrigation");
+    irr_json_w_array_begin(&w);
+    bool first = true;
+    for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
+        if (!g_zones[i].present) {
+            continue;
+        }
+        if (!first) {
+            irr_json_w_comma(&w);
+        }
+        first = false;
+        zone_write(&w, &g_zones[i]);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+/* POST /config/zones: update one zone's irrigation config (subset patch). */
+static void handle_config_zones_post(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+
+    uint8_t kind = IRR_WC_ZONE_KIND_VC;
+    char serial[16];
+    serial[0] = '\0';
+    int64_t pc_id = 0, line_id = 0;
+    bool have_kind = false, have_serial = false, have_pc = false, have_line = false;
+    bool have_mode = false, have_volume = false, have_target = false, have_maxdur = false;
+    int64_t mode = 0, volume = 0, target = 0, maxdur = 0;
+    /* schedule sub-object */
+    bool have_sched = false;
+    int64_t sched_period = -1, sched_wd = -1, sched_days = -1, sched_basis = -1;
+    char sched_start[16];
+    sched_start[0] = '\0';
+    bool have_start = false;
+
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "kind") == 0) {
+            char k[16];
+            if (!irr_json_read_string(&r, k, sizeof(k))) { bad_request(resp); return; }
+            if (strcmp(k, "line") == 0) {
+                kind = IRR_WC_ZONE_KIND_LINE;
+            } else if (strcmp(k, "vc") == 0) {
+                kind = IRR_WC_ZONE_KIND_VC;
+            } else {
+                bad_request(resp);
+                return;
+            }
+            have_kind = true;
+        } else if (strcmp(key, "vc_serial") == 0) {
+            if (!irr_json_read_string(&r, serial, sizeof(serial))) { bad_request(resp); return; }
+            have_serial = true;
+        } else if (strcmp(key, "pc_id") == 0) {
+            if (!irr_json_read_int(&r, &pc_id)) { bad_request(resp); return; }
+            have_pc = true;
+        } else if (strcmp(key, "line_id") == 0) {
+            if (!irr_json_read_int(&r, &line_id)) { bad_request(resp); return; }
+            have_line = true;
+        } else if (strcmp(key, "irrigation_mode") == 0) {
+            char m[16];
+            if (!irr_json_read_string(&r, m, sizeof(m))) { bad_request(resp); return; }
+            if (strcmp(m, "moisture") == 0) {
+                mode = IRR_WC_ZONE_MOISTURE;
+            } else if (strcmp(m, "volume") == 0) {
+                mode = IRR_WC_ZONE_VOLUME;
+            } else {
+                bad_request(resp);
+                return;
+            }
+            have_mode = true;
+        } else if (strcmp(key, "volume_ml") == 0) {
+            if (!irr_json_read_int(&r, &volume)) { bad_request(resp); return; }
+            have_volume = true;
+        } else if (strcmp(key, "target_moisture_pct") == 0) {
+            if (!irr_json_read_int(&r, &target)) { bad_request(resp); return; }
+            have_target = true;
+        } else if (strcmp(key, "max_duration_s") == 0) {
+            if (!irr_json_read_int(&r, &maxdur)) { bad_request(resp); return; }
+            have_maxdur = true;
+        } else if (strcmp(key, "schedule") == 0) {
+            if (!irr_json_begin_object(&r)) { bad_request(resp); return; }
+            char sk[32];
+            while (irr_json_next_key(&r, sk, sizeof(sk))) {
+                if (strcmp(sk, "period") == 0) {
+                    char p[16];
+                    if (!irr_json_read_string(&r, p, sizeof(p))) { bad_request(resp); return; }
+                    int v = wc_zone_period_from_str(p);
+                    if (v < 0) { bad_request(resp); return; }
+                    sched_period = v;
+                } else if (strcmp(sk, "start_time") == 0) {
+                    if (!irr_json_read_string(&r, sched_start, sizeof(sched_start))) { bad_request(resp); return; }
+                    have_start = true;
+                } else if (strcmp(sk, "weekday_mask") == 0) {
+                    if (!irr_json_read_int(&r, &sched_wd)) { bad_request(resp); return; }
+                } else if (strcmp(sk, "interval_days") == 0) {
+                    if (!irr_json_read_int(&r, &sched_days)) { bad_request(resp); return; }
+                } else if (strcmp(sk, "interval_basis") == 0) {
+                    char b[16];
+                    if (!irr_json_read_string(&r, b, sizeof(b))) { bad_request(resp); return; }
+                    if (strcmp(b, "month") == 0) {
+                        sched_basis = IRR_WC_BASIS_MONTH;
+                    } else if (strcmp(b, "week") == 0) {
+                        sched_basis = IRR_WC_BASIS_WEEK;
+                    } else {
+                        bad_request(resp);
+                        return;
+                    }
+                } else {
+                    irr_json_skip_value(&r);
+                }
+            }
+            if (!irr_json_end_object_value(&r)) { bad_request(resp); return; }
+            have_sched = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    if (have_volume && volume <= 0) { bad_request(resp); return; }
+    if (have_target && (target < 0 || target > 100)) { bad_request(resp); return; }
+    if (have_maxdur && maxdur <= 0) { bad_request(resp); return; }
+    if (have_sched && have_start) {
+        int hh = 0, mm = 0;
+        if (!wc_parse_hhmm(sched_start, &hh, &mm)) { bad_request(resp); return; }
+    }
+
+    zones_seed();
+    irr_wc_zone_t *z = NULL;
+    if (!have_kind || kind == IRR_WC_ZONE_KIND_VC) {
+        if (!have_serial || serial[0] == '\0') { bad_request(resp); return; }
+        z = zone_upsert_vc(serial);
+    } else {
+        if (!have_pc || !have_line) { bad_request(resp); return; }
+        z = zone_upsert_line((uint8_t)pc_id, (uint8_t)line_id);
+    }
+    if (z == NULL) {
+        internal_error(resp);
+        return;
+    }
+    if (have_sched) {
+        z->explicit_schedule = true;
+    }
+    if (have_mode) {
+        z->irrigation_mode = (uint8_t)mode;
+    }
+    if (have_volume) {
+        z->volume_ml = (int32_t)volume;
+    }
+    if (have_target) {
+        z->target_moisture_pct = (int32_t)target;
+    }
+    if (have_maxdur) {
+        z->max_duration_s = (int32_t)maxdur;
+    }
+    if (have_sched) {
+        if (sched_period >= 0) {
+            z->period = (uint8_t)sched_period;
+        }
+        if (have_start) {
+            memcpy(z->start_time, sched_start, 6u);
+        }
+        if (sched_wd >= 0) {
+            z->weekday_mask = (uint8_t)sched_wd;
+        }
+        if (sched_days >= 0) {
+            z->interval_days = (uint8_t)sched_days;
+        }
+        if (sched_basis >= 0) {
+            z->interval_basis = (uint8_t)sched_basis;
+        }
+    }
+
+    zones_persist();
+
+    char buf[512];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    zone_write(&w, z);
+    respond_json_body(resp, 200, &w);
+}
+
+/* Zone editing (D4): forward the mutation to the world model (resync there). */
+static void handle_config_zones_edit(const irr_http_request_t *req, irr_http_response_t *resp,
+                                     uint8_t op)
+{
+    if (g_world_src.zone_cmd == NULL) {
+        not_found(resp);
+        return;
+    }
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    irr_wc_zone_cmd_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = op;
+    bool have_pc = false, have_line = false, have_vc = false;
+    int64_t pc = 0, line = 0, vc = 0;
+
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pc") == 0 || strcmp(key, "pc_id") == 0) {
+            if (!irr_json_read_int(&r, &pc)) { bad_request(resp); return; }
+            have_pc = true;
+        } else if (strcmp(key, "line") == 0 || strcmp(key, "line_id") == 0) {
+            if (!irr_json_read_int(&r, &line)) { bad_request(resp); return; }
+            have_line = true;
+        } else if (strcmp(key, "vc") == 0 || strcmp(key, "vc_id") == 0) {
+            if (!irr_json_read_int(&r, &vc)) { bad_request(resp); return; }
+            have_vc = true;
+        } else if (strcmp(key, "serial") == 0) {
+            if (!irr_json_read_string(&r, cmd.serial, sizeof(cmd.serial))) { bad_request(resp); return; }
+        } else if (strcmp(key, "kind") == 0) {
+            int64_t k = 0;
+            if (!irr_json_read_int(&r, &k)) { bad_request(resp); return; }
+            cmd.kind = (uint8_t)k;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    if (have_pc) {
+        cmd.pc_id = (uint8_t)pc;
+    }
+    if (have_line) {
+        cmd.line_id = (uint8_t)line;
+    }
+    if (have_vc) {
+        cmd.vc_id = (uint8_t)vc;
+    }
+    if (!g_world_src.zone_cmd(&cmd)) {
+        not_found(resp);
+        return;
+    }
+    zones_seed();
+    if (op == IRR_WC_ZONE_RETYPE) {
+        irr_wc_zone_t *z = NULL;
+        zone_find_line(cmd.pc_id, cmd.line_id, &z);
+        if (z != NULL) {
+            z->network_type = cmd.kind;
+        }
+    }
+    zones_persist();
+    irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
+}
+
+static void handle_config_zones_add(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    handle_config_zones_edit(req, resp, IRR_WC_ZONE_ADD);
+}
+
+static void handle_config_zones_remove(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    handle_config_zones_edit(req, resp, IRR_WC_ZONE_REMOVE);
+}
+
+static void handle_config_zones_retype(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    handle_config_zones_edit(req, resp, IRR_WC_ZONE_RETYPE);
+}
+
+static void handle_config_zones_vc_replace(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    handle_config_zones_edit(req, resp, IRR_WC_ZONE_VC_REPLACE);
+}
+
+static void handle_config_zones_vc_reassign(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    handle_config_zones_edit(req, resp, IRR_WC_ZONE_VC_REASSIGN);
+}
+
+/* ---- controller settings (D6) ------------------------------------------ */
+
+static void handle_config_settings_get(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    char buf[1024];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "diagnostic_mode");
+    irr_json_w_bool(&w, g_settings.diagnostic_mode);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "battery_alarm_pct");
+    irr_json_w_int(&w, g_settings.battery_alarm_pct);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "battery_warn_pct");
+    irr_json_w_int(&w, g_settings.battery_warn_pct);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "pressure_tolerance_pct");
+    irr_json_w_int(&w, g_settings.pressure_tolerance_pct);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "pressure_alarm_pct");
+    irr_json_w_int(&w, g_settings.pressure_alarm_pct);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "flow_tolerance_pct");
+    irr_json_w_int(&w, g_settings.flow_tolerance_pct);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "temp_tolerance_mc");
+    irr_json_w_int(&w, g_settings.temp_tolerance_mc);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "poll_period_ms");
+    irr_json_w_int(&w, g_settings.poll_period_ms);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "timeout_ms");
+    irr_json_w_int(&w, g_settings.timeout_ms);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "retry_delay_ms");
+    irr_json_w_int(&w, g_settings.retry_delay_ms);
+    irr_json_w_obj_end(&w);
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_config_settings_post(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    bool have[10] = {0};
+    int64_t vals[10] = {0};
+    bool have_diag = false, diag = false;
+
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        int idx = -1;
+        if (strcmp(key, "battery_alarm_pct") == 0) idx = 0;
+        else if (strcmp(key, "battery_warn_pct") == 0) idx = 1;
+        else if (strcmp(key, "pressure_tolerance_pct") == 0) idx = 2;
+        else if (strcmp(key, "pressure_alarm_pct") == 0) idx = 3;
+        else if (strcmp(key, "flow_tolerance_pct") == 0) idx = 4;
+        else if (strcmp(key, "temp_tolerance_mc") == 0) idx = 5;
+        else if (strcmp(key, "poll_period_ms") == 0) idx = 6;
+        else if (strcmp(key, "timeout_ms") == 0) idx = 7;
+        else if (strcmp(key, "retry_delay_ms") == 0) idx = 8;
+        else if (strcmp(key, "diagnostic_mode") == 0) {
+            if (!irr_json_read_bool(&r, &diag)) { bad_request(resp); return; }
+            have_diag = true;
+            continue;
+        }
+        if (idx < 0) {
+            irr_json_skip_value(&r);
+            continue;
+        }
+        if (!irr_json_read_int(&r, &vals[idx])) { bad_request(resp); return; }
+        have[idx] = true;
+    }
+    if (!irr_json_end_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+
+    for (int i = 0; i < 10; i++) {
+        if (have[i] && vals[i] < 0) {
+            bad_request(resp);
+            return;
+        }
+    }
+
+    if (have[0]) g_settings.battery_alarm_pct = (int32_t)vals[0];
+    if (have[1]) g_settings.battery_warn_pct = (int32_t)vals[1];
+    if (have[2]) g_settings.pressure_tolerance_pct = (int32_t)vals[2];
+    if (have[3]) g_settings.pressure_alarm_pct = (int32_t)vals[3];
+    if (have[4]) g_settings.flow_tolerance_pct = (int32_t)vals[4];
+    if (have[5]) g_settings.temp_tolerance_mc = (int32_t)vals[5];
+    if (have[6]) g_settings.poll_period_ms = (int32_t)vals[6];
+    if (have[7]) g_settings.timeout_ms = (int32_t)vals[7];
+    if (have[8]) g_settings.retry_delay_ms = (int32_t)vals[8];
+    if (have_diag) {
+        g_settings.diagnostic_mode = diag;
+    }
+    settings_persist();
+    handle_config_settings_get(req, resp);
+}
+
+/* ---- manual watering (D3) ---------------------------------------------- */
+
+static bool watering_resolve_target(const irr_http_request_t *req, irr_http_response_t *resp,
+                                    uint32_t *serial)
+{
+    (void)resp;
+    char vc_serial[16];
+    vc_serial[0] = '\0';
+    int64_t line_id = 0;
+    bool have_line = false;
+
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    if (!irr_json_begin_object(&r)) {
+        return false;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "vc_serial") == 0) {
+            if (!irr_json_read_string(&r, vc_serial, sizeof(vc_serial))) {
+                return false;
+            }
+        } else if (strcmp(key, "line_id") == 0) {
+            if (!irr_json_read_int(&r, &line_id)) {
+                return false;
+            }
+            have_line = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r)) {
+        return false;
+    }
+
+    if (vc_serial[0] != '\0') {
+        unsigned int v = 0;
+        if (sscanf(vc_serial, "VC-%u", &v) == 1) {
+            *serial = (uint32_t)v;
+            return true;
+        }
+        return false;
+    }
+    if (have_line) {
+        irr_wc_topology_t topo;
+        if (!wc_read_topology(&topo)) {
+            return false;
+        }
+        for (uint8_t i = 0; i < topo.net_vc_count; i++) {
+            if (topo.net_vcs[i].line_id == (uint8_t)line_id) {
+                unsigned int v = 0;
+                if (sscanf(topo.net_vcs[i].serial, "VC-%u", &v) == 1) {
+                    *serial = (uint32_t)v;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    /* No target: the first discovered VC. */
+    irr_wc_topology_t topo;
+    if (!wc_read_topology(&topo) || topo.net_vc_count == 0u) {
+        return false;
+    }
+    unsigned int v = 0;
+    if (sscanf(topo.net_vcs[0].serial, "VC-%u", &v) == 1) {
+        *serial = (uint32_t)v;
+        return true;
+    }
+    return false;
+}
+
+static void handle_watering_start(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (g_world_src.watering_cmd == NULL) {
+        not_found(resp);
+        return;
+    }
+    uint32_t serial = 0;
+    if (!watering_resolve_target(req, resp, &serial)) {
+        bad_request(resp);
+        return;
+    }
+    uint64_t volume_ul = (uint64_t)(uint32_t)g_wc.model.portion_ml * 1000u;
+    if (!g_world_src.watering_cmd(IRR_WC_WATER_START, serial, volume_ul)) {
+        not_found(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"active\":true}", 16);
+}
+
+static void handle_watering_stop(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (g_world_src.watering_cmd == NULL) {
+        not_found(resp);
+        return;
+    }
+    uint32_t serial = 0;
+    if (!watering_resolve_target(req, resp, &serial)) {
+        bad_request(resp);
+        return;
+    }
+    if (!g_world_src.watering_cmd(IRR_WC_WATER_STOP, serial, 0u)) {
+        not_found(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"active\":false}", 17);
+}
+
+static void handle_watering_abort(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    if (g_world_src.watering_cmd == NULL) {
+        not_found(resp);
+        return;
+    }
+    if (!g_world_src.watering_cmd(IRR_WC_WATER_ABORT, 0u, 0u)) {
+        not_found(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"active\":false}", 17);
+}
+
+/* ---- pump selection / power / stats ------------------------------------ */
+
+static void handle_control_pump_select(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (g_world_src.set_pump_select == NULL) {
+        not_found(resp);
+        return;
+    }
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    uint8_t select = 0;
+    bool have = false;
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "pump") == 0) {
+            char p[16];
+            if (!irr_json_read_string(&r, p, sizeof(p))) { bad_request(resp); return; }
+            if (strcmp(p, "main") == 0) select = 1;
+            else if (strcmp(p, "reserve") == 0) select = 2;
+            else if (strcmp(p, "auto") == 0) select = 0;
+            else { bad_request(resp); return; }
+            have = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r) || !have) {
+        bad_request(resp);
+        return;
+    }
+    if (!g_world_src.set_pump_select(select)) {
+        not_found(resp);
+        return;
+    }
+    char buf[64];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "active_pump");
+    irr_json_w_uint(&w, select);
+    irr_json_w_obj_end(&w);
+    respond_json_body(resp, 200, &w);
+}
+
+static void handle_control_power(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (g_world_src.set_power == NULL) {
+        not_found(resp);
+        return;
+    }
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    uint8_t line = 0;
+    bool on = false;
+    bool have_line = false, have_on = false;
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "line") == 0) {
+            char l[16];
+            if (!irr_json_read_string(&r, l, sizeof(l))) { bad_request(resp); return; }
+            if (strcmp(l, "pwr1") == 0) line = 0;
+            else if (strcmp(l, "pwr2") == 0) line = 1;
+            else { bad_request(resp); return; }
+            have_line = true;
+        } else if (strcmp(key, "on") == 0) {
+            if (!irr_json_read_bool(&r, &on)) { bad_request(resp); return; }
+            have_on = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r) || !have_line || !have_on) {
+        bad_request(resp);
+        return;
+    }
+    if (!g_world_src.set_power(line, on)) {
+        not_found(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
+}
+
+static void handle_control_poweroff(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    if (g_world_src.poweroff == NULL) {
+        not_found(resp);
+        return;
+    }
+    if (!g_world_src.poweroff()) {
+        not_found(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"ready_for_power_off\":true}", 29);
+}
+
+static void handle_stats_reset(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (g_world_src.reset_stats == NULL) {
+        not_found(resp);
+        return;
+    }
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    uint32_t scope = 3;
+    bool have = false;
+    if (!irr_json_begin_object(&r)) {
+        bad_request(resp);
+        return;
+    }
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        if (strcmp(key, "scope") == 0) {
+            char s[16];
+            if (!irr_json_read_string(&r, s, sizeof(s))) { bad_request(resp); return; }
+            if (strcmp(s, "pumps") == 0) scope = 0;
+            else if (strcmp(s, "valves") == 0) scope = 1;
+            else if (strcmp(s, "diagnostics") == 0) scope = 2;
+            else if (strcmp(s, "all") == 0) scope = 3;
+            else { bad_request(resp); return; }
+            have = true;
+        } else {
+            irr_json_skip_value(&r);
+        }
+    }
+    if (!irr_json_end_object(&r) || !have) {
+        bad_request(resp);
+        return;
+    }
+    if (!g_world_src.reset_stats(scope)) {
+        not_found(resp);
+        return;
+    }
+    irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
+}
+
 /* ---- route table ------------------------------------------------------ */
 
 static const irr_http_route_t g_routes[] = {
@@ -2306,6 +4073,23 @@ static const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/config/vc", handle_config_vc_get},
     {"POST", "/api/v1/config/vc", handle_config_vc_post},
     {"GET", "/api/v1/config/zones", handle_config_zones},
+    {"POST", "/api/v1/config/zones", handle_config_zones_post},
+    {"POST", "/api/v1/config/zones/add", handle_config_zones_add},
+    {"POST", "/api/v1/config/zones/remove", handle_config_zones_remove},
+    {"POST", "/api/v1/config/zones/retype", handle_config_zones_retype},
+    {"POST", "/api/v1/config/zones/vc/replace", handle_config_zones_vc_replace},
+    {"POST", "/api/v1/config/zones/vc/reassign", handle_config_zones_vc_reassign},
+    {"GET", "/api/v1/config/network", handle_config_network_get},
+    {"POST", "/api/v1/config/network", handle_config_network_post},
+    {"GET", "/api/v1/config/settings", handle_config_settings_get},
+    {"POST", "/api/v1/config/settings", handle_config_settings_post},
+    {"POST", "/api/v1/watering/start", handle_watering_start},
+    {"POST", "/api/v1/watering/stop", handle_watering_stop},
+    {"POST", "/api/v1/watering/abort", handle_watering_abort},
+    {"POST", "/api/v1/control/pump/select", handle_control_pump_select},
+    {"POST", "/api/v1/control/power", handle_control_power},
+    {"POST", "/api/v1/control/poweroff", handle_control_poweroff},
+    {"POST", "/api/v1/stats/reset", handle_stats_reset},
     {"GET", "/api/v1/maintenance", handle_maintenance_get},
     {"POST", "/api/v1/maintenance/fill", handle_maintenance_fill},
     {"POST", "/api/v1/maintenance/blowout", handle_maintenance_blowout},

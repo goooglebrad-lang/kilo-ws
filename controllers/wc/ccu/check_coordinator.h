@@ -77,7 +77,29 @@ struct CheckResult {
     bool pass = false;
     bool skipped = false;
     bool supported = true;
+    /* COMM_LOAD evidence (zero for other checks). */
+    uint32_t poll_cycle_us = 0;
+    uint32_t lease_us = 0;
+    uint32_t utilization_permille = 0;
 };
+
+/* Check-run catalog: COMM_LOAD (id 6, "communication") is evaluated by the
+ * coordinator itself from the real wire-budget model. */
+#define IRR_WC_CHECK_COMM_LOAD 6u
+/* The worst case (32 VCs) must complete one discovery + poll + active cycle
+ * inside this lease window. 10 s is the documented bus budget. */
+#define IRR_WC_COMM_LEASE_LIMIT_US 10000000u
+
+struct CommLoadResult {
+    bool pass = false;
+    uint32_t poll_cycle_us = 0;
+    uint32_t lease_us = 0;
+    uint32_t utilization_permille = 0;
+};
+
+/* Evaluate the worst-case bus budget at `baud` for `vc_count` VCs using the
+ * real irr_wire_budget_compute (32 VCs / 115200 8N1 is the product worst case). */
+CommLoadResult evaluateCommLoad(uint32_t baud, uint8_t vc_count);
 
 class CheckRunCoordinator {
 public:
@@ -88,6 +110,9 @@ public:
     bool start(const uint32_t *check_ids, size_t check_count);
 
     bool record(uint32_t check_id, bool pass, bool skipped, bool supported);
+
+    /* Record COMM_LOAD evidence (poll/lease/utilization) with the result. */
+    bool recordCommLoad(const CommLoadResult &r);
 
     /* Request cancellation; ownership is released only after outputs are
      * verified stopped. */

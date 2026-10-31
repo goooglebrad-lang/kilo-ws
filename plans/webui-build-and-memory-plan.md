@@ -1,9 +1,11 @@
 # WebUI Build Options, Firmware Size Gating and Memory Minimization Plan
 
-Status: **plan only** — no implementation yet. This document records the
-analysis and the concrete next steps for three build/engineering improvements.
-It supersedes nothing; it supplements `plans/BUILD.md` and
-`docs/memory-partitions.md`.
+Status: **implemented (S25 §2, minify pipeline + gzip serving; S39 acceptance test); remaining: §3 memory work**.
+§1 (WebUI compact vs plain profiles) and §2 (firmware size reporting and fit
+gate) are implemented; the acceptance test and documentation reconciliation
+landed in S39. §3 (memory minimization) is still open and is tracked as
+Tasks 2/3/6 in `plans/remaining-implementation-plan.md`. This document
+supplements `plans/BUILD.md` and `docs/memory-partitions.md`.
 
 ---
 
@@ -39,7 +41,7 @@ It supersedes nothing; it supplements `plans/BUILD.md` and
 
 ---
 
-## 1. WebUI build options: compact (default) vs plain (debug)
+## 1. WebUI build options: compact (default) vs plain (debug) — DONE
 
 ### 1.1 Goal
 
@@ -92,7 +94,7 @@ Two selectable profiles for the static assets:
 
 ---
 
-## 2. RAM/FLASH size reporting and fit gate on every build
+## 2. RAM/FLASH size reporting and fit gate on every build — DONE
 
 ### 2.1 Goal
 

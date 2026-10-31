@@ -88,6 +88,13 @@ void irr_http_respond_encoded(irr_http_response_t *resp, int status,
                               const char *content_type, const char *content_encoding,
                               const uint8_t *body, size_t body_len);
 
+/* Generic chunked response: begin (headers, chunked), send raw chunks, end.
+ * Used by streaming exports so a long result never needs one buffer. */
+void irr_http_chunked_begin(irr_http_response_t *resp, int status,
+                            const char *content_type);
+void irr_http_send_chunk(irr_http_response_t *resp, const uint8_t *data, size_t len);
+void irr_http_chunked_end(irr_http_response_t *resp);
+
 /* SSE response: begin (headers, chunked), then send events, then end. */
 void irr_http_sse_begin(irr_http_response_t *resp);
 void irr_http_sse_send(irr_http_response_t *resp, const char *event, const char *data);

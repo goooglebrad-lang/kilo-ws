@@ -100,3 +100,11 @@ injection) in the simulator.
 - B: four target ELFs link within regions; size gate passes; `test_vc`/`test_pc` green.
 - C: end-to-end browser → CCU → bus → VC open → WC telemetry.
 - D: fault-injection scenarios pass; resource ledger refreshed.
+
+
+## S39 status
+
+Phase C is compile-level on the CCU: the Pico SDK UART driver and four FreeRTOS
+tasks build and pass the size gate. On-wire HTTP/SSE, PSU UART and storage
+workers remain explicit "not wired" tasks until hardware bring-up. Phase D
+driver faults are implemented host-side (`POST /topology/driver-faults`).

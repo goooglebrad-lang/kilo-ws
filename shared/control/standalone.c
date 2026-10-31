@@ -21,7 +21,9 @@ static bool program_equal(const irr_standalone_program_t *a,
         const irr_recurrence_t *ra = &a->entry[i].schedule;
         const irr_recurrence_t *rb = &b->entry[i].schedule;
         if (ra->kind != rb->kind || ra->weekday_mask != rb->weekday_mask ||
-            ra->n_days != rb->n_days || ra->anchor_epoch != rb->anchor_epoch ||
+            ra->n_days != rb->n_days ||
+            ra->day_of_month != rb->day_of_month ||
+            ra->anchor_epoch != rb->anchor_epoch ||
             ra->hour != rb->hour || ra->minute != rb->minute ||
             ra->window_minutes != rb->window_minutes) {
             return false;

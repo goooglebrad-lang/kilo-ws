@@ -176,6 +176,88 @@ static void test_clock_forward_skips_missed(void)
     TEST_ASSERT_EQUAL_INT64(ep(2026, 1, 4, 6, 0), occ);
 }
 
+
+static void test_days_in_month(void)
+{
+    TEST_ASSERT_EQUAL_INT(31, irr_days_in_month(2026, 1));
+    TEST_ASSERT_EQUAL_INT(28, irr_days_in_month(2026, 2));
+    TEST_ASSERT_EQUAL_INT(29, irr_days_in_month(2028, 2));
+    TEST_ASSERT_EQUAL_INT(30, irr_days_in_month(2026, 4));
+    TEST_ASSERT_EQUAL_INT(0, irr_days_in_month(2026, 13));
+}
+
+static void test_monthly_due_and_month_rollover(void)
+{
+    irr_recurrence_t r;
+    r.kind = IRR_RECUR_MONTHLY;
+    r.weekday_mask = 0;
+    r.n_days = 0;
+    r.day_of_month = 15;
+    r.anchor_epoch = 0;
+    r.hour = 6;
+    r.minute = 0;
+    r.window_minutes = 30;
+
+    TEST_ASSERT_FALSE(irr_recur_matches_day(&r, ep(2026, 1, 14, 0, 0)));
+    TEST_ASSERT_TRUE(irr_recur_matches_day(&r, ep(2026, 1, 15, 0, 0)));
+
+    irr_scheduler_t s;
+    irr_scheduler_init(&s, &r);
+    int64_t occ = 0, close = 0;
+    TEST_ASSERT_TRUE(irr_scheduler_due(&s, ep(2026, 1, 15, 6, 10), &occ, &close));
+    TEST_ASSERT_EQUAL_INT64(ep(2026, 1, 15, 6, 0), occ);
+    TEST_ASSERT_TRUE(irr_scheduler_claim(&s, occ));
+    TEST_ASSERT_FALSE(irr_scheduler_due(&s, ep(2026, 1, 15, 6, 20), &occ, &close));
+
+    /* Month boundary rollover: next occurrence is the 15th of February. */
+    TEST_ASSERT_FALSE(irr_scheduler_due(&s, ep(2026, 2, 14, 6, 10), &occ, &close));
+    TEST_ASSERT_TRUE(irr_scheduler_due(&s, ep(2026, 2, 15, 6, 10), &occ, &close));
+    TEST_ASSERT_EQUAL_INT64(ep(2026, 2, 15, 6, 0), occ);
+}
+
+static void test_monthly_day_clamps_to_month_end(void)
+{
+    irr_recurrence_t r;
+    r.kind = IRR_RECUR_MONTHLY;
+    r.weekday_mask = 0;
+    r.n_days = 0;
+    r.day_of_month = 31;
+    r.anchor_epoch = 0;
+    r.hour = 6;
+    r.minute = 0;
+    r.window_minutes = 30;
+
+    /* 2026-02 has 28 days: the 31st clamps to Feb 28. */
+    TEST_ASSERT_TRUE(irr_recur_matches_day(&r, ep(2026, 2, 28, 0, 0)));
+    TEST_ASSERT_FALSE(irr_recur_matches_day(&r, ep(2026, 2, 27, 0, 0)));
+    TEST_ASSERT_TRUE(irr_recur_matches_day(&r, ep(2026, 1, 31, 0, 0)));
+    TEST_ASSERT_FALSE(irr_recur_matches_day(&r, ep(2026, 1, 30, 0, 0)));
+    /* April has 30 days: clamps to Apr 30. */
+    TEST_ASSERT_TRUE(irr_recur_matches_day(&r, ep(2026, 4, 30, 0, 0)));
+}
+
+static void test_monthly_backwards_clock_no_reclaim(void)
+{
+    irr_recurrence_t r;
+    r.kind = IRR_RECUR_MONTHLY;
+    r.weekday_mask = 0;
+    r.n_days = 0;
+    r.day_of_month = 15;
+    r.anchor_epoch = 0;
+    r.hour = 6;
+    r.minute = 0;
+    r.window_minutes = 30;
+
+    irr_scheduler_t s;
+    irr_scheduler_init(&s, &r);
+    int64_t occ = 0, close = 0;
+    TEST_ASSERT_TRUE(irr_scheduler_due(&s, ep(2026, 1, 15, 6, 10), &occ, &close));
+    TEST_ASSERT_TRUE(irr_scheduler_claim(&s, occ));
+
+    TEST_ASSERT_FALSE(irr_scheduler_due(&s, ep(2026, 1, 15, 6, 10), &occ, &close));
+    TEST_ASSERT_FALSE(irr_scheduler_due(&s, ep(2026, 1, 1, 6, 10), &occ, &close));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -186,5 +268,9 @@ int main(void)
     RUN_TEST(test_night_window_crosses_midnight);
     RUN_TEST(test_clock_backwards_no_duplicate);
     RUN_TEST(test_clock_forward_skips_missed);
+    RUN_TEST(test_days_in_month);
+    RUN_TEST(test_monthly_due_and_month_rollover);
+    RUN_TEST(test_monthly_day_clamps_to_month_end);
+    RUN_TEST(test_monthly_backwards_clock_no_reclaim);
     return UNITY_END();
 }

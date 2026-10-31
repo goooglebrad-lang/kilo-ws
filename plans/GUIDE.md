@@ -19,7 +19,9 @@ below describe the as-built system and are meant to be read together.
 | `plans/TESTING.md` | Suites, labels, adding tests, scenario authoring | adding tests |
 | `FILE-INDEX.md` | File/function index | navigating the tree |
 | `README.md` | Quick start, build/test/debug, manual execution | running the project |
-| `implementing.md` | Step-by-step implementation record (S01–S30) | reviewing history/evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S39) | reviewing history/evidence |
+| `plans/1793046562332-webui-update-plan.md` | WebUI rebuild plan (9-section UI, per-zone irrigation, control surface) | tracing the S37 WebUI work |
+| `plans/remaining-implementation-plan.md` | Not-yet-implemented items (Task 1–27) selected for execution | picking up remaining work |
 | `docs/blocked-features.md` | Unsupported/deferred/blocked register | reconciling limitations |
 
 ## Suggested reading order

@@ -124,6 +124,12 @@ length/hash are rejected; an interrupted transfer resumes from `received`.
 
 ## 10. Capacity notes
 
+- WC host durable regions (S39): fixed config/update/history/settings layout,
+  then a two-slot per-zone region (36 packed 44-byte records + CRC24), then a
+  two-slot WiFi credential region (SSID 32 + passphrase 64 + CRC24), then the
+  long-term SD history ring (`IRR_WC_API_SD_HISTORY_SLOTS = 144000`, 24 B
+  entries). The host SD substitute is a file-backed `IRR_MEDIA_SD` image with
+  byte-addressable erase (real SD needs a block-aware history layer).
 - FRAM (PC): 128 KiB; NOR (W25Q16): 2 MiB; SD holds ≥100 days at the configured
   cadence (sized by ring capacity = samples/day × days; see `IRR_WC_API_HISTORY_SLOTS`).
 - The 100-day budget is a ring-sizing concern, verified by the fast-population

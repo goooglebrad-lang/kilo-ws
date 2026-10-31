@@ -6,8 +6,8 @@
  *
  * `irr_byte_link_t` is what the portable node runtime sees; this is the
  * byte-level peripheral driver behind it. A driver owns the USART, the RS-485
- * driver-enable (DE) line and the RX ring, and reports transmission busy so
- * the link layer can observe wire-idle.
+ * driver-enable (DE) line and (when implemented) the RX ring, and reports
+ * transmission busy so the link layer can observe wire-idle.
  *
  * There is a polling STM32 LL implementation (`hal/mcu/stm32g0/uart_driver_stm32g0.c`,
  * strong `irr_platform_uart_driver`); `controllers/{pc,vc}/main.c` obtain a
@@ -22,6 +22,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Worst-case link frame = 6 (header) + 32 (codec) + 3 (CRC) = 41 bytes.
+ * Two back-to-back frames need 82 bytes of staging if a ring is added. The
+ * current STM32G0 LL driver is polled and has no staging ring (0 bytes): the
+ * USART data register holds one byte and the node stream parser holds one
+ * frame (41 bytes). Keep this number honest when an interrupt-driven ring is
+ * implemented at hardware bring-up. */
+#define IRR_UART_RX_RING_BYTES 0u
+#define IRR_UART_RX_RING_MIN_BYTES 82u
 
 typedef struct irr_uart_driver irr_uart_driver_t;
 

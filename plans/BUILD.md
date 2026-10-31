@@ -83,3 +83,18 @@ when STL headers are needed, and compile with
 - yaml-cpp `0.8.0` (`sim/CMakeLists.txt`).
 
 All are fetched via `FetchContent` on first configure.
+
+
+## S39 build notes
+
+- STM32G0 (`pc`/`vc`/`wc_psu`) use static FreeRTOS allocation:
+  `configSUPPORT_DYNAMIC_ALLOCATION=0`, `configTOTAL_HEAP_SIZE=0`, no `heap_4.c`;
+  `hal/mcu/freertos/static_memory.c` supplies idle/timer TCB+stacks and the
+  application uses `xTaskCreateStatic`.
+- `wc_ccu` keeps the dynamic heap (lwIP/cyw43) and now includes
+  `hal/mcu/rp2350/uart_driver_pico.c` (UART1 GP8/GP9, DE GP7) plus the four-task
+  set in `controllers/wc/ccu/main.c`.
+- The PC image no longer links scheduler/moisture/standalone/calibration (audit:
+  self-check-only); `vc` keeps record/config_store for the identity commit path.
+- `test_webui_serve` builds a minified test dist tree with `tools/minify.py` and
+  serves it through the same helper as `sim_wc_server`.

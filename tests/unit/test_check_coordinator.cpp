@@ -96,6 +96,37 @@ static void test_checkrun_skipped_unsupported_listed(void)
     TEST_ASSERT_FALSE(c.result(2).pass);
 }
 
+
+static void test_comm_load_budget(void)
+{
+    /* Product worst case: 32 VCs at 115200 8N1 fits the 10 s lease window. */
+    CommLoadResult ok = evaluateCommLoad(115200u, 32u);
+    TEST_ASSERT_TRUE(ok.pass);
+    TEST_ASSERT_TRUE(ok.poll_cycle_us > 0u);
+    TEST_ASSERT_TRUE(ok.lease_us > ok.poll_cycle_us);
+    TEST_ASSERT_TRUE(ok.utilization_permille <= 1000u);
+
+    /* An unrealistic baud blows the budget and must FAIL, not pass silently. */
+    CommLoadResult bad = evaluateCommLoad(2400u, 32u);
+    TEST_ASSERT_FALSE(bad.pass);
+    TEST_ASSERT_TRUE(bad.lease_us > 0u);
+}
+
+static void test_comm_load_recorded(void)
+{
+    CheckRunCoordinator c;
+    uint32_t plan[1] = {IRR_WC_CHECK_COMM_LOAD};
+    TEST_ASSERT_TRUE(c.start(plan, 1));
+    CommLoadResult r = evaluateCommLoad(115200u, 32u);
+    TEST_ASSERT_TRUE(c.recordCommLoad(r));
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)c.resultCount());
+    const CheckResult &res = c.result(0);
+    TEST_ASSERT_EQUAL_UINT32(IRR_WC_CHECK_COMM_LOAD, res.check_id);
+    TEST_ASSERT_TRUE(res.pass);
+    TEST_ASSERT_EQUAL_UINT32(r.poll_cycle_us, res.poll_cycle_us);
+    TEST_ASSERT_EQUAL_UINT32(r.lease_us, res.lease_us);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -106,5 +137,7 @@ int main(void)
     RUN_TEST(test_checkrun_busy);
     RUN_TEST(test_checkrun_cancel_and_incomplete);
     RUN_TEST(test_checkrun_skipped_unsupported_listed);
+    RUN_TEST(test_comm_load_budget);
+    RUN_TEST(test_comm_load_recorded);
     return UNITY_END();
 }

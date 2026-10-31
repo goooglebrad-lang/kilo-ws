@@ -304,7 +304,7 @@ static void test_manual_delivery(void)
     h.pc_deadline = 10000000;
     h.pc_permit = 3000000;
 
-    TEST_ASSERT_TRUE(loop.manualDeliver(0, 1, 2, 5000, 10000000, 3000000));
+    TEST_ASSERT_TRUE(loop.manualDeliver(0, 1, 2, 0, 5000, 10000000, 3000000));
     drive_loop(loop, w, h, epoch_at(6, 0), nullptr, 100);
 
     TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Done, (int)w.phase());

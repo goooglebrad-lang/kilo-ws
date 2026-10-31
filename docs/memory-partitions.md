@@ -41,3 +41,15 @@ configuration region ahead of the application image.
   skeleton uses heap_4 only to prove linkability.
 - The config reserve (2 KiB) is a provisional number to be reconciled with the
   real sector layout once the bootloader and config codec (S05/S07) are defined.
+
+## S39 measured usage (static allocation on STM32G0, S39)
+
+| Target | Flash used | RAM used | SRAM headroom |
+| --- | --- | --- | --- |
+| pc | 11888 B / 46 KiB (25%) | 3324 B / 8 KiB (40%) | 59% |
+| wc_psu | 8700 B / 14 KiB (60%) | 2828 B / 8 KiB (34%) | 65% |
+| vc | 11280 B / 14 KiB (78%) | 3316 B / 8 KiB (40%) | 59% |
+| wc_ccu | 310788 B / 4 MiB (7%) | 288292 B / 512 KiB (54%) | 45% |
+
+STM32G0 no longer links `heap_4.c` (`configTOTAL_HEAP_SIZE=0`); the RAM figures
+include the 1024 B application stack + 512 B idle + 512 B timer static stacks.

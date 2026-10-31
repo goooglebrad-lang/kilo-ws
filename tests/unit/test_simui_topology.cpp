@@ -41,6 +41,11 @@ static void test_default_seeding(void)
     TEST_ASSERT_EQUAL_STRING("VC-0004", pc.lines[2].vcs[0].serial);
     TEST_ASSERT_EQUAL_INT(5, nextVcSerial(t));
 
+    /* The default physical model is a pyramid network on every line. */
+    for (const LineState &line : pc.lines) {
+        TEST_ASSERT_TRUE(line.network_type == NetworkType::kPyramid);
+    }
+
     /* VCs get distinct RS-485 addresses (master=1, PC=2, VCs 3..6). */
     TEST_ASSERT_EQUAL_INT(3, pc.lines[0].vcs[0].address);
     TEST_ASSERT_EQUAL_INT(4, pc.lines[0].vcs[1].address);
@@ -187,6 +192,8 @@ static void test_round_trip(void)
     t.pcs[0].pump_on = true;
     t.pcs[0].fault_leak = true;
     t.pcs[0].lines[1].fault_break = true;
+    t.pcs[0].lines[2].network_type = NetworkType::kTrunk;
+    t.pcs[0].lines[3].network_type = NetworkType::kLine;
     t.pcs[0].lines[0].vcs[0].moisture_pct = 77;
     t.pcs[0].lines[0].vcs[0].fault_temp_sensor = true;
 
@@ -202,6 +209,26 @@ static void test_round_trip(void)
     size_t n2 = serializeTopology(out, buf2, sizeof(buf2));
     TEST_ASSERT_TRUE(n1 == n2);
     TEST_ASSERT_EQUAL_STRING(buf1, buf2);
+
+    TEST_ASSERT_TRUE(out.pcs[0].lines[2].network_type == NetworkType::kTrunk);
+    TEST_ASSERT_TRUE(out.pcs[0].lines[3].network_type == NetworkType::kLine);
+}
+
+static void test_network_type_rejects_unknown(void)
+{
+    SimTopology t = makeDefaultTopology();
+    char buf[kTopologyJsonBufSize];
+    size_t n = serializeTopology(t, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(n > 0);
+
+    std::string doc(buf, n);
+    size_t pos = doc.find("\"network_type\":\"pyramid\"");
+    TEST_ASSERT_TRUE(pos != std::string::npos);
+    doc.replace(pos, strlen("\"network_type\":\"pyramid\""),
+                "\"network_type\":\"mesh\"");
+    SimTopology out;
+    std::string err;
+    TEST_ASSERT_FALSE(deserializeTopology(doc.c_str(), doc.size(), &out, &err));
 }
 
 static void test_deserialize_rejects_malformed(void)
@@ -281,6 +308,7 @@ int main(void)
     RUN_TEST(test_find_helpers);
     RUN_TEST(test_pressure_propagation_matrix);
     RUN_TEST(test_round_trip);
+    RUN_TEST(test_network_type_rejects_unknown);
     RUN_TEST(test_deserialize_rejects_malformed);
     RUN_TEST(test_deserialize_rejects_out_of_range);
     RUN_TEST(test_file_round_trip);

@@ -9,6 +9,7 @@
 #include "hal/host/socket.h"
 #include "shared/net/http.h"
 #include "sim/api/sim_api.h"
+#include "static_files.h"
 
 #ifndef IRR_WEBUI_DIR
 #define IRR_WEBUI_DIR "webui"
@@ -33,87 +34,14 @@ void handle_stop(int)
  * dist tree is selected (IRR_WEBUI_DIR / IRR_TESTUI_DIR point at it), a
  * `<file>.gz` sibling is served with Content-Encoding: gzip when the client
  * allows it. */
-const char *content_type_for(const char *path)
-{
-    if (strstr(path, ".html") != nullptr) {
-        return "text/html; charset=utf-8";
-    }
-    if (strstr(path, ".css") != nullptr) {
-        return "text/css";
-    }
-    if (strstr(path, ".js") != nullptr) {
-        return "application/javascript";
-    }
-    return "application/octet-stream";
-}
-
-bool read_file(const char *path, char *buf, size_t cap, size_t *len)
-{
-    FILE *f = fopen(path, "rb");
-    if (f == nullptr) {
-        return false;
-    }
-    size_t n = fread(buf, 1u, cap - 1u, f);
-    bool ok = !ferror(f);
-    fclose(f);
-    if (!ok) {
-        return false;
-    }
-    buf[n] = '\0';
-    *len = n;
-    return true;
-}
-
-void not_found_json(irr_http_response_t *resp)
-{
-    irr_http_respond_json(resp, 404, "{\"error\":\"not_found\"}",
-                          sizeof("{\"error\":\"not_found\"}") - 1u);
-}
-
-void handle_static_dir(const char *dir, const irr_http_request_t *req,
-                       irr_http_response_t *resp)
-{
-    const char *p = req->path;
-
-    if (strcmp(req->method, "GET") != 0 || strstr(p, "..") != nullptr) {
-        not_found_json(resp);
-        return;
-    }
-    if (strcmp(p, "/") == 0) {
-        p = "/index.html";
-    }
-
-    char fp[IRR_HTTP_MAX_PATH + 512u];
-    snprintf(fp, sizeof(fp), "%s%s", dir, p);
-
-    char buf[16384];
-    size_t len = 0;
-
-    if (strstr(req->accept_encoding, "gzip") != nullptr) {
-        char gz[IRR_HTTP_MAX_PATH + 512u + 16u];
-        snprintf(gz, sizeof(gz), "%s.gz", fp);
-        if (read_file(gz, buf, sizeof(buf), &len)) {
-            irr_http_respond_encoded(resp, 200, content_type_for(fp), "gzip",
-                                     (const uint8_t *)buf, len);
-            return;
-        }
-    }
-
-    if (!read_file(fp, buf, sizeof(buf), &len)) {
-        not_found_json(resp);
-        return;
-    }
-    irr_http_respond(resp, 200, content_type_for(fp), (const uint8_t *)buf, len);
-}
-
 void handle_static_webui(const irr_http_request_t *req, irr_http_response_t *resp)
 {
-    handle_static_dir(IRR_WEBUI_DIR, req, resp);
+    irr_static_serve_dir(IRR_WEBUI_DIR, req, resp);
 }
 
 void handle_static_testui(const irr_http_request_t *req, irr_http_response_t *resp)
 {
-    handle_static_dir(IRR_TESTUI_DIR, req, resp);
+    irr_static_serve_dir(IRR_TESTUI_DIR, req, resp);
 }
 
 } /* namespace */
@@ -170,6 +98,13 @@ int main(int argc, char **argv)
     src.set_valve = irr_sim_api_world_set_valve;
     src.read_topology = irr_sim_api_world_read_topology;
     src.read_watering_status = irr_sim_api_world_read_watering_status;
+    src.set_power = irr_sim_api_world_set_power;
+    src.poweroff = irr_sim_api_world_poweroff;
+    src.set_pump_select = irr_sim_api_world_set_pump_select;
+    src.reset_stats = irr_sim_api_world_reset_stats;
+    src.watering_cmd = irr_sim_api_world_watering_cmd;
+    src.zone_cmd = irr_sim_api_world_zone_cmd;
+    src.read_sensor_history = irr_sim_api_world_read_sensor_history;
     irr_wc_api_set_world_source(&src);
 
     int wc_lfd = irr_socket_listen(wc_port);

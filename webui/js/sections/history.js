@@ -6,16 +6,29 @@ let historyLogs = [];
 let historyCanvas = null;
 let historyLogEl = null;
 let historyUsageEl = null;
+let historyJournalEl = null;
 
 async function loadHistory() {
   renderHistoryShell(document.getElementById("history-content"));
   await loadChart();
   await loadUsage();
+  await loadJournal();
   await loadHistoryLogs(null);
 }
 
 function renderHistoryShell(el) {
   el.innerHTML = "";
+
+  /* Watering journal panel (channel=watering). */
+  const journalPanel = document.createElement("div");
+  journalPanel.className = "panel";
+  const journalTitle = document.createElement("h3");
+  journalTitle.textContent = t("history_journal");
+  journalPanel.appendChild(journalTitle);
+  const journalBody = document.createElement("div");
+  journalPanel.appendChild(journalBody);
+  el.appendChild(journalPanel);
+  historyJournalEl = journalBody;
 
   /* Chart panel. */
   const chartPanel = document.createElement("div");
@@ -29,12 +42,16 @@ function renderHistoryShell(el) {
   const start = numberField("start", t("history_start"), "0");
   const end = numberField("end", t("history_end"), "3600");
   const bucket = numberField("bucket", t("history_bucket"), "300");
+  const device = textField("device", t("sensor_device"), "");
+  const sensor = textField("sensor", t("sensor_series"), "");
   const loadBtn = document.createElement("button");
   loadBtn.type = "submit";
   loadBtn.textContent = t("history_load");
   form.appendChild(start);
   form.appendChild(end);
   form.appendChild(bucket);
+  form.appendChild(device);
+  form.appendChild(sensor);
   form.appendChild(loadBtn);
   chartPanel.appendChild(form);
 
@@ -50,7 +67,9 @@ function renderHistoryShell(el) {
     ev.preventDefault();
     loadChart(parseInt(start.input.value, 10),
       parseInt(end.input.value, 10),
-      parseInt(bucket.input.value, 10));
+      parseInt(bucket.input.value, 10),
+      device.input.value.trim(),
+      sensor.input.value.trim());
   });
 
   /* Water usage panel. */
@@ -99,13 +118,19 @@ function renderHistoryShell(el) {
   historyLogEl = logList;
 }
 
-async function loadChart(start, end, bucket) {
+async function loadChart(start, end, bucket, device, sensor) {
   if (start == null) start = 0;
   if (end == null) end = 3600;
   if (bucket == null) bucket = 300;
+  let q = "/history/telemetry?start=" + start + "&end=" + end + "&bucket=" + bucket;
+  if (device) {
+    q += "&device=" + encodeURIComponent(device);
+  }
+  if (sensor) {
+    q += "&sensor=" + encodeURIComponent(sensor);
+  }
   try {
-    const data = await getJson("/history/telemetry?start=" + start + "&end=" + end
-      + "&bucket=" + bucket);
+    const data = await getJson(q);
     renderChart(historyCanvas, data.buckets || []);
   } catch (e) {
     renderChart(historyCanvas, []);
@@ -119,6 +144,52 @@ async function loadUsage() {
   } catch (e) {
     renderUsage(historyUsageEl, null);
   }
+}
+
+/* Watering journal: requested vs measured volume (measured = value). */
+async function loadJournal() {
+  try {
+    const data = await getJson("/history/logs?channel=watering&limit=50");
+    renderJournal(historyJournalEl, data.entries || []);
+  } catch (e) {
+    renderJournal(historyJournalEl, []);
+  }
+}
+
+function renderJournal(el, entries) {
+  el.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "scroll";
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const k of ["log_timestamp", "history_requested", "history_measured"]) {
+    const th = document.createElement("th");
+    th.textContent = t(k);
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  if (!entries || entries.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 3;
+    td.textContent = t("log_no_entries");
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  } else {
+    for (const e of entries) {
+      const tr = document.createElement("tr");
+      tr.appendChild(tdText(e.time_valid ? formatTs(e.ts_epoch) : "\u2014"));
+      tr.appendChild(tdText("\u2014")); /* requested volume not tracked */
+      tr.appendChild(tdText(e.value + " ml"));
+      tbody.appendChild(tr);
+    }
+  }
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+  el.appendChild(wrap);
 }
 
 function renderUsage(el, data) {
@@ -177,6 +248,22 @@ function numberField(id, labelText, value) {
   input.type = "number";
   input.id = id;
   input.value = value;
+  lab.appendChild(span);
+  lab.appendChild(input);
+  lab.input = input;
+  return lab;
+}
+
+function textField(id, labelText, value) {
+  const lab = document.createElement("label");
+  lab.className = "field";
+  const span = document.createElement("span");
+  span.textContent = labelText;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = id;
+  input.placeholder = id === "device" ? "VC-0001" : "moisture";
+  input.value = value || "";
   lab.appendChild(span);
   lab.appendChild(input);
   lab.input = input;

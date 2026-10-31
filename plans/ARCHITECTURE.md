@@ -32,7 +32,7 @@ controllers (role logic)          apps (host executables)
 - **`irr_host_net`** — host-only POSIX TCP adapter (`hal/host/socket.c`).
 - **Controllers** — PC/VC (C11) and WC CCU/PSU (C++17) application logic.
 - **`irr_wc_api` / `irr_sim_api`** — C11/C++ route handlers over the real primitives.
-- **`irr_wc_api` world source** — an optional host-only seam filled by the simulator to project physical/observed state (tank capacity/fullness, pump, valves, degraded), run RS-485 discovery over one bus (PCs + VCs, role-aware, with per-VC `open` driven by OPEN/CLOSE), expose per-device sensors, and forward pump/valve mutations. A host-only `WateringLoop` in `irr_sim_api` steps the schedule-driven deliveries over that bus.
+- **`irr_wc_api` world source** — an optional host-only seam filled by the simulator to project physical/observed state (tank capacity/fullness, pump, valves, degraded), run RS-485 discovery over **one** bus (all PCs + VCs, role-aware, with per-VC `open` driven by OPEN/CLOSE), expose per-device sensors, and forward pump/valve mutations. A host-only `WateringLoop` in `irr_sim_api` steps the schedule-driven deliveries over that bus. Each VC is a flower-watering valve on its own line: the plan is **per VC** (one destination per VC, plus one per VC-less line), and a delivery opens the VC valve plus its owning PC's line outlet (`valve_index`), decoupled from the destination index. Watering is autonomous — the loop runs from the controller tick (CCU `main.c` / sim tick), never from a web client.
 - **`apps/`** — host executable (`sim_wc_server`, both listeners in one process).
 
 ## 2. Language split (fixed requirement)
@@ -105,3 +105,13 @@ stage 2 + lwIP are deferred to hardware bring-up); the other three link FreeRTOS
 The top-level `CMakeLists.txt` early-returns into `firmware/` when
 `CMAKE_TOOLCHAIN_FILE` is set; otherwise it builds the host stack and tests. See
 `plans/BUILD.md` and `README.md` for exact commands.
+
+
+## S39 notes
+
+- STM32G0 firmware uses FreeRTOS static allocation only; the CCU keeps the
+  dynamic heap for lwIP/cyw43 and runs a four-task set (bus master + HTTP/PSU/
+  storage placeholders until hardware bring-up).
+- Durable WC state now also includes per-zone records and WiFi credentials, and
+  a separate long-term SD history ring feeds streaming exports. The SD host
+  substitute is documented as byte-addressable.

@@ -470,6 +470,7 @@ bool ScenarioRuntime::apply(const Action &a)
         }
         irr::wc::WateringEntry e;
         e.destination = a.destination;
+        e.valve_index = (uint8_t)a.valve;
         bool vcFound = false, pcFound = false;
         e.vc_serial = serialOf(a.vc, &vcFound);
         e.pc_serial = serialOf(a.pc, &pcFound);
@@ -485,6 +486,7 @@ bool ScenarioRuntime::apply(const Action &a)
             e.schedule.kind = static_cast<irr_recur_kind_t>(a.cmd);
             e.schedule.weekday_mask = static_cast<uint8_t>(a.weekday_mask);
             e.schedule.n_days = static_cast<uint16_t>(a.n_days);
+            e.schedule.day_of_month = 0;
             e.schedule.anchor_epoch = a.anchor_epoch;
             e.schedule.hour = static_cast<uint8_t>(a.hour);
             e.schedule.minute = static_cast<uint8_t>(a.minute);
@@ -518,6 +520,7 @@ bool ScenarioRuntime::apply(const Action &a)
             return false;
         }
         if (!loop_->manualDeliver(a.destination, vc_serial, pc_serial,
+                                  (uint8_t)a.valve,
                                   static_cast<uint64_t>(a.volume_ul),
                                   now_us_ + a.deadline_us, a.permit_us)) {
             error_ = "loop.manual rejected the request";
@@ -537,6 +540,7 @@ bool ScenarioRuntime::apply(const Action &a)
         r.kind = static_cast<irr_recur_kind_t>(a.cmd);
         r.weekday_mask = static_cast<uint8_t>(a.weekday_mask);
         r.n_days = static_cast<uint16_t>(a.n_days);
+        r.day_of_month = 0;
         r.anchor_epoch = a.anchor_epoch;
         r.hour = static_cast<uint8_t>(a.hour);
         r.minute = static_cast<uint8_t>(a.minute);

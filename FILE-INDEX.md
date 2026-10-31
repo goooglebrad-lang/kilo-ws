@@ -10,7 +10,7 @@ add it here.
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Top-level build: host/sanitizer build, cross-compile early-return into `firmware/` |
-| `implementing.md` | Step-by-step implementation record (S01–S30) with gates and evidence |
+| `implementing.md` | Step-by-step implementation record (S01–S39) with gates and evidence |
 | `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
 
 ## `shared/comm/` — transport, codec, JSON, HTTP (C11, portable)
@@ -146,6 +146,11 @@ add it here.
 | `hal/include/hal.h` | Portable HAL seam: clock (`irr_hal_now_us`) + beat interval |
 | `hal/host/hal_host.{h,c}` | Host clock/timer impl (settable now, beat interval) |
 | `hal/host/file_media.{h,c}` | File-backed `irr_media_t` (files instead of flash) |
+| `hal/host/sd_file_media.{h,c}` | File-backed large `IRR_MEDIA_SD` region for the long-term history ring |
+| `hal/mcu/freertos/static_memory.c` | Static idle/timer TCB+stack hooks for the STM32G0 static-allocation targets |
+| `hal/mcu/rp2350/uart_driver_pico.c` | Pico SDK RS-485 UART1 driver (GP8/GP9, DE GP7, IRQ RX ring) |
+| `shared/control/provisioning.{h,c}` | Bounded WiFi credential state machine + URL/QR status |
+| `apps/static_files.{h,c}` | Shared host static-file serving (gzip sibling + traversal guard) |
 | `hal/host/freertos/FreeRTOSConfig.h` | Host POSIX FreeRTOS config (`configUSE_TIMERS=0`) |
 | `hal/mcu/freertos/FreeRTOSConfig.h` | Target FreeRTOS config |
 | `hal/mcu/uart_byte_link.h/.c` | `irr_byte_link_t` adapter over `irr_uart_driver_t` (portable) |

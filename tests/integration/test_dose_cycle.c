@@ -27,19 +27,20 @@ static void test_full_dose_cycle(void)
     irr_wc_topology_t topo;
     int delivered = 0;
 
-    /* The default topology populates lines 1..3; each schedules a 5 ml dose.
-     * Drive the loop until all three doses are accounted. */
+    /* The default topology has four VCs (two on line 1, one each on lines 2
+     * and 3) plus the VC-less line 4: five destinations, each a 5 ml dose
+     * (per-VC watering + D10). Drive the loop until all five are accounted. */
     for (int i = 0; i < 20000; i++) {
         irr_sim_api_tick();
         irr_sim_api_world_read_watering_status(&st);
-        if (st.accounted_ul >= 3u * 5000u) {
+        if (st.accounted_ul >= 5u * 5000u) {
             delivered = 1;
             break;
         }
     }
     TEST_ASSERT_TRUE(delivered);
-    TEST_ASSERT_EQUAL_UINT(3, st.schedules_claimed);
-    TEST_ASSERT_EQUAL_UINT64(3u * 5000u, st.accounted_ul);
+    TEST_ASSERT_EQUAL_UINT(5, st.schedules_claimed);
+    TEST_ASSERT_EQUAL_UINT64(5u * 5000u, st.accounted_ul);
 
     /* Let the final VC isolation settle, then assert every VC closed again. */
     for (int i = 0; i < 500; i++) {

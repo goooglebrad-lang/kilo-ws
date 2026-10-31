@@ -164,6 +164,26 @@ static void test_empty_network(void)
     TEST_ASSERT_TRUE(out.pcs[0].online);
 }
 
+
+static void test_pc_level_telemetry_roundtrip(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    t.pcs[0].level_ml = 12345;
+    t.pcs[0].level_valid = true;
+    net.resync(t);
+    net.step(t, 1000);
+
+    int64_t level = 0;
+    TEST_ASSERT_TRUE(net.readPcLevel(1u, 2000, &level));
+    TEST_ASSERT_EQUAL_INT64(12345, level);
+
+    /* A stale/invalid LEVEL is not reported as a valid reading. */
+    t.pcs[0].level_valid = false;
+    net.step(t, 3000);
+    TEST_ASSERT_FALSE(net.readPcLevel(1u, 4000, &level));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -172,5 +192,6 @@ int main(void)
     RUN_TEST(test_pc_fault_rs485_offline);
     RUN_TEST(test_command_over_bus);
     RUN_TEST(test_empty_network);
+    RUN_TEST(test_pc_level_telemetry_roundtrip);
     return UNITY_END();
 }

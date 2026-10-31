@@ -4,8 +4,8 @@
 /*
  * Recurrence scheduler (S13), shared C11 with explicit contexts.
  *
- * Recurrence rules (daily / weekday mask / every-N-days anchored to a start)
- * are evaluated against UTC civil time. Occurrences are claimed by their epoch
+ * Recurrence rules (daily / weekday mask / every-N-days anchored to a start /
+ * monthly day-of-month) are evaluated against UTC civil time. Occurrences are claimed by their epoch
  * so a reboot at any claim/start/completion boundary never repeats a dose.
  * A backwards clock change cannot re-claim; a forwards jump skips (and counts)
  * missed occurrences rather than replaying them.
@@ -24,13 +24,15 @@ typedef enum {
     IRR_RECUR_NONE = 0,
     IRR_RECUR_DAILY = 1,
     IRR_RECUR_WEEKLY = 2,
-    IRR_RECUR_N_DAYS = 3
+    IRR_RECUR_N_DAYS = 3,
+    IRR_RECUR_MONTHLY = 4
 } irr_recur_kind_t;
 
 typedef struct {
     irr_recur_kind_t kind;
     uint8_t weekday_mask;    /* WEEKLY: bit0=Monday .. bit6=Sunday */
     uint16_t n_days;         /* N_DAYS: interval, >=1 */
+    uint8_t day_of_month;    /* MONTHLY: 1..31; > month length clamps to last day */
     int64_t anchor_epoch;    /* N_DAYS: UTC epoch seconds of the anchor start */
     uint8_t hour;            /* occurrence time-of-day (UTC), 0..23 */
     uint8_t minute;          /* 0..59 */
@@ -43,6 +45,9 @@ void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c);
 
 /* Weekday index for a UTC epoch: 0=Monday .. 6=Sunday. */
 int irr_epoch_weekday(int64_t epoch);
+
+/* Number of days in a proleptic-Gregorian month (month 1..12). */
+int irr_days_in_month(int year, int month);
 
 /* True when the recurrence fires on the day containing epoch. */
 bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch);

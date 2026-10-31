@@ -111,7 +111,7 @@ int irr_ccu_runtime_tick(uint64_t now_us, int64_t epoch_s,
     }
     if (order != NULL) {
         const irr::wc::DeliveryRequest &r = g_ccu_runtime.watering().current();
-        order->valve_index = (uint8_t)(r.destination > 0 ? r.destination - 1 : 0);
+        order->valve_index = r.valve_index;
         order->volume_ul = r.volume_ul;
         order->deadline_us = (int64_t)r.deadline;
         order->permit_us = (int64_t)((irr_time_us)now_us + r.pc_permit_us);

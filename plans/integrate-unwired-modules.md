@@ -69,3 +69,11 @@ switch through and correct the units.
 - `cmake --build build/host` clean.
 - `ctest --test-dir build/host -E 'scenario_'` all pass (62 + new tests).
 - `cmake --build build/host --target firmware` size gate clean.
+
+
+## S39 status
+
+Provisioning/local-UI flow, monthly recurrence, per-zone persistence, retype,
+PC LEVEL telemetry, SD history/streaming export and the comm-load check are now
+implemented. Remaining hardware-bound items are recorded in
+`docs/blocked-features.md`.

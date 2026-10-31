@@ -1,6 +1,18 @@
-/* StatusCard: uptime, battery bar, flow, capacity (unavailable -> not 0). */
+/* StatusCard: overall status, uptime, battery, flow, capacity, environment. */
 
-function renderStatusCard(el, telemetry) {
+function renderStatusCard(el, telemetry, environment, status) {
+  el.innerHTML = "";
+  const card = document.createElement("div");
+  card.className = "status-card";
+
+  /* Overall status (OK/Wrn/Err) from /status degraded. */
+  const degraded = status && status.degraded === true;
+  const overall = document.createElement("div");
+  overall.className = "status-overall " + (degraded ? "status-warn" : "status-ok");
+  overall.textContent = (degraded ? t("status_warn") : t("status_ok")) + " "
+    + (degraded ? "\u26A0" : "\u2714");
+  card.appendChild(overall);
+
   const uptime = telemetry && typeof telemetry.uptime_s === "number"
     ? formatUptime(telemetry.uptime_s)
     : t("status_unavailable");
@@ -15,16 +27,36 @@ function renderStatusCard(el, telemetry) {
   const batteryPct = telemetry && telemetry.valid && telemetry.valid.battery
     ? clamp(telemetry.battery_pct, 0, 100) : 0;
 
-  el.innerHTML = "";
-  const card = document.createElement("div");
-  card.className = "status-card";
-
   card.appendChild(row(t("uptime"), uptime));
   card.appendChild(row(t("battery"), battery, batteryBar(batteryPct)));
+  card.appendChild(row(t("reserve"), reserveGauge(telemetry)));
   card.appendChild(row(t("flow"), flow));
   card.appendChild(row(t("tank_capacity"), capacityMl));
   card.appendChild(row(t("tank_fullness"), capacityPct));
+
+  /* Environmental gauges from the first online VC. */
+  const env = environment || {};
+  const pressure = env.pressure_pa != null && env.valid && env.valid.pressure
+    ? env.pressure_pa + " Pa" : t("status_unavailable");
+  const light = env.light_lux != null && env.valid && env.valid.light
+    ? env.light_lux + " lx" : t("status_unavailable");
+  const temp = env.temp_mc != null && env.valid && env.valid.temp
+    ? (env.temp_mc / 1000).toFixed(1) + " \u00b0C" : t("status_unavailable");
+  card.appendChild(row(t("sensor_pressure"), pressure));
+  card.appendChild(row(t("sensor_light"), light));
+  card.appendChild(row(t("sensor_temp"), temp));
+
   el.appendChild(card);
+}
+
+function reserveGauge(telemetry) {
+  /* Reserve battery gauge: WC PSU ACC + battery (draft "7d / 98%"). */
+  if (!telemetry || telemetry.battery_pct == null) {
+    return null;
+  }
+  const pct = telemetry.valid && telemetry.valid.battery
+    ? clamp(telemetry.battery_pct, 0, 100) : 0;
+  return batteryBar(pct);
 }
 
 function readingOrUnavailable(telemetry, key, suffix) {

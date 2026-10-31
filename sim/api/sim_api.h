@@ -54,6 +54,21 @@ void irr_sim_api_world_read_topology(irr_wc_topology_t *out);
 /* Host-only watering-loop run state (T11). */
 void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out);
 
+/* Phase 2 world mutations (D3/D4/D15): forwarded by the WC API world source. */
+bool irr_sim_api_world_set_power(uint8_t line, bool on);   /* 0 PWR1, 1 PWR2 */
+bool irr_sim_api_world_poweroff(void);                     /* ready-for-power-off */
+bool irr_sim_api_world_set_pump_select(uint8_t select);    /* 0 auto,1 main,2 reserve */
+bool irr_sim_api_world_reset_stats(uint32_t scope);        /* 0 pumps,1 valves,2 diag,3 all */
+bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume_ul);
+bool irr_sim_api_world_zone_cmd(const irr_wc_zone_cmd_t *cmd);
+
+/* Per-device/sensor telemetry history (D7): bucket the sim's rolling sensor
+ * ring for one (device, sensor) series over [start, end). */
+void irr_sim_api_world_read_sensor_history(const char *device, const char *sensor,
+                                           int64_t start, int64_t end,
+                                           uint32_t bucket_sec,
+                                           irr_wc_sensor_history_t *out);
+
 /* Register a WC watering-config reader (the merged server wires this to
  * irr_wc_api_get_watering_cfg). Keeps irr_sim_api free of an irr_wc_api link
  * dependency. Call with NULL to clear. */

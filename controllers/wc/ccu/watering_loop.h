@@ -30,6 +30,7 @@ struct WateringEntry {
     int destination = -1;
     uint32_t vc_serial = 0;
     uint32_t pc_serial = 0;
+    uint8_t valve_index = 0;      /* PC outlet (0..3) for this entry's line */
     uint64_t volume_ul = 0;      /* schedule dose (and manual dose) */
     irr_time_us deadline_us = 0; /* per-delivery absolute deadline (delta) */
     irr_time_us permit_us = 0;   /* PC permit (delta) */
@@ -43,7 +44,9 @@ struct WateringEntry {
 
 class WateringLoop {
 public:
-    static constexpr size_t kMaxEntries = 4;
+    /* One plan entry per irrigation destination: up to 32 VCs plus 4 VC-less
+     * lines (D9/D10). Bounded static arrays only. */
+    static constexpr size_t kMaxEntries = 36;
 
     WateringLoop(CommissioningCoordinator &cc, DeviceSupervisor &sup,
                  WateringCoordinator &wc);
@@ -62,8 +65,8 @@ public:
 
     /* Manual one-shot delivery (bypasses schedule/moisture). */
     bool manualDeliver(int destination, uint32_t vc_serial, uint32_t pc_serial,
-                       uint64_t volume_ul, irr_time_us deadline_us,
-                       irr_time_us permit_us);
+                       uint8_t valve_index, uint64_t volume_ul,
+                       irr_time_us deadline_us, irr_time_us permit_us);
 
     size_t entryCount() const { return count_; }
     const WateringEntry &entry(size_t i) const { return entries_[i]; }

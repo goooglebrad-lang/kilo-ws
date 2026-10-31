@@ -27,6 +27,8 @@ static const irr_http_route_t *sim_routes = NULL;
 
 /* Single-threaded select() loop over both listeners (mirrors the merged
  * apps/sim_wc_server.cpp). */
+static volatile int g_server_stop;
+
 static void *server_thread(void *arg)
 {
     (void)arg;
@@ -36,12 +38,17 @@ static void *server_thread(void *arg)
         return (void *)1;
     }
     int maxfd = wc_lfd > sim_lfd ? wc_lfd : sim_lfd;
-    for (;;) {
+    while (!g_server_stop) {
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(wc_lfd, &rfds);
         FD_SET(sim_lfd, &rfds);
-        if (select(maxfd + 1, &rfds, NULL, NULL, NULL) < 0) {
+        struct timeval tv = {0, 100000};
+        int rc = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+        if (rc < 0) {
+            continue;
+        }
+        if (rc == 0) {
             continue;
         }
         if (FD_ISSET(wc_lfd, &rfds)) {
@@ -66,6 +73,9 @@ static void *server_thread(void *arg)
         }
         irr_sim_api_tick();
     }
+    irr_socket_close(wc_lfd);
+    irr_socket_close(sim_lfd);
+    return NULL;
 }
 
 static size_t request(uint16_t port, const char *text, uint8_t *out, size_t cap)
@@ -131,6 +141,29 @@ static void test_sim_tank_to_wc_capacity(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_pct\":24"));
 }
 
+
+static void test_pc_level_tank_fullness(void)
+{
+    reset_sim();
+    uint8_t out[4096];
+
+    /* Valid PC LEVEL over RS-485 sources the tank fullness. */
+    (void)post(SIM_PORT, "/api/v1/topology/pc",
+               "{\"pc\":1,\"level_ml\":12345,\"level_valid\":true}",
+               out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/telemetry/current", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"level_valid\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_pct\":24"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"water_ml\":12345"));
+
+    /* Stale/missing level falls back to the WC tank model, not fabricated. */
+    (void)post(SIM_PORT, "/api/v1/topology/pc",
+               "{\"pc\":1,\"level_valid\":false}", out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/telemetry/current", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"level_valid\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"capacity_pct\":100"));
+}
+
 static void test_sim_pump_to_wc_control(void)
 {
     reset_sim();
@@ -159,6 +192,25 @@ static void test_wc_valve_to_sim_line(void)
                out, sizeof(out));
     (void)get(SIM_PORT, "/api/v1/topology", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":1,\"valve_open\":true"));
+}
+
+
+static void test_driver_faults_api(void)
+{
+    reset_sim();
+    uint8_t out[2048];
+    (void)post(SIM_PORT, "/api/v1/topology/driver-faults",
+               "{\"target\":\"VC-0001\",\"overrun\":true,"
+               "\"de_turnaround_ticks\":2,\"adc_latency_ticks\":3,"
+               "\"teardrop\":false}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
+
+    (void)post(SIM_PORT, "/api/v1/topology/driver-faults",
+               "{\"target\":\"VC-9999\",\"overrun\":true}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    reset_sim();
 }
 
 static void test_sim_break_to_wc_degraded(void)
@@ -268,10 +320,196 @@ static void test_schedule_opens_vc(void)
         strstr((char *)out,
                "\"serial\":\"VC-0001\",\"online\":true,\"open\":true"));
 
-    /* The watering run state reports the claimed schedules (one per line). */
+    /* The watering run state reports the claimed schedules (one per VC plus the
+     * VC-less line: five destinations). */
     (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":true"));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":3"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":5"));
+}
+
+
+static void test_zone_monthly_schedule_binds(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+
+    (void)post(WC_PORT, "/api/v1/config/zones",
+               "{\"vc_serial\":\"VC-0001\",\"volume_ml\":100,"
+               "\"schedule\":{\"period\":\"allday\",\"start_time\":\"00:00\","
+               "\"weekday_mask\":127,\"interval_days\":15,"
+               "\"interval_basis\":\"month\"}}",
+               out, sizeof(out));
+
+    for (int i = 0; i < 5; i++) {
+        (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
+    }
+
+    (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"recur\":4"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"day_of_month\":15"));
+}
+
+
+static void test_zone_retype_real(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+
+    (void)post(WC_PORT, "/api/v1/config/zones/retype",
+               "{\"pc\":1,\"line\":1,\"kind\":1}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+
+    (void)get(WC_PORT, "/api/v1/config/zones", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"network_type\":\"trunk\""));
+
+    /* Unknown line -> 404, and the type stays unchanged. */
+    (void)post(WC_PORT, "/api/v1/config/zones/retype",
+               "{\"pc\":1,\"line\":9,\"kind\":2}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+
+    /* Unknown network type -> 404. */
+    (void)post(WC_PORT, "/api/v1/config/zones/retype",
+               "{\"pc\":1,\"line\":1,\"kind\":9}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+}
+
+static void test_config_settings_real(void)
+{
+    reset_sim();
+    uint8_t out[4096];
+    (void)post(WC_PORT, "/api/v1/config/settings",
+               "{\"diagnostic_mode\":true,\"poll_period_ms\":250}", out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/config/settings", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"diagnostic_mode\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"poll_period_ms\":250"));
+}
+
+static void test_zone_edit_real(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    /* Add a VC on line 4 -> VC-0005 appears in the product zone tree. */
+    (void)post(WC_PORT, "/api/v1/config/zones/add", "{\"pc\":1,\"line\":4}",
+               out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/config/zones", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"serial\":\"VC-0005\""));
+
+    /* Remove it again. */
+    (void)post(WC_PORT, "/api/v1/config/zones/remove", "{\"pc\":1,\"line\":4,\"vc\":1}",
+               out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/config/zones", out, sizeof(out));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"serial\":\"VC-0005\""));
+}
+
+static void test_manual_watering_real(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    (void)post(WC_PORT, "/api/v1/watering/start", "{\"vc_serial\":\"VC-0001\"}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":true"));
+
+    /* Drive a few ticks to let the loop advance. */
+    for (int i = 0; i < 3; i++) {
+        (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
+    }
+    (void)post(WC_PORT, "/api/v1/watering/stop", "{\"vc_serial\":\"VC-0001\"}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":false"));
+}
+
+static void test_power_pump_select_real(void)
+{
+    reset_sim();
+    uint8_t out[2048];
+    (void)post(WC_PORT, "/api/v1/control/power", "{\"line\":\"pwr1\",\"on\":true}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
+
+    (void)post(WC_PORT, "/api/v1/control/pump/select", "{\"pump\":\"reserve\"}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active_pump\":2"));
+
+    (void)post(WC_PORT, "/api/v1/stats/reset", "{\"scope\":\"all\"}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
+}
+
+static void test_network_stats_and_faults(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    (void)post(SIM_PORT, "/api/v1/topology/vc",
+               "{\"pc\":1,\"line\":1,\"vc\":1,\"faults\":{\"valve\":false,"
+               "\"pressure_sensor\":false,\"temp\":false,\"light\":false,"
+               "\"moisture\":true}}",
+               out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/network", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"crc_errors\":"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"retries\":"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"moisture_sensor\""));
+}
+
+static void test_sensor_history(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    /* Speed up so each tick advances ~1 s, sampling the rolling sensor ring. */
+    (void)post(SIM_PORT, "/api/v1/control",
+               "{\"action\":\"speed\",\"speed\":100000}", out, sizeof(out));
+    for (int i = 0; i < 5; i++) {
+        (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
+    }
+    (void)get(WC_PORT,
+              "/api/v1/history/telemetry?device=VC-0001&sensor=moisture"
+              "&start=0&end=100&bucket=10",
+              out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"device\":\"VC-0001\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"sensor\":\"moisture\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"buckets\":["));
+    (void)post(SIM_PORT, "/api/v1/control",
+               "{\"action\":\"speed\",\"speed\":1000}", out, sizeof(out));
+}
+
+static void test_pressure_diff_fault(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    /* A leak drops the outlet pressure (PRESS2) so PRESS1/PRESS2 disagree. */
+    (void)post(SIM_PORT, "/api/v1/topology/pc",
+               "{\"pc\":1,\"faults\":{\"leak\":true,\"config_storage\":false,"
+               "\"pump\":false,\"valve\":false,\"water_meter\":false,"
+               "\"rs485\":false,\"flow\":false}}",
+               out, sizeof(out));
+    (void)post(WC_PORT, "/api/v1/watering/start", "{\"vc_serial\":\"VC-0001\"}",
+               out, sizeof(out));
+    /* Drive the delivery until the PC is pumping against the leak. */
+    int found = 0;
+    for (int i = 0; i < 500 && !found; i++) {
+        (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
+        (void)get(WC_PORT, "/api/v1/network", out, sizeof(out));
+        found = strstr((char *)out, "\"pressure_diff\"") != NULL;
+    }
+    TEST_ASSERT_TRUE(found);
+}
+
+static void test_fault_event_log(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    /* Prime the fault snapshot. */
+    (void)get(WC_PORT, "/api/v1/status", out, sizeof(out));
+    /* Inject a fault no other test sets, then observe it as a history event. */
+    (void)post(SIM_PORT, "/api/v1/topology/vc",
+               "{\"pc\":1,\"line\":1,\"vc\":1,\"faults\":{\"valve\":false,"
+               "\"pressure_sensor\":false,\"temp\":true,\"light\":false,"
+               "\"moisture\":false}}",
+               out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/status", out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/history/logs?channel=event&limit=20",
+              out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"channel\":\"event\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"value\":303"));
 }
 
 int main(void)
@@ -294,20 +532,30 @@ int main(void)
     src.set_valve = irr_sim_api_world_set_valve;
     src.read_topology = irr_sim_api_world_read_topology;
     src.read_watering_status = irr_sim_api_world_read_watering_status;
+    src.set_power = irr_sim_api_world_set_power;
+    src.poweroff = irr_sim_api_world_poweroff;
+    src.set_pump_select = irr_sim_api_world_set_pump_select;
+    src.reset_stats = irr_sim_api_world_reset_stats;
+    src.watering_cmd = irr_sim_api_world_watering_cmd;
+    src.zone_cmd = irr_sim_api_world_zone_cmd;
+    src.read_sensor_history = irr_sim_api_world_read_sensor_history;
     irr_wc_api_set_world_source(&src);
 
     wc_routes = irr_wc_api_routes(&wc_count);
     sim_routes = irr_sim_api_routes(&sim_count);
 
     pthread_t tid;
+    g_server_stop = 0;
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&tid, NULL, server_thread, NULL));
     usleep(300000);
 
     RUN_TEST(test_sim_tank_to_wc_capacity);
+    RUN_TEST(test_pc_level_tank_fullness);
     RUN_TEST(test_sim_pump_to_wc_control);
     RUN_TEST(test_wc_pump_to_sim_topology);
     RUN_TEST(test_wc_valve_to_sim_line);
     RUN_TEST(test_sim_break_to_wc_degraded);
+    RUN_TEST(test_driver_faults_api);
     RUN_TEST(test_unknown_valve_404);
     RUN_TEST(test_sim_vc_add_to_wc_zones);
     RUN_TEST(test_network_real);
@@ -315,7 +563,19 @@ int main(void)
     RUN_TEST(test_telemetry_devices_real);
     RUN_TEST(test_config_vc_unknown_404);
     RUN_TEST(test_schedule_opens_vc);
+    RUN_TEST(test_zone_monthly_schedule_binds);
+    RUN_TEST(test_zone_retype_real);
+    RUN_TEST(test_config_settings_real);
+    RUN_TEST(test_zone_edit_real);
+    RUN_TEST(test_manual_watering_real);
+    RUN_TEST(test_power_pump_select_real);
+    RUN_TEST(test_network_stats_and_faults);
+    RUN_TEST(test_sensor_history);
+    RUN_TEST(test_pressure_diff_fault);
+    RUN_TEST(test_fault_event_log);
 
+    g_server_stop = 1;
+    pthread_join(tid, NULL);
     unlink(fixture);
     return UNITY_END();
 }

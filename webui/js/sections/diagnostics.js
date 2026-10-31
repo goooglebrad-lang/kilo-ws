@@ -1,20 +1,17 @@
-/* Diagnostics section: health overview, check-run controls + report, error logs. */
-
-let diagnosticsRun = null;
+/* Diagnostics section: health overview, sensors, RS-485 network, faults, errors. */
 
 async function loadDiagnostics() {
   const el = document.getElementById("diagnostics-content");
   try {
-    const [status, devices, checkrun, events, telemetryDevices] = await Promise.all([
+    const [status, devices, network, events, telemetryDevices] = await Promise.all([
       getJson("/status"),
       getJson("/devices"),
-      getJson("/check-runs"),
+      getJson("/network"),
       getJson("/history/logs?channel=event&limit=20"),
       getJson("/telemetry/devices"),
     ]);
-    diagnosticsRun = checkrun;
-    setState({ checkrun: checkrun, devices: devices });
-    renderDiagnostics(el, { status, devices, checkrun, events, telemetryDevices });
+    setState({ devices: devices, network: network });
+    renderDiagnostics(el, { status, devices, network, events, telemetryDevices });
   } catch (e) {
     el.innerHTML = "";
     el.appendChild(errorText(e));
@@ -46,6 +43,18 @@ function renderDiagnostics(el, data) {
   health.appendChild(ul);
   el.appendChild(health);
 
+  /* RS-485 network + link state. */
+  const net = document.createElement("div");
+  net.className = "panel";
+  renderNetwork(net, data.network);
+  el.appendChild(net);
+
+  /* Active fault list (WC/PC/VC fault flags). */
+  const faults = document.createElement("div");
+  faults.className = "panel";
+  renderFaultList(faults, data);
+  el.appendChild(faults);
+
   /* Per-device sensor readings. */
   const sensors = document.createElement("div");
   sensors.className = "panel";
@@ -73,47 +82,6 @@ function renderDiagnostics(el, data) {
   sensors.appendChild(sensorList);
   el.appendChild(sensors);
 
-  /* Check-run controls. */
-  const run = document.createElement("div");
-  run.className = "panel";
-  const runTitle = document.createElement("h3");
-  runTitle.textContent = t("diagnostics_check_run");
-  run.appendChild(runTitle);
-
-  const form = document.createElement("form");
-  const idsLabel = document.createElement("label");
-  idsLabel.textContent = t("diagnostics_check_ids");
-  const idsInput = document.createElement("input");
-  idsInput.type = "text";
-  idsInput.value = "1,2,3";
-  const startBtn = document.createElement("button");
-  startBtn.type = "submit";
-  startBtn.textContent = t("diagnostics_start");
-  const cancelBtn = document.createElement("button");
-  cancelBtn.type = "button";
-  cancelBtn.textContent = t("diagnostics_cancel");
-  form.appendChild(idsLabel);
-  form.appendChild(idsInput);
-  form.appendChild(startBtn);
-  form.appendChild(cancelBtn);
-  run.appendChild(form);
-
-  const report = document.createElement("div");
-  report.className = "check-report";
-  run.appendChild(report);
-
-  form.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    const ids = idsInput.value.split(",")
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => !isNaN(n));
-    startCheckRun(ids, report);
-  });
-  cancelBtn.addEventListener("click", () => cancelCheckRun(report));
-
-  renderCheckReport(report, data.checkrun);
-  el.appendChild(run);
-
   /* Error logs. */
   const logs = document.createElement("div");
   logs.className = "panel";
@@ -124,46 +92,55 @@ function renderDiagnostics(el, data) {
   renderLogList(logs, data.events.entries || [], { nextCursor: null });
 }
 
-async function startCheckRun(ids, report) {
-  try {
-    await postJson("/check-runs", { checks: ids });
-    await loadDiagnostics();
-  } catch (e) {
-    report.textContent = String(e.message).indexOf("409") >= 0
-      ? "BUSY" : t("status_unreachable") + ": " + e.message;
+function renderFaultList(el, data) {
+  const title = document.createElement("h3");
+  title.textContent = t("diagnostics_faults");
+  el.appendChild(title);
+
+  const faults = collectFaults(data);
+  if (!faults.length) {
+    const p = document.createElement("p");
+    p.className = "status-ok";
+    p.textContent = t("diagnostics_no_faults");
+    el.appendChild(p);
+    return;
   }
-}
-
-async function cancelCheckRun(report) {
-  try {
-    await postJson("/check-runs/cancel", {});
-    await loadDiagnostics();
-  } catch (e) {
-    report.textContent = String(e.message).indexOf("409") >= 0
-      ? "BUSY" : t("status_unreachable") + ": " + e.message;
+  const ul = document.createElement("ul");
+  for (const f of faults) {
+    const li = document.createElement("li");
+    li.className = "status-err";
+    li.textContent = f;
+    ul.appendChild(li);
   }
+  el.appendChild(ul);
 }
 
-function renderCheckReport(el, checkrun) {
-  el.innerHTML = "";
-  const dl = document.createElement("dl");
-  appendKv(dl, t("diagnostics_status"), checkrun.status);
-  appendKv(dl, "run_id", checkrun.run_id);
-  appendKv(dl, t("diagnostics_planned"),
-    (checkrun.planned || []).map((n) => String(n)).join(", "));
-  const results = (checkrun.results || []).map((r) =>
-    "id " + r.id + ": " + (r.pass ? "PASS" : "FAIL")
-      + (r.skipped ? " (skipped)" : "")
-      + (r.supported ? "" : " (unsupported)")).join("; ");
-  appendKv(dl, t("diagnostics_results"), results || "\u2014");
-  el.appendChild(dl);
-}
+function collectFaults(data) {
+  const out = [];
+  const net = data.network || {};
 
-function appendKv(dl, key, value) {
-  const dt = document.createElement("dt");
-  dt.textContent = key;
-  const dd = document.createElement("dd");
-  dd.textContent = value == null ? "\u2014" : String(value);
-  dl.appendChild(dt);
-  dl.appendChild(dd);
+  if (net.wc_fault_rs485) {
+    out.push(t("fault_wc_rs485"));
+  }
+  for (const pc of net.pcs || []) {
+    if (!pc.online) {
+      out.push("PC " + pc.serial + ": " + t("status_offline"));
+    }
+    if (pc.fault_flags) {
+      for (const f of pc.fault_flags) {
+        out.push("PC " + pc.serial + ": " + t("fault_pc_" + f));
+      }
+    }
+  }
+  for (const vc of net.vcs || []) {
+    if (!vc.online) {
+      out.push("VC " + vc.serial + ": " + t("status_offline"));
+    }
+    if (vc.fault_flags) {
+      for (const f of vc.fault_flags) {
+        out.push("VC " + vc.serial + ": " + t("fault_vc_" + f));
+      }
+    }
+  }
+  return out;
 }

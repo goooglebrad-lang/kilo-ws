@@ -324,6 +324,12 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
 
     case DeliveryPhase::PrepareVc: {
         const DeliveryRequest &r = active_;
+        /* VC-less line (D10): no valve to open — the PC's own line valve meters
+         * the flow, so skip straight to PC start. */
+        if (r.vc_serial == 0) {
+            phase_ = DeliveryPhase::StartPc;
+            return WcCommand{};
+        }
         DeviceRecord *vc = commissioning_.find(r.vc_serial);
         if (vc == nullptr || !vc->armed) {
             phase_ = DeliveryPhase::Aborted;
@@ -378,13 +384,20 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
             return WcCommand{WcCmdKind::PcStop, r.pc_serial, 0};
         }
         if (fb.pc_terminal) {
+            /* VC-less line: account on terminal stop (no VC to isolate). */
+            if (r.vc_serial == 0) {
+                accounted_ul_[r.destination] += r.volume_ul;
+                phase_ = DeliveryPhase::Done;
+                return WcCommand{};
+            }
             phase_ = DeliveryPhase::Isolating;
             return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
         }
         if (!supervisor_.reachable(r.pc_serial)) {
             /* PC-only loss mid-delivery: abort, order VC closed (SC73). */
             phase_ = DeliveryPhase::Aborted;
-            return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+            return WcCommand{r.vc_serial == 0 ? WcCmdKind::None : WcCmdKind::VcClose,
+                             r.vc_serial, 0};
         }
         if (!supervisor_.reachable(r.vc_serial)) {
             /* Active-VC-only loss: immediate PC stop, no renewed permit (SC74). */
@@ -401,6 +414,12 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
     case DeliveryPhase::StopRequested: {
         const DeliveryRequest &r = active_;
         if (fb.pc_terminal) {
+            /* VC-less line: account on clean stop (no VC to isolate). */
+            if (r.vc_serial == 0) {
+                accounted_ul_[r.destination] += r.volume_ul;
+                phase_ = DeliveryPhase::Done;
+                return WcCommand{};
+            }
             phase_ = DeliveryPhase::Isolating;
             return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
         }

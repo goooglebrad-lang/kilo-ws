@@ -42,7 +42,9 @@ quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
   hour, minute, window_minutes }`.
 - `irr_calendar_to_epoch` / `irr_epoch_to_calendar` (Hinnant civil algorithms),
   `irr_epoch_weekday` (0=Monday).
-- `irr_scheduler_t` with `advance` (counts missed), `due`, `claim`
+- `irr_scheduler_t` with `advance` (counts missed), `due`, `claim`.
+  Kinds: daily, weekly, every-N-days and `IRR_RECUR_MONTHLY` (`day_of_month`
+  1..31; values beyond a month's length clamp to its last day).
   (at-most-once), `restore`.
 
 ### `moisture` — moisture campaign
@@ -67,6 +69,14 @@ quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
 
 - `irr_calibration_t`, `irr_cal_field_t { DRY, WET, MAX_PRESSURE, DOSE }`.
 - `irr_calibration_set` validates range/order, increments `revision` on commit.
+
+### `provisioning` — bounded WiFi credential state machine
+
+- `irr_provisioning_t`: NO_WIFI / CONNECTING / CONNECTED / AP_MODE /
+  CREDENTIALS_SET; validates SSID (1..32) and passphrase (empty or 8..64).
+- `irr_provisioning_status_str` distinguishes `disconnected` from
+  `system_fault`; `irr_provisioning_display_url` returns the URL/QR text only
+  when connected. Radio/OLED/buzzer/button drivers stay hardware gates.
 
 ### `local_ui` — fault/ack + LED
 
@@ -127,7 +137,7 @@ quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
 | `revision` | staged revision + unarm fallback | `irr_revision_*` |
 | `append_log` | linear append log | `irr_append_log_init/recover/append/read` |
 | `storage` | fixed-record in-memory probe | `irr_storage_*` |
-| `history` | ring store (wrap/gaps/eviction); channels telemetry/event/checkrun/watering | `irr_history_*` |
+| `history` | ring store (wrap/gaps/eviction); channels telemetry/event/checkrun/watering; hot FRAM ring + long-term SD ring (144k samples ≈ 100 days at 1/min) | `irr_history_*` |
 | `query` | range/cursor + aggregation | `irr_query_range`, `irr_query_aggregate` |
 | `persist` | identity/water/counter snapshot | `irr_persist_*` |
 | `update` | chunked staged transfer | `irr_update_*` |
@@ -184,13 +194,15 @@ C bridge in `check_run_c_api.{h,cpp}`.
 ### Watering loop — `wc/ccu/watering_loop.{h,cpp}` (C++17)
 
 `WateringLoop` ties the schedule/moisture/manual decision primitives to the real
-`WateringCoordinator`: up to 4 plan entries (`WateringEntry`, one per destination),
-each carrying an optional `irr_recurrence_t` schedule and an optional
-`irr_moisture_config_t` campaign. `step(now_us, epoch_s, feedback, moisture,
-day_index)` claims a due schedule occurrence or dry-soil dose *only after* the
-delivery is actually enqueued (at-most-once), then advances the coordinator.
-`manualDeliver(...)` issues a one-shot request. Accessors: `entryCount`, `entry`,
-`busy`, `accounted(destination)`, `schedulesClaimed`, `dosesReleased`.
+`WateringCoordinator`: up to 36 plan entries (`WateringEntry`, one per watering
+destination — each VC plus each VC-less line, each with a `valve_index` for its
+owning PC's line outlet), each carrying an optional `irr_recurrence_t` schedule
+and an optional `irr_moisture_config_t` campaign. `step(now_us, epoch_s, feedback,
+moisture, day_index)` claims a due schedule occurrence or dry-soil dose *only
+after* the delivery is actually enqueued (at-most-once), then advances the
+coordinator. `manualDeliver(...)` issues a one-shot request. Accessors:
+`entryCount`, `entry`, `busy`, `accounted(destination)`, `schedulesClaimed`,
+`dosesReleased`.
 
 ### WC API — `wc/api/wc_api.{h,c}` (C11)
 

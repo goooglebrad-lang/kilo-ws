@@ -11,8 +11,11 @@
 #define configCPU_CLOCK_HZ 16000000UL
 #endif
 
+/* The STM32G0 targets use static allocation only (S39): no heap reserve, so
+ * the ~4 KiB that heap_4 used to occupy in .bss is returned to the
+ * application. The CCU (RP2350) has its own dynamic-heap config. */
 #ifndef configTOTAL_HEAP_SIZE
-#define configTOTAL_HEAP_SIZE 4096
+#define configTOTAL_HEAP_SIZE 0
 #endif
 
 #define configUSE_PREEMPTION 1
@@ -31,8 +34,8 @@
 #define configUSE_COUNTING_SEMAPHORES 1
 #define configQUEUE_REGISTRY_SIZE 8
 #define configUSE_TASK_NOTIFICATIONS 1
-#define configSUPPORT_STATIC_ALLOCATION 0
-#define configSUPPORT_DYNAMIC_ALLOCATION 1
+#define configSUPPORT_STATIC_ALLOCATION 1
+#define configSUPPORT_DYNAMIC_ALLOCATION 0
 #define configCHECK_FOR_STACK_OVERFLOW 2
 #define configUSE_MALLOC_FAILED_HOOK 0
 #define configUSE_IDLE_HOOK 0

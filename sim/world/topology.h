@@ -50,10 +50,16 @@ struct VcState {
     bool fault_pressure_sensor;  /* (c) pressure sensor failure */
     bool fault_temp_sensor;
     bool fault_light_sensor;
+    bool fault_moisture_sensor;  /* (D11/D27) soil-moisture sensor failure */
 };
+
+/* Physical network type (system.md section 4, config fixtures): a single feed line, a
+ * trunk with branches, or a pyramid. Values match the WC API constants. */
+enum class NetworkType : uint8_t { kLine = 0, kTrunk = 1, kPyramid = 2 };
 
 struct LineState {
     int id;                      /* 1..4 */
+    NetworkType network_type = NetworkType::kPyramid;
     bool valve_open;
     bool fault_break;            /* hydraulic line break */
     std::vector<VcState> vcs;    /* 0..30 */
@@ -71,6 +77,12 @@ struct PcState {
     bool fault_valve;            /* PC-side valve failure */
     bool fault_water_meter;
     bool fault_rs485;
+    bool fault_flow;             /* (D11/D24) no-flow hydraulic fault */
+    uint8_t active_pump;         /* (D25) 0 auto, 1 main, 2 reserve */
+    /* PC LEVEL sensor (pc.md:15): tank level reported over RS-485. Valid=false
+     * keeps the WC stub/tank model as the fallback (no fabricated data). */
+    int64_t level_ml = 0;
+    bool level_valid = false;
     std::vector<LineState> lines; /* always 4 */
 };
 

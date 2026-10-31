@@ -22,17 +22,11 @@
 #include "hal/mcu/node_exercise.h"
 #include "hal/mcu/uart_byte_link.h"
 #include "shared/comm/node_identity.h"
-#include "shared/control/calibration.h"
 #include "shared/control/local_ui.h"
 #include "shared/control/maintenance.h"
-#include "shared/control/standalone.h"
 
 extern int irr_pc_selfcheck(void);
-extern int irr_scheduler_selfcheck(void);
-extern int irr_moisture_selfcheck(void);
-extern int irr_standalone_selfcheck(void);
 extern int irr_maintenance_selfcheck(void);
-extern int irr_calibration_selfcheck(void);
 extern int irr_local_ui_selfcheck(void);
 
 /* Compile-time default identity; overridden by a valid record in local flash. */
@@ -64,8 +58,6 @@ static uint8_t g_addr;
  * self-checked. Config values (calibration fields, standalone program, tank
  * capacity) arrive over the bus at hardware bring-up; the loop below feeds the
  * modules real runtime state (faults, dose consumption). */
-static irr_standalone_t g_standalone;
-static irr_calibration_t g_cal;
 static irr_local_ui_t g_ui;
 static irr_maintenance_t g_maint;
 
@@ -116,21 +108,13 @@ static void vApplicationTask(void *pvParameters)
     volatile int link_ok = irr_link_selfcheck();
     volatile int node_ok = irr_node_runtime_selfcheck();
     volatile int pc_ok = irr_pc_selfcheck();
-    volatile int sched_ok = irr_scheduler_selfcheck();
-    volatile int moist_ok = irr_moisture_selfcheck();
-    volatile int standalone_ok = irr_standalone_selfcheck();
     volatile int maint_ok = irr_maintenance_selfcheck();
-    volatile int cal_ok = irr_calibration_selfcheck();
     volatile int ui_ok = irr_local_ui_selfcheck();
     (void)codec_ok;
     (void)link_ok;
     (void)node_ok;
     (void)pc_ok;
-    (void)sched_ok;
-    (void)moist_ok;
-    (void)standalone_ok;
     (void)maint_ok;
-    (void)cal_ok;
     (void)ui_ok;
 
     irr_pc_config_default(&cfg);
@@ -145,8 +129,6 @@ static void vApplicationTask(void *pvParameters)
         g_addr = address;
     }
 
-    irr_standalone_init(&g_standalone);
-    irr_calibration_init(&g_cal);
     irr_local_ui_init(&g_ui);
     irr_maint_init(&g_maint, 50000000u); /* 50 L tank */
 
@@ -185,9 +167,14 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
     }
 }
 
+/* Static task storage (configSUPPORT_DYNAMIC_ALLOCATION = 0). */
+static StaticTask_t g_app_tcb;
+static StackType_t g_app_stack[256];
+
 int main(void)
 {
-    xTaskCreate(vApplicationTask, "pc_app", 256, NULL, 1, NULL);
+    (void)xTaskCreateStatic(vApplicationTask, "pc_app", 256, NULL, 1,
+                            g_app_stack, &g_app_tcb);
     vTaskStartScheduler();
 
     for (;;) {

@@ -1,13 +1,14 @@
-/* Control section: mode radios, pump toggle, per-valve open/close. */
+/* Control section: mode radios, pump toggle, per-valve open/close, run state. */
 
 async function loadControl() {
   try {
-    const [control, maintenance] = await Promise.all([
+    const [control, wateringStatus, network] = await Promise.all([
       getJson("/control"),
-      getJson("/maintenance"),
+      getJson("/watering/status"),
+      getJson("/network"),
     ]);
-    setState({ control: control, maintenance: maintenance });
-    renderControl(document.getElementById("control-content"), control, maintenance);
+    setState({ control: control, wateringStatus: wateringStatus, network: network });
+    renderControl(document.getElementById("control-content"), control, wateringStatus, network);
   } catch (e) {
     const el = document.getElementById("control-content");
     el.innerHTML = "";
@@ -15,7 +16,7 @@ async function loadControl() {
   }
 }
 
-function renderControl(el, control, maintenance) {
+function renderControl(el, control, wateringStatus, network) {
   el.innerHTML = "";
 
   const modeCard = document.createElement("div");
@@ -93,52 +94,104 @@ function renderControl(el, control, maintenance) {
   valveCard.appendChild(list);
   el.appendChild(valveCard);
 
-  const maintCard = document.createElement("div");
-  renderMaintenance(maintCard, maintenance);
-  el.appendChild(maintCard);
+  const runCard = document.createElement("div");
+  renderWateringRunState(runCard, wateringStatus);
+  el.appendChild(runCard);
+
+  const pumpSelectCard = document.createElement("div");
+  renderPumpSelect(pumpSelectCard, network);
+  el.appendChild(pumpSelectCard);
+
+  const powerCard = document.createElement("div");
+  renderPowerControl(powerCard);
+  el.appendChild(powerCard);
 }
 
-function renderMaintenance(el, maintenance) {
+function renderPumpSelect(el, network) {
   el.className = "config-card";
   const title = document.createElement("h3");
-  title.textContent = t("maintenance_title");
+  title.textContent = t("control_pump_select");
   el.appendChild(title);
 
-  if (!maintenance) {
+  const active = (network && network.pcs && network.pcs[0])
+    ? network.pcs[0].active_pump : 0;
+  const sel = document.createElement("select");
+  sel.setAttribute("aria-label", t("control_pump_select"));
+  for (const [val, label] of [[0, "auto"], [1, "main"], [2, "reserve"]]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = t("pump_" + label);
+    sel.appendChild(opt);
+  }
+  sel.value = String(active);
+  sel.addEventListener("change", () => {
+    postJson("/control/pump/select", { pump: sel.options[sel.selectedIndex].textContent.toLowerCase() })
+      .then(loadControl).catch(report);
+  });
+  el.appendChild(sel);
+}
+
+function renderPowerControl(el) {
+  el.className = "config-card";
+  const title = document.createElement("h3");
+  title.textContent = t("control_power");
+  el.appendChild(title);
+
+  const list = document.createElement("div");
+  list.className = "valve-list";
+  for (const [line, label] of [["pwr1", t("control_power_pwr1")], ["pwr2", t("control_power_pwr2")]]) {
+    const row = document.createElement("div");
+    row.className = "valve-row";
+    const name = document.createElement("span");
+    name.textContent = label;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = t("control_open");
+    btn.addEventListener("click", () => {
+      postJson("/control/power", { line: line, on: true }).then(loadControl).catch(report);
+    });
+    row.appendChild(name);
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
+  el.appendChild(list);
+
+  const off = document.createElement("button");
+  off.type = "button";
+  off.className = "primary";
+  off.textContent = t("control_poweroff");
+  off.addEventListener("click", () => {
+    postJson("/control/poweroff", {}).then(loadControl).catch(report);
+  });
+  el.appendChild(off);
+}
+
+function renderWateringRunState(el, status) {
+  el.className = "config-card";
+  const title = document.createElement("h3");
+  title.textContent = t("watering_run_state");
+  el.appendChild(title);
+
+  if (!status) {
     const p = document.createElement("p");
     p.textContent = t("status_unavailable");
     el.appendChild(p);
     return;
   }
 
-  const state = document.createElement("p");
-  state.textContent = t("maintenance_available") + ": "
-    + (maintenance.available_ul / 1000) + " ml";
-  el.appendChild(state);
+  const dl = document.createElement("dl");
+  dl.className = "debug-dl";
+  appendRun(dl, t("watering_active"), status.active ? t("status_ok") : t("diagnostics_idle"));
+  appendRun(dl, t("watering_accounted"), (status.accounted_ul / 1000) + " ml");
+  appendRun(dl, t("watering_doses"), status.doses_released);
+  el.appendChild(dl);
+}
 
-  const volume = document.createElement("label");
-  volume.className = "field";
-  const span = document.createElement("span");
-  span.textContent = t("maintenance_volume");
-  const input = document.createElement("input");
-  input.type = "number";
-  input.value = "1000";
-  volume.appendChild(span);
-  volume.appendChild(input);
-  volume.input = input;
-  el.appendChild(volume);
-
-  const actions = document.createElement("div");
-  actions.className = "debug-actions";
-  for (const op of ["fill", "blowout", "load"]) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = t("maintenance_" + op);
-    btn.addEventListener("click", () => {
-      postJson("/maintenance/" + op, { volume_ml: parseInt(input.value, 10) })
-        .then(loadControl).catch(report);
-    });
-    actions.appendChild(btn);
-  }
-  el.appendChild(actions);
+function appendRun(dl, key, value) {
+  const dt = document.createElement("dt");
+  dt.textContent = key;
+  const dd = document.createElement("dd");
+  dd.textContent = value == null ? "\u2014" : String(value);
+  dl.appendChild(dt);
+  dl.appendChild(dd);
 }

@@ -29,7 +29,9 @@ extern "C" {
 
 typedef struct {
     irr_pc_t *core;
-    uint32_t serial; /* reported in HELLO_ACK */
+    uint32_t serial;   /* reported in HELLO_ACK */
+    int64_t level_ml;  /* PC LEVEL sensor (pc.md:15), served by TELEMETRY */
+    bool level_valid;
 } irr_pc_node_ctx_t;
 
 bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,

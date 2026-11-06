@@ -240,13 +240,14 @@ static void test_sc07_discovery_collision(void)
 
 static void test_sc08_32_vc_budget(void)
 {
+    enum { VC_COUNT = 32u };
     irr_discovery_device_t d[IRR_DISCOVERY_MAX_DEVICES];
-    for (uint8_t i = 0; i < IRR_DISCOVERY_MAX_DEVICES; i++) {
+    for (uint8_t i = 0; i < VC_COUNT; i++) {
         d[i].serial = 0x80000000u + (uint32_t)i;
     }
-    irr_discovery_result_t r = irr_discovery_assign(d, IRR_DISCOVERY_MAX_DEVICES);
+    irr_discovery_result_t r = irr_discovery_assign(d, VC_COUNT);
     TEST_ASSERT_EQUAL(IRR_DISCOVERY_OK, r.status);
-    TEST_ASSERT_EQUAL_UINT8(32, r.assigned);
+    TEST_ASSERT_EQUAL_UINT8(VC_COUNT, r.assigned);
 
     irr_wire_budget_input_t in;
     in.baud = 115200;

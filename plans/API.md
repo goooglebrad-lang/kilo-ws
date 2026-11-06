@@ -5,6 +5,127 @@ HTTP/1.1, strict on bodies/headers, with bounded buffers. Mutations return
 operation state; malformed input returns `400 {"error":"bad_request"}`; unknown
 routes return `404 {"error":"not_found"}`. SSE is chunked `text/event-stream`.
 
+### HTTP boundary (GP-05 increment)
+
+Both browser UIs use relative URLs on their own HTTP listener. No wildcard CORS
+or `file://` mutation access is supported. POST and OPTIONS reject foreign/null
+Origin or `Sec-Fetch-Site: cross-site` with 403 before routing; a supplied Origin
+must use the listener's current plaintext `http://` scheme and exact Host
+authority (case-insensitive, including port). Trusted Host/rebinding and session
+token enforcement remain GP-26 work, not implied by this comparison.
+
+Nonempty POST bodies require `application/json` or `application/octet-stream`
+(media parameters permitted); other media types return 415. Existing bodyless
+commands may omit Content-Type. Origin-less non-browser clients remain supported.
+Duplicate security/framing headers, malformed/overflowed Content-Length,
+request Transfer-Encoding and truncated request targets are rejected with 400;
+body overflow returns 413. Header count/aggregate byte limits return 431. These
+transport-level rejections have plain-text reason bodies, unlike domain JSON
+errors. The request still has a 4096-byte body bound.
+
+`irr_http_sse_send` accepts explicit bounded event/data spans, returns failure
+instead of dropping oversized content, uses hexadecimal chunk lengths, and
+normalizes multiline data into separate SSE `data:` fields. Chunk boundaries do
+not delimit SSE events. Sequence/backlog/reconnect state remains GP-26 work.
+
+### Portable admission gate (GP-09/GP-11/GP-18 component)
+
+The CCU C++ owner requires explicit commissioned `bindZone(stable_zone_id,
+destination, pc_serial, vc_serial, outlet)` before durable admission. Device
+discovery/arming does not supply that map. Requests must match it; replacements
+preserve the stable ID but retire the old logical identity and cannot retarget
+already admitted work. The durable effective-config/CAS publisher is not yet
+implemented, and this component method is not an additional v1 HTTP endpoint.
+
+`irr_operation_store_admit` accepts an owner-resolved admission envelope, not a
+bare operation request. V2 ADMIT journals request/binding/reservation evidence
+and civil/monotonic eligibility in one record before publication. Reservation
+zero means no budget authority was supplied; current CCU still uses zero. Actual
+tank reservation/settlement and occurrence/client idempotency remain open.
+Consumers of the changed C structs/API must rebuild; no external binary ABI is
+promised. V1 journal evidence remains recoverable without fabricated targets.
+
+Terminal v3 records whether a result was produced during unclean recovery. A
+known FAILED/CANCELLED result does not itself clear that condition. Readable
+storage and safe-to-actuate readiness are separate: the C bridge exposes
+`irr_ccu_runtime_recovery_required`, and derived RECOVERY boot check 5 cannot be
+overridden by an acknowledgement. Safety completion remains available while
+ordinary admission is blocked. No audited recovery-clear endpoint exists yet.
+
+This protection requires retained journal evidence. The product owner now
+requires an independent identity input and matching first-record marker, as
+described below. Known retained targets
+now schedule bounded boot STOP/CLOSE intents before ordinary readiness; unbound
+or evicted targets are not guessed. Attempts do not clear uncertainty or qualify
+physical recovery, and erasing state is not an authorized recovery operation.
+
+`commandRequest()` and the C order preserve the old operation ID/outlet during
+recovery, with zero new permit. `recoveryCommandsPending()` reports pending
+attempts only, not physical recovery success. The owner-thread
+`irr_ccu_runtime_note_recovery_status` port correlates replies for any pending
+target; identity-less live Feedback is not accepted as recovery evidence. Target VC messages use
+this port, but unsolicited target PC status stays disabled until qualified
+single-master transaction/freshness handling exists. Hardware/session/send
+completion and full-journal target projection remain open.
+
+### Required journal identity (GP-11 component)
+
+`configureStorageIdentity` / `irr_ccu_runtime_configure_storage_identity` accepts
+exactly 16 opaque nonempty/nonerased bytes from trusted durable provisioning
+outside the replaceable journal. No product default or journal-derived expected
+identifier is supplied. The configured identity cannot change within that owner.
+Runtime/coordinator instances cannot copy/move, and an attached coordinator
+cannot detach or replace its store with bare/volatile state.
+
+`configureOperationStore` now requires the matching IDENTITY first record.
+Missing, foreign, malformed, duplicate or late markers fail closed without
+initializing/reformatting storage. Low-level bare recovery is diagnostic/codec
+compatibility only, not a product control fallback. Legacy journals without a
+marker therefore need a separately authorized non-destructive migration, not
+automatic adoption or a fabricated identity.
+
+`irr_operation_store_provision_empty` is an explicit commissioning primitive for
+a fully erased fresh/quiescent region after the authority has independently
+provisioned a fresh unique identifier. It refuses existing/torn evidence and
+does not expose a reset/recovery-clear endpoint. Generic append may prepare its
+already-verified blank bytes. Failed provisioning can have persisted a complete
+marker: recover and verify, never assume failure means the region is still empty.
+
+This is not authentication or rollback protection. A real authority loader,
+same-identity generation/high-water, complete run checkpoint/resume and physical
+commissioning remain required. No hardware identifier is generated or installed
+by these changes; absent authority keeps the product runtime unavailable.
+
+### Explicit run authority (GP-11 component)
+
+`beginControlRun` / `irr_ccu_runtime_begin_control_run` is explicit first-run
+intent, not automatic startup recovery. It can publish a BOOT_RUN_GUARD only on
+a verified provisioned identity-only journal. Sync/readback must succeed before
+ordinary admission. It does not assert hardware readiness; derived RUN_GUARD
+check 6 and the other checks still gate dispatch. Guard sequence is not an
+operation ID, cryptographic credential or wire-session nonce.
+
+`irr_ccu_runtime_control_suspended` is distinct from readable storage and physical
+uncertainty. A recovered unclosed run remains suspended even if every operation
+finished successfully. PASS, replay, idle re-verification, repaired I/O, matching
+handles or changed backing/context/size cannot restore authority. Internal safety
+quiescence and first platform reset evidence do not equal operator ABORT; an
+existing claim or explicit ABORT/reset revokes future ordinary admission.
+
+ABORT_ALL revokes in RAM before cancellation I/O; the previously durable open
+guard preserves cold suspension. Read-only diagnostics, reconciliation and
+recovery STOP/isolation remain available. No clean-close or resume API exists
+until essential mode, ledger and claim state have a qualified durable checkpoint.
+Other authorities/standalone, UI approval of the conservative policy, same-ID
+rollback/high-water and real hardware qualification remain open.
+
+Calendar-bound operations require current authoritative local epoch seconds at
+hydraulic start as well as their original monotonic bound. Clock corrections
+cannot extend queued permission; unavailable calendar authority does not grant
+a start. Already-delivering stop/isolation paths and bounded manual work remain
+available when guard/authority gates permit. The legacy host product routes still need the shared-owner/service
+integration; these component gates do not qualify all v1 routes or the hardware.
+
 ## 1. WC product API — `sim_wc_server` (default port 8080)
 
 Backed by the real S12–S16 primitives (`check_run_c_api`, `query`, `update`).
@@ -32,7 +153,7 @@ The projected field mapping is in §2.
 ### Telemetry / control
 
 Reads are `GET`; all mutations are `POST` (the router matches exact
-method+path pairs and CORS advertises only `GET, POST, OPTIONS`, so there is no
+method+path pairs and accepts only `GET, POST, OPTIONS`, so there is no
 `PUT`/`DELETE` and identifiers ride in the JSON body or query string, never in
 the path).
 
@@ -101,7 +222,9 @@ the path).
   zone's `network_type`.
 - `GET /api/v1/config/network` → `{"ssid","passphrase_set","state","status",
   "url","system_fault"}`. `POST` accepts `{"ssid","passphrase"}` (SSID 1..32,
-  passphrase empty or 8..64); credentials persist in the durable NET region and
+  passphrase empty or 8..64). Omitting `passphrase` preserves the saved secret;
+  an explicit empty string clears it. Duplicate SSID/passphrase keys are invalid.
+  Credentials persist in the durable NET region and
   the passphrase is never returned. Invalid input `400`.
 - `GET /api/v1/watering/status` also carries `plan:[{destination,vc_serial,
   recur,day_of_month}]` (the bound WateringLoop schedules; `recur=4` is

@@ -137,8 +137,11 @@ private:
     bool has_moist_ = false;
     irr_telemetry_t moist_reading_{};
     bool moist_window_open_ = false;
-    int32_t day_index_ = 0;
     int64_t last_moist_dose_ul_ = 0;
+
+    /* Scenario moisture source (single configured reading, harness-only). */
+    static void moistureSample(void *ctx, uint32_t vc_serial, irr_time_us now_us,
+                               irr_telemetry_t *out);
 
     /* Standalone PC program / mode authority (SC55, SC56, SC88, SC89). */
     irr_standalone_t sa_{};

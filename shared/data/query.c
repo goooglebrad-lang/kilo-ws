@@ -30,7 +30,7 @@ uint32_t irr_query_range(const irr_history_t *h, uint8_t channel,
 {
     uint32_t cap = irr_history_capacity(h);
     uint32_t oldest = irr_history_oldest_slot(h);
-    uint32_t scanned = 0;
+    uint32_t consumed = 0; /* fully processed records (emitted or filtered) */
     uint32_t emitted = 0;
 
     for (uint32_t i = 0; i < cap; i++) {
@@ -39,25 +39,23 @@ uint32_t irr_query_range(const irr_history_t *h, uint8_t channel,
         if (irr_history_read_physical(h, slot, &s) != IRR_HISTORY_OK) {
             continue; /* corrupted or unused slot: skipped, not fabricated */
         }
-        if (scanned < cursor) {
-            scanned++;
+        if (consumed < cursor) {
+            consumed++;
             continue;
         }
-        scanned++;
-        if (!channel_matches(channel, &s)) {
-            continue;
-        }
-        if (!sample_is_in_range(&s, start_epoch, end_epoch)) {
+        if (!channel_matches(channel, &s) || !sample_is_in_range(&s, start_epoch, end_epoch)) {
+            consumed++; /* filtered: consumed, never revisited for this query */
             continue;
         }
         if (emitted >= out_len) {
-            break;
+            break; /* page full: this record is the first unconsumed (F18) */
         }
         out[emitted++] = s;
+        consumed++;
     }
 
     if (next_cursor != NULL) {
-        *next_cursor = scanned;
+        *next_cursor = consumed;
     }
     return emitted;
 }

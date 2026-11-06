@@ -7,6 +7,11 @@ add_library(irr_shared_c STATIC
     control/time.c
     control/event.c
     control/command.c
+    control/zone.c
+    control/operation.c
+    control/budget.c
+    control/clock_authority.c
+    control/journal.c
     control/scheduler.c
     control/moisture.c
     control/standalone.c
@@ -23,6 +28,8 @@ add_library(irr_shared_c STATIC
     comm/stream_parser.c
     comm/node_runtime.c
     comm/master_runtime.c
+    comm/bus_service.c
+    comm/pc_status_poll.c
     comm/bus_byte_link.c
     comm/node_identity.c
     comm/wire_budget.c
@@ -31,10 +38,12 @@ add_library(irr_shared_c STATIC
     net/http.c
     data/storage.c
     data/media.c
+    data/clock_store.c
     data/record.c
     data/config_store.c
     data/append_log.c
     data/revision.c
+    data/operation_store.c
     data/history.c
     data/query.c
     data/persist.c

@@ -24,7 +24,13 @@
 extern "C" {
 #endif
 
-#define IRR_CODEC_VERSION 1
+/* Version 2 identifies actuation and its status: PC_START carries operation
+ * identity with relative durations, and PC_STATUS_ACK carries the operation it
+ * describes plus measured dose and explicit validity. Version 1 frames have
+ * incompatible meanings and must never decode. Older version-2 PC_STATUS_ACK
+ * frames without the dose fields fail the exact-length check instead of being
+ * reinterpreted. */
+#define IRR_CODEC_VERSION 2
 #define IRR_CODEC_MAX_SIZE 32
 #define IRR_CODEC_HEADER_SIZE 2
 #define IRR_CODEC_CRC_SIZE 3

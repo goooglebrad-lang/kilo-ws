@@ -39,11 +39,11 @@ function renderHistoryShell(el) {
 
   const form = document.createElement("form");
   form.className = "inline-form";
-  const start = numberField("start", t("history_start"), "0");
-  const end = numberField("end", t("history_end"), "3600");
-  const bucket = numberField("bucket", t("history_bucket"), "300");
-  const device = textField("device", t("sensor_device"), "");
-  const sensor = textField("sensor", t("sensor_series"), "");
+  const start = historyNumberField("start", t("history_start"), "0");
+  const end = historyNumberField("end", t("history_end"), "3600");
+  const bucket = historyNumberField("bucket", t("history_bucket"), "300");
+  const device = historyTextField("device", t("sensor_device"), "");
+  const sensor = historyTextField("sensor", t("sensor_series"), "");
   const loadBtn = document.createElement("button");
   loadBtn.type = "submit";
   loadBtn.textContent = t("history_load");
@@ -239,7 +239,7 @@ async function loadHistoryLogs(cursor) {
   }
 }
 
-function numberField(id, labelText, value) {
+function historyNumberField(id, labelText, value) {
   const lab = document.createElement("label");
   lab.className = "field";
   const span = document.createElement("span");
@@ -254,7 +254,7 @@ function numberField(id, labelText, value) {
   return lab;
 }
 
-function textField(id, labelText, value) {
+function historyTextField(id, labelText, value) {
   const lab = document.createElement("label");
   lab.className = "field";
   const span = document.createElement("span");

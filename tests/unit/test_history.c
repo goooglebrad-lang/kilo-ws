@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "shared/data/history.h"
+#include "shared/data/query.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -176,6 +177,47 @@ static void test_watering_channel(void)
     TEST_ASSERT_EQUAL_INT32(1234, s.value);
 }
 
+static void test_wrapped_ring_corruption_order(void)
+{
+    /* F18: after a wrapped ring loses a slot to corruption, recovery must keep
+     * chronological order (oldest = head), not fall back to slot 0. */
+    uint8_t backing[BACKING_SIZE];
+    irr_media_t media;
+    irr_history_t h;
+    init_history(backing, &media, &h);
+
+    /* 6 appends into a 4-slot ring: wraps, evicting seq 1..2. */
+    for (int64_t t = 0; t < 6; t++) {
+        TEST_ASSERT_EQUAL_INT(IRR_HISTORY_OK,
+                              irr_history_append(&h, IRR_HISTORY_CH_TELEMETRY, VALID_FLAGS,
+                                                 t, (int32_t)t));
+    }
+
+    /* Corrupt the physical slot holding the oldest retained sample (seq 3). */
+    uint32_t oldest = irr_history_oldest_slot(&h);
+    for (uint32_t i = 0; i < IRR_HISTORY_ENTRY_SIZE; i++) {
+        backing[oldest * IRR_HISTORY_ENTRY_SIZE + i] = 0x00u;
+    }
+
+    irr_history_t h2;
+    irr_history_init(&h2, &media, 0, CAP);
+    TEST_ASSERT_EQUAL_UINT32(3, irr_history_recover(&h2)); /* 3 valid of 4 */
+    TEST_ASSERT_EQUAL_UINT32(1, irr_history_gaps(&h2));
+
+    /* Oldest slot is the wrap head (2), not 0, so iteration stays
+     * chronological across the gap (F18). */
+    TEST_ASSERT_EQUAL_UINT32(2, irr_history_oldest_slot(&h2));
+
+    /* Querying from oldest yields seq 4,5,6 in order, skipping the gap. */
+    irr_history_sample_t out[4];
+    uint32_t next = 0;
+    uint32_t n = irr_query_range(&h2, IRR_QUERY_CHANNEL_ANY, 0, 100, 0, out, 4, &next);
+    TEST_ASSERT_EQUAL_UINT32(3, n);
+    TEST_ASSERT_EQUAL_UINT32(4, out[0].seq);
+    TEST_ASSERT_EQUAL_UINT32(5, out[1].seq);
+    TEST_ASSERT_EQUAL_UINT32(6, out[2].seq);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -185,6 +227,7 @@ int main(void)
     RUN_TEST(test_torn_write_is_a_gap);
     RUN_TEST(test_unreadable_medium_is_a_gap);
     RUN_TEST(test_capacity_population_and_wrap);
+    RUN_TEST(test_wrapped_ring_corruption_order);
     RUN_TEST(test_watering_channel);
     return UNITY_END();
 }

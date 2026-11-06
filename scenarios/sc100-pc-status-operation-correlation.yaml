@@ -1,0 +1,34 @@
+# SC100 — PC status must correlate with the active operation. A legacy PC order
+# completes while a newer WC operation is active without having started its PC
+# order. Its terminal/dose-complete state must not be attributed to the newer
+# operation (no false success, no fabricated volume).
+schema: 1
+id: SC100
+config: default
+seed: 100
+duration_ms: 12000
+actions:
+  - at_ms: 0
+    type: pc.start
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 60000000
+  - at_ms: 10
+    type: wc.enqueue
+    destination: 0
+    vc: vc1
+    pc: pc
+    valve: 0
+    volume_ul: 5000
+    deadline_us: 60000000
+    permit_us: 10000000
+assertions:
+  - kind: never
+    observation: wc.done
+    op: eq
+    value: 1
+  - kind: finally
+    observation: wc.volume
+    op: eq
+    value: 0

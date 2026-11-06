@@ -6,7 +6,12 @@
  * self-checks, commissions a provisional device inventory, and then drives the
  * watering loop: it advances the coordinator, maps the returned command to a
  * wire frame on the RS-485 bus (via the UART byte-link), and feeds decoded
- * STATUS_ACK / PC_STATUS_ACK responses back as coordinator feedback.
+ * VC STATUS_ACK responses back as coordinator feedback.
+ *
+ * PC_STATUS polling is intentionally disabled on this target: a one-frame
+ * UART with no proven single-master transaction arbiter / turnaround handling
+ * cannot safely interleave polls with repeated STOP retries. Unsolicited
+ * PC_STATUS_ACK frames are ignored (fail closed) until that arbiter exists.
  *
  * Still hardware-bound: WiFi/lwIP (SSID credentials, HTTP bind), the Pico SDK
  * UART driver (the weak `irr_platform_uart_driver()` returns NULL until it
@@ -68,7 +73,7 @@ static void run_selfchecks(void)
 
 static uint64_t ccu_now_us(void)
 {
-    return (uint64_t)xTaskGetTickCount() * 1000u; /* 1 ms tick */
+    return time_us_64(); /* SDK monotonic hardware timer; no 32-bit RTOS tick wrap */
 }
 
 /* Serial -> bus address lookup against the commissioned inventory. */
@@ -77,9 +82,8 @@ static uint8_t addr_for(uint32_t serial)
     return (uint8_t)irr_ccu_runtime_address(serial);
 }
 
-/* Discovery sweep: broadcast HELLO, learn each responder's serial + role + bus
- * address, and commission it. Nodes carry unique addresses in local flash, so
- * no address assignment is needed. */
+/* Discovery learns inventory only. Discovery is not authorization to actuate;
+ * arming requires a separate validated commissioning action. */
 static void discover_and_commission(irr_master_t *master)
 {
     uint32_t vc_dest = 1;
@@ -95,7 +99,6 @@ static void discover_and_commission(irr_master_t *master)
                 uint32_t serial = m.u.hello_ack.serial;
                 int role = (int)m.u.hello_ack.role; /* 0 = VC, 1 = PC */
                 if (irr_ccu_runtime_add_device(serial, role, src)) {
-                    (void)irr_ccu_runtime_arm(serial);
                     (void)irr_ccu_runtime_note_link(serial, 1, ccu_now_us());
                     if (role == 0) {
                         (void)irr_ccu_runtime_bind_destination(serial,
@@ -149,11 +152,21 @@ static void bus_master_task(__unused void *params)
 
     /* Boot-integrity evidence (S14): identity passes via the self-checks;
      * config reflects the flash loader seam, and the RS-485 bus check reflects
-     * whether a UART driver is present. */
+     * whether a UART driver is present. No durable medium is attached to this
+     * image yet, so the operation-store check stays failed and boot readiness
+     * remains false. Do not mark storage ready until a real backend is wired
+     * through irr_ccu_runtime_configure_operation_store(). */
     bool config_ok = irr_platform_config_load();
-    (void)irr_ccu_runtime_record_boot(1, true, ccu_now_us());
-    (void)irr_ccu_runtime_record_boot(2, config_ok, ccu_now_us());
-    (void)irr_ccu_runtime_record_boot(3, bus_up, ccu_now_us());
+    bool store_ok = irr_ccu_runtime_operation_store_ready();
+    g_storage_ready = store_ok ? 1u : 0u;
+    (void)irr_ccu_runtime_record_boot(IRR_CCU_BOOT_CHECK_IDENTITY, true,
+                                      ccu_now_us());
+    (void)irr_ccu_runtime_record_boot(IRR_CCU_BOOT_CHECK_CONFIG, config_ok,
+                                      ccu_now_us());
+    (void)irr_ccu_runtime_record_boot(IRR_CCU_BOOT_CHECK_BUS, bus_up,
+                                      ccu_now_us());
+    (void)irr_ccu_runtime_record_boot(IRR_CCU_BOOT_CHECK_OPERATION_STORE,
+                                      store_ok, ccu_now_us());
 
     /* Any check-run interrupted by a reset must be recorded incomplete. */
     irr_ccu_checkrun_mark_incomplete();
@@ -165,20 +178,35 @@ static void bus_master_task(__unused void *params)
         bool vc_open = false;
         bool vc_closed = false;
         bool pc_terminal = false;
+        bool pc_fault = false;
         bool pc_dose_complete = false;
         uint64_t pc_dose_ul = 0;
+        uint8_t pc_dose_validity = (uint8_t)IRR_VALIDITY_UNKNOWN;
         if (bus_up) {
             irr_msg_t m;
-            while (irr_master_receive(&master, &m)) {
+            irr_link_addr_t source = 0;
+            while (irr_master_receive_from(&master, &m, &source)) {
+                /* Target PC_STATUS polling is disabled until a single-master
+                 * transaction arbiter can serialize polls with STOP under a
+                 * one-frame UART and enforce turnaround. Ignore unsolicited PC
+                 * status rather than letting an uncorrelated ACK advance the
+                 * operation; VC status remains address/phase checked. */
+                if (m.type == IRR_MSG_PC_STATUS_ACK) {
+                    continue;
+                }
+                if (m.type == IRR_MSG_STATUS_ACK && irr_ccu_runtime_note_recovery_status(
+                        source, (uint8_t)m.type, IRR_OPERATION_ID_NONE,
+                        !m.u.status_ack.open, false)) {
+                    continue;
+                }
+                if (!irr_ccu_runtime_accepts_status_from(
+                        source, (uint8_t)m.type, IRR_OPERATION_ID_NONE)) {
+                    continue;
+                }
                 switch (m.type) {
                 case IRR_MSG_STATUS_ACK:
                     vc_open = m.u.status_ack.open;
                     vc_closed = !m.u.status_ack.open;
-                    break;
-                case IRR_MSG_PC_STATUS_ACK:
-                    pc_terminal = (m.u.pc_status_ack.state == IRR_PC_STATE_STOPPED ||
-                                   m.u.pc_status_ack.state == IRR_PC_STATE_FAULT);
-                    pc_dose_complete = (m.u.pc_status_ack.dose_complete != 0u);
                     break;
                 default:
                     break;
@@ -189,9 +217,11 @@ static void bus_master_task(__unused void *params)
         uint32_t serial = 0;
         uint64_t lease = 0;
         irr_ccu_order_t order;
-        int cmd = irr_ccu_runtime_tick(now, (int64_t)(now / 1000000u), vc_open,
-                                       vc_closed, pc_terminal, pc_dose_complete,
-                                       pc_dose_ul, &serial, &lease, &order);
+        int cmd = irr_ccu_runtime_tick(now, vc_open,
+                                       vc_closed, pc_terminal, pc_fault,
+                                       pc_dose_complete,
+                                       pc_dose_ul, pc_dose_validity,
+                                       &serial, &lease, &order);
 
         /* Apply the returned command over the bus. */
         if (bus_up) {
@@ -208,21 +238,33 @@ static void bus_master_task(__unused void *params)
                 irr_msg_t m;
                 memset(&m, 0, sizeof(m));
                 m.type = IRR_MSG_PC_START;
+                m.u.pc_start.operation_id = order.operation_id;
                 m.u.pc_start.valve_index = order.valve_index;
                 m.u.pc_start.volume_ul = order.volume_ul;
-                m.u.pc_start.deadline_us = order.deadline_us;
-                m.u.pc_start.permit_us = order.permit_us;
+                m.u.pc_start.timeout_ms =
+                    (uint32_t)((order.deadline_us - (int64_t)now) / 1000);
+                m.u.pc_start.permit_ms =
+                    (uint32_t)((order.permit_us - (int64_t)now) / 1000);
                 (void)irr_master_send_msg(&master, dst, &m);
                 break;
             }
-            case IRR_CCU_WC_PCSTOP:
-                (void)irr_master_send(&master, dst, IRR_MSG_PC_STOP);
-                break;
-            case IRR_CCU_WC_PCRENEW: {
+            case IRR_CCU_WC_PCSTOP: {
                 irr_msg_t m;
                 memset(&m, 0, sizeof(m));
+                m.type = IRR_MSG_PC_STOP;
+                m.u.pc_stop.operation_id = order.operation_id;
+                (void)irr_master_send_msg(&master, dst, &m);
+                break;
+            }
+            case IRR_CCU_WC_PCRENEW: {
+                irr_msg_t m;
+                int64_t remaining_us = order.permit_us - (int64_t)now;
+                memset(&m, 0, sizeof(m));
                 m.type = IRR_MSG_PC_RENEW;
-                m.u.pc_renew.permit_us = order.permit_us;
+                m.u.pc_renew.operation_id = order.operation_id;
+                m.u.pc_renew.renewal_seq = order.renewal_seq;
+                m.u.pc_renew.permit_ms =
+                    remaining_us > 0 ? (uint32_t)(remaining_us / 1000) : 0u;
                 (void)irr_master_send_msg(&master, dst, &m);
                 break;
             }
@@ -261,10 +303,12 @@ static void psu_task(__unused void *params)
 static void storage_task(__unused void *params)
 {
     (void)params;
-    /* Durable storage media (flash/SD) is a hardware gate; the coordinator
-     * already runs its in-memory boot/check-run state on the bus task. */
-    g_storage_ready = 0;
+    /* Durable storage media (flash/SD) is a hardware gate. No verified
+     * backend is wired, so the operation store stays unavailable and the
+     * runtime boot check/readiness stay false. Publish only the live state. */
     for (;;) {
+        g_storage_ready =
+            irr_ccu_runtime_operation_store_ready() ? 1u : 0u;
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

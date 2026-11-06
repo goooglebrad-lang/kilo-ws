@@ -1,6 +1,6 @@
 /* Simulator UI API client (plain globals; loaded first). */
 
-const API = "http://127.0.0.1:8081/api/v1";
+const API = "/api/v1";
 
 /* Shared app state: the last topology snapshot + the current selection. */
 const store = {

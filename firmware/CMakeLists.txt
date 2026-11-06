@@ -97,6 +97,8 @@ irr_add_stm32g0_firmware(pc 0xB800 0 "${CMAKE_CURRENT_SOURCE_DIR}/../controllers
 target_sources(pc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/pc_controller.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/pc/pc_node.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/time.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/units.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/stm32g0/uart_driver_stm32g0.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/stm32g0/flash_identity_stm32g0.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media.c
@@ -155,18 +157,28 @@ add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/stream_parser.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/node_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/master_runtime.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/pc_status_poll.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/uart_byte_link.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../hal/mcu/rp2350/uart_driver_pico.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/comm/hash.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/record.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/config_store.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/operation_store.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/clock_store.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/history.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/query.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/persist.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/update.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/maintenance.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/scheduler.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/clock_authority.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/journal.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/operation.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/budget.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/zone.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/time.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/units.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/control/moisture.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/wc_coordinator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../controllers/wc/ccu/check_coordinator.cpp

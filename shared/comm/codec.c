@@ -92,14 +92,15 @@ size_t irr_msg_payload_size(irr_msg_type_t type)
     case IRR_MSG_STATUS_ACK:
         return 1; /* open */
     case IRR_MSG_PC_START:
-        return 1 + 8 + 8 + 8; /* valve_index + volume + deadline + permit */
+        return 8 + 1 + 8 + 4 + 4; /* operation_id + valve + volume + timeout + permit */
     case IRR_MSG_PC_STOP:
+        return 8; /* operation_id */
     case IRR_MSG_PC_STATUS:
         return 0;
     case IRR_MSG_PC_RENEW:
-        return 8; /* permit */
+        return 8 + 4 + 4; /* operation_id + renewal_seq + permit duration */
     case IRR_MSG_PC_STATUS_ACK:
-        return 1 + 1 + 1; /* state + fault + dose_complete */
+        return 8 + 1 + 1 + 1 + 8 + 1; /* id + state + fault + complete + dose + validity */
     case IRR_MSG_SET_ADDRESS:
     case IRR_MSG_SET_ADDRESS_ACK:
         return 1; /* address */
@@ -141,22 +142,30 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
         put_u8(p, msg->u.status_ack.open ? 1u : 0u);
         return 1;
     case IRR_MSG_PC_START:
-        put_u8(p, msg->u.pc_start.valve_index);
-        put_u64(p + 1, msg->u.pc_start.volume_ul);
-        put_i64(p + 9, msg->u.pc_start.deadline_us);
-        put_i64(p + 17, msg->u.pc_start.permit_us);
+        put_u64(p, msg->u.pc_start.operation_id);
+        put_u8(p + 8, msg->u.pc_start.valve_index);
+        put_u64(p + 9, msg->u.pc_start.volume_ul);
+        put_u32(p + 17, msg->u.pc_start.timeout_ms);
+        put_u32(p + 21, msg->u.pc_start.permit_ms);
         return 25;
     case IRR_MSG_PC_STOP:
+        put_u64(p, msg->u.pc_stop.operation_id);
+        return 8;
     case IRR_MSG_PC_STATUS:
         return 0;
     case IRR_MSG_PC_RENEW:
-        put_i64(p, msg->u.pc_renew.permit_us);
-        return 8;
+        put_u64(p, msg->u.pc_renew.operation_id);
+        put_u32(p + 8, msg->u.pc_renew.renewal_seq);
+        put_u32(p + 12, msg->u.pc_renew.permit_ms);
+        return 16;
     case IRR_MSG_PC_STATUS_ACK:
-        put_u8(p, msg->u.pc_status_ack.state);
-        put_u8(p + 1, msg->u.pc_status_ack.fault);
-        put_u8(p + 2, msg->u.pc_status_ack.dose_complete);
-        return 3;
+        put_u64(p, msg->u.pc_status_ack.operation_id);
+        put_u8(p + 8, msg->u.pc_status_ack.state);
+        put_u8(p + 9, msg->u.pc_status_ack.fault);
+        put_u8(p + 10, msg->u.pc_status_ack.dose_complete);
+        put_u64(p + 11, msg->u.pc_status_ack.dose_ul);
+        put_u8(p + 19, msg->u.pc_status_ack.dose_validity);
+        return 20;
     case IRR_MSG_SET_ADDRESS:
         put_u8(p, msg->u.set_address.address);
         return 1;
@@ -224,21 +233,29 @@ static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
         msg->u.status_ack.open = get_u8(p) != 0u;
         return IRR_CODEC_OK;
     case IRR_MSG_PC_START:
-        msg->u.pc_start.valve_index = get_u8(p);
-        msg->u.pc_start.volume_ul = get_u64(p + 1);
-        msg->u.pc_start.deadline_us = get_i64(p + 9);
-        msg->u.pc_start.permit_us = get_i64(p + 17);
+        msg->u.pc_start.operation_id = get_u64(p);
+        msg->u.pc_start.valve_index = get_u8(p + 8);
+        msg->u.pc_start.volume_ul = get_u64(p + 9);
+        msg->u.pc_start.timeout_ms = get_u32(p + 17);
+        msg->u.pc_start.permit_ms = get_u32(p + 21);
         return IRR_CODEC_OK;
     case IRR_MSG_PC_STOP:
+        msg->u.pc_stop.operation_id = get_u64(p);
+        return IRR_CODEC_OK;
     case IRR_MSG_PC_STATUS:
         return IRR_CODEC_OK;
     case IRR_MSG_PC_RENEW:
-        msg->u.pc_renew.permit_us = get_i64(p);
+        msg->u.pc_renew.operation_id = get_u64(p);
+        msg->u.pc_renew.renewal_seq = get_u32(p + 8);
+        msg->u.pc_renew.permit_ms = get_u32(p + 12);
         return IRR_CODEC_OK;
     case IRR_MSG_PC_STATUS_ACK:
-        msg->u.pc_status_ack.state = get_u8(p);
-        msg->u.pc_status_ack.fault = get_u8(p + 1);
-        msg->u.pc_status_ack.dose_complete = get_u8(p + 2);
+        msg->u.pc_status_ack.operation_id = get_u64(p);
+        msg->u.pc_status_ack.state = get_u8(p + 8);
+        msg->u.pc_status_ack.fault = get_u8(p + 9);
+        msg->u.pc_status_ack.dose_complete = get_u8(p + 10);
+        msg->u.pc_status_ack.dose_ul = get_u64(p + 11);
+        msg->u.pc_status_ack.dose_validity = get_u8(p + 19);
         return IRR_CODEC_OK;
     case IRR_MSG_SET_ADDRESS:
         msg->u.set_address.address = get_u8(p);

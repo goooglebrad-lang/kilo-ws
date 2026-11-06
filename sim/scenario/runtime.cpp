@@ -61,7 +61,7 @@ const std::vector<std::string> &schedObservations()
 const std::vector<std::string> &moistObservations()
 {
     static const std::vector<std::string> v = {
-        "state", "dose_now", "reserved_ul", "doses_today"};
+        "state", "dose_now", "reserved_ul", "doses_reserved"};
     return v;
 }
 
@@ -303,7 +303,7 @@ bool ScenarioRuntime::init(const Config &cfg)
         pc_cfg.prime_us = static_cast<irr_time_us>(prime_ms * 1000.0);
         pc_cfg.coast_us = static_cast<irr_time_us>(coast_ms * 1000.0);
         irr_pc_init(&pc_, &pc_cfg);
-        irr_pc_reset(&pc_, 0);
+        (void)irr_pc_reset(&pc_, 0); /* fresh OFF state: always permitted */
     }
 
     /* WC CCU coordinator: assign a stable serial per device, arm everything and
@@ -366,12 +366,17 @@ bool ScenarioRuntime::apply(const Action &a)
         return true;
     case ActionType::PcRenew:
         if (has_pc_) {
-            irr_pc_renew(&pc_, now_us_ + a.renew_us, now_us_);
+            /* Scenario `renew_us` is a duration from the action instant. */
+            irr_pc_renew(&pc_, a.renew_us, now_us_);
         }
         return true;
     case ActionType::PcReset:
         if (has_pc_) {
-            irr_pc_reset(&pc_, now_us_);
+            if (!irr_pc_reset(&pc_, now_us_)) {
+                error_ = "pc.reset rejected: active delivery, hazardous "
+                         "lockout or unverified stop";
+                return false;
+            }
         }
         return true;
     case ActionType::VcCommand:
@@ -423,7 +428,7 @@ bool ScenarioRuntime::apply(const Action &a)
         r.volume_ul = static_cast<uint64_t>(a.volume_ul);
         r.deadline = now_us_ + a.deadline_us;
         r.pc_permit_us = a.permit_us;
-        if (!watering_->enqueue(r)) {
+        if (!watering_->enqueue(r, now_us_)) {
             error_ = "wc.enqueue rejected the request";
             return false;
         }
@@ -522,7 +527,8 @@ bool ScenarioRuntime::apply(const Action &a)
         if (!loop_->manualDeliver(a.destination, vc_serial, pc_serial,
                                   (uint8_t)a.valve,
                                   static_cast<uint64_t>(a.volume_ul),
-                                  now_us_ + a.deadline_us, a.permit_us)) {
+                                  now_us_ + a.deadline_us, a.permit_us,
+                                  now_us_)) {
             error_ = "loop.manual rejected the request";
             return false;
         }
@@ -583,9 +589,8 @@ bool ScenarioRuntime::apply(const Action &a)
         moist_window_open_ = (a.window != 0);
         return true;
     case ActionType::MoistRecord:
-        irr_moisture_record_dose(&moist_, static_cast<uint64_t>(last_moist_dose_ul_),
-                                 epoch_s_);
-        return true;
+        return irr_moisture_record_dose(&moist_, static_cast<uint64_t>(last_moist_dose_ul_),
+                                        now_us_);
     case ActionType::ClockValid:
         clock_valid_ = (a.value != 0);
         return true;
@@ -674,11 +679,10 @@ bool ScenarioRuntime::apply(const Action &a)
         irr_scheduler_restore(&sched_, a.epoch);
         return true;
     case ActionType::MoistRestore:
-        irr_moisture_restore(&moist_, static_cast<uint64_t>(a.reserved_ul),
-                             static_cast<int32_t>(a.day_index),
-                             static_cast<irr_moisture_state_t>(a.state),
-                             a.soak_epoch, static_cast<uint32_t>(a.doses));
-        return true;
+        /* Restored aggregate evidence does not prove any elapsed downtime. */
+        return irr_moisture_restore(&moist_, static_cast<uint64_t>(a.reserved_ul),
+                                    static_cast<irr_moisture_state_t>(a.state),
+                                    static_cast<uint32_t>(a.doses), now_us_);
     case ActionType::CalInit:
         irr_calibration_init(&cal_);
         has_cal_ = true;
@@ -1088,8 +1092,8 @@ bool ScenarioRuntime::apply(const Action &a)
     case ActionType::RevStage: {
         if (has_rev_) {
             const uint8_t data[4] = {0xAA, 0xBB, 0xCC, 0xDD};
-            irr_revision_stage(&revision_, static_cast<uint32_t>(a.version),
-                               static_cast<uint8_t>(a.updatable != 0), data, 4);
+            return irr_revision_stage(&revision_, static_cast<uint32_t>(a.version),
+                                      static_cast<uint8_t>(a.updatable != 0), data, 4);
         }
         return true;
     }
@@ -1203,10 +1207,18 @@ irr::wc::WateringCoordinator::Feedback ScenarioRuntime::buildWcFeedback()
             fb.vc_closed_ack = (v->vc.state == IRR_VC_STATE_IDLE);
         }
     }
-    fb.pc_terminal = (pc_out_.state == IRR_PC_STATE_STOPPED ||
-                      pc_out_.state == IRR_PC_STATE_FAULT);
-    fb.pc_dose_complete = pc_out_.dose_complete;
-    fb.pc_dose_ul = pc_out_.dose_ul;
+    /* Only report PC feedback for the operation it belongs to. The core keeps
+     * its operation ID through terminal states, so this still exposes a real
+     * completion while rejecting a previous or unidentified order's state. */
+    if (has_pc_ && irr_operation_id_valid(r.operation_id) &&
+        pc_.active_operation_id == r.operation_id) {
+        fb.pc_terminal = (pc_out_.state == IRR_PC_STATE_STOPPED ||
+                          pc_out_.state == IRR_PC_STATE_FAULT);
+        fb.pc_fault = (pc_out_.state == IRR_PC_STATE_FAULT ||
+                       pc_out_.fault != IRR_PC_FAULT_NONE);
+        fb.pc_dose_complete = pc_out_.dose_complete;
+        fb.pc_dose_validity = irr_pc_measured_dose(&pc_, &fb.pc_dose_ul);
+    }
     return fb;
 }
 
@@ -1253,15 +1265,20 @@ void ScenarioRuntime::applyWcCommand(const irr::wc::WcCommand &cmd)
         o.volume_ul = r.volume_ul;
         o.deadline = r.deadline;
         o.permit_expiry = now_us_ + r.pc_permit_us;
-        irr_pc_start(&pc_, &o, now_us_);
+        irr_pc_start_op(&pc_, &o, r.operation_id, now_us_);
         break;
     }
     case irr::wc::WcCmdKind::PcStop:
         if (has_pc_) {
-            irr_pc_stop(&pc_, now_us_);
+            irr_pc_stop_op(&pc_, cmd.operation_id, now_us_);
         }
         break;
     case irr::wc::WcCmdKind::PcRenew:
+        if (has_pc_) {
+            irr_pc_renew_op(&pc_, cmd.operation_id, cmd.renewal_seq,
+                            watering_->current().pc_permit_us, now_us_);
+        }
+        break;
     case irr::wc::WcCmdKind::None:
         break;
     }
@@ -1307,22 +1324,29 @@ void ScenarioRuntime::stepControl()
     }
 
     if (has_moist_) {
-        day_index_ = static_cast<int32_t>(epoch_s_ / 86400);
         irr_moisture_inputs_t in;
         in.moisture = moist_reading_;
-        in.now_epoch = epoch_s_;
-        in.day_index = day_index_;
+        in.now_us = now_us_;
         in.window_open = moist_window_open_;
         irr_moisture_outputs_t out;
         irr_moisture_update(&moist_, &in, &out);
         obs_["moist.state"] = static_cast<int64_t>(out.state);
         obs_["moist.dose_now"] = out.dose_now ? 1 : 0;
-        obs_["moist.reserved_ul"] = static_cast<int64_t>(moist_.reserved_today_ul);
-        obs_["moist.doses_today"] = static_cast<int64_t>(moist_.doses_today);
+        obs_["moist.reserved_ul"] = static_cast<int64_t>(moist_.reserved_ul);
+        obs_["moist.doses_reserved"] = static_cast<int64_t>(moist_.doses_reserved);
         if (out.dose_now) {
             last_moist_dose_ul_ = static_cast<int64_t>(out.dose_ul);
         }
     }
+}
+
+void ScenarioRuntime::moistureSample(void *ctx, uint32_t vc_serial,
+                                     irr_time_us now_us, irr_telemetry_t *out)
+{
+    (void)vc_serial;
+    ScenarioRuntime *rt = static_cast<ScenarioRuntime *>(ctx);
+    *out = rt->moist_reading_;
+    out->timestamp_us = now_us;
 }
 
 void ScenarioRuntime::stepLoop()
@@ -1332,9 +1356,8 @@ void ScenarioRuntime::stepLoop()
     }
     irr::wc::DeliveryPhase prev = watering_->phase();
     irr::wc::WateringCoordinator::Feedback fb = buildWcFeedback();
-    int32_t day_index = static_cast<int32_t>(epoch_s_ / 86400);
-    irr::wc::WcCommand cmd = loop_->step(now_us_, epoch_s_, fb, &moist_reading_,
-                                         day_index);
+    irr::wc::WcCommand cmd = loop_->step(now_us_, epoch_s_, fb, moistureSample,
+                                         this);
 
     if (prev != irr::wc::DeliveryPhase::Aborted &&
         watering_->phase() == irr::wc::DeliveryPhase::Aborted) {

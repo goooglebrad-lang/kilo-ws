@@ -19,6 +19,7 @@ import gzip
 import os
 import re
 import sys
+import tempfile
 
 def minify_html(s):
     s = re.sub(r"<!--.*?-->", "", s, flags=re.S)
@@ -118,6 +119,22 @@ def minify_by_ext(rel_path, data):
         return minify_js(data)
     return None  # skip non-asset files
 
+def publish_asset(dst, payload):
+    # Never expose an in-place truncation or unflushed new asset to readers.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(dst), delete=False) as f:
+            temp = f.name
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, dst)
+        temp = None
+    finally:
+        if temp is not None:
+            os.unlink(temp)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--in", dest="in_dir", required=True)
@@ -146,11 +163,9 @@ def main(argv):
             dst = os.path.join(out_dir, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             payload = minified.encode("utf-8")
-            with open(dst, "wb") as f:
-                f.write(payload)
+            publish_asset(dst, payload)
             if args.gzip:
-                with open(dst + ".gz", "wb") as f:
-                    f.write(gzip.compress(payload, compresslevel=9, mtime=0))
+                publish_asset(dst + ".gz", gzip.compress(payload, compresslevel=9, mtime=0))
             count += 1
 
     print("minify.py: wrote %d asset(s) to %s" % (count, out_dir))

@@ -10,7 +10,7 @@ const int32_t PsuController::kBatteryMinMv = 10500;
 const int32_t PsuController::kTempCriticalMc = 80000;
 const int64_t PsuController::kCcuLossGraceUs = 5000000;
 
-enum class State : uint8_t { Off, RailsUp, On, CcuLost, Fault };
+enum class State : uint8_t { Off, RailsUp, On, CcuLost, CcuLostShutdown, Fault };
 
 struct PsuState {
     State state;
@@ -62,6 +62,8 @@ void PsuController::step(const PsuInputs &in, PsuOutputs &out)
         reset();
     }
 
+    const bool external_pc = in.pc_externally_powered;
+
     for (int i = 0; i < kRailCount; i++) {
         out.rail_enabled[i] = false;
     }
@@ -110,7 +112,7 @@ void PsuController::step(const PsuInputs &in, PsuOutputs &out)
         bool on_now = (g_state.state == State::RailsUp || g_state.state == State::On ||
                        g_state.state == State::CcuLost);
         for (int i = 0; i < kRailCount; i++) {
-            out.rail_enabled[i] = (i == (int)RailId::Rail12V && in.pc_externally_powered)
+            out.rail_enabled[i] = (i == (int)RailId::Rail12V && external_pc)
                                       ? true
                                       : on_now;
         }
@@ -120,31 +122,28 @@ void PsuController::step(const PsuInputs &in, PsuOutputs &out)
         return;
     }
 
-    bool shutdown = in.shutdown_requested;
-    bool external_pc = in.pc_externally_powered;
-
-    /* Enable gated rails; the standalone-PC external rail is never gated. */
-    for (int i = 0; i < kRailCount; i++) {
-        if (i == (int)RailId::Rail12V && external_pc) {
-            out.rail_enabled[i] = true; /* externally powered, preserved */
-        } else {
-            out.rail_enabled[i] = !shutdown;
-        }
-    }
-
-    if (shutdown) {
+    /* Explicit shutdown withdraws every gated rail; the standalone-PC external
+     * rail is never gated. */
+    if (in.shutdown_requested) {
         g_state.state = State::Off;
         g_state.ccu_boot = false;
-        return; /* gated rails off, external rail preserved */
+        g_state.ccu_lost_since_us = 0;
+        for (int i = 0; i < kRailCount; i++) {
+            out.rail_enabled[i] = (i == (int)RailId::Rail12V && external_pc);
+        }
+        return;
     }
 
-    /* Feedback verification for every gated, enabled rail. */
+    /* Feedback verification for every gated rail that is currently powered. */
+    bool powered = (g_state.state == State::RailsUp ||
+                    g_state.state == State::On ||
+                    g_state.state == State::CcuLost);
     bool rails_good = true;
-    for (int i = 0; i < kRailCount; i++) {
-        if (i == (int)RailId::Rail12V && external_pc) {
-            continue; /* external rail is not PSU-verified */
-        }
-        if (out.rail_enabled[i]) {
+    if (powered) {
+        for (int i = 0; i < kRailCount; i++) {
+            if (i == (int)RailId::Rail12V && external_pc) {
+                continue; /* external rail is not PSU-verified */
+            }
             if (!telemetry_ok(in.rail_mv[i]) ||
                 !in_window(in.rail_mv[i].value, kRailMinMv[i], kRailMaxMv[i])) {
                 rails_good = false;
@@ -179,14 +178,16 @@ void PsuController::step(const PsuInputs &in, PsuOutputs &out)
                 g_state.ccu_lost_since_us = in.now_us;
             }
             if (in.now_us - g_state.ccu_lost_since_us >= kCcuLossGraceUs) {
-                g_state.state = State::Off;
+                /* CCU gone past grace: withdraw rails and stay inhibited until
+                 * an explicit reset; never auto-cycle RailsUp (F35). */
+                g_state.state = State::CcuLostShutdown;
                 g_state.ccu_boot = false;
-                return; /* CCU gone: controlled shutdown, not latched */
+                break;
             }
             g_state.state = State::CcuLost;
             out.ccu_boot_enable = true; /* allow CCU reboot while rails hold */
             out.indicator = Indicator::CcuLost;
-            return;
+            break;
         }
         g_state.ccu_lost_since_us = 0;
         out.ccu_boot_enable = true;
@@ -203,22 +204,39 @@ void PsuController::step(const PsuInputs &in, PsuOutputs &out)
             g_state.state = State::On;
             out.ccu_boot_enable = true;
             out.indicator = Indicator::Running;
-            return;
+            break;
         }
         if (in.now_us - g_state.ccu_lost_since_us >= kCcuLossGraceUs) {
-            g_state.state = State::Off;
+            g_state.state = State::CcuLostShutdown;
             g_state.ccu_boot = false;
-            return;
+            break;
         }
         out.ccu_boot_enable = true;
         out.indicator = Indicator::CcuLost;
         break;
+
+    case State::CcuLostShutdown:
+        break; /* rails stay withdrawn until an explicit reset */
 
     case State::Fault:
         break; /* latched, handled at top */
     }
 
     g_state.source = source;
+
+    /* Derive gated-rail outputs from the FINAL state (F35). A state that
+     * resolved to Off/CcuLostShutdown/Fault withdraws every gated rail, and
+     * only the external PC rail is ever preserved. */
+    bool rails_on = (g_state.state == State::RailsUp ||
+                     g_state.state == State::On ||
+                     g_state.state == State::CcuLost);
+    for (int i = 0; i < kRailCount; i++) {
+        if (i == (int)RailId::Rail12V && external_pc) {
+            out.rail_enabled[i] = true; /* externally powered, preserved */
+        } else {
+            out.rail_enabled[i] = rails_on;
+        }
+    }
 }
 
 } /* namespace psu */

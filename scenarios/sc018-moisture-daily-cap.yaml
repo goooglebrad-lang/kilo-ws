@@ -11,7 +11,7 @@ actions:
     daily_cap_ul: 15000
     dry_threshold: 300
     wet_threshold: 600
-    soak_minutes: 30
+    soak_minutes: 0 # component cap fixture; not physical soak qualification
   - at_ms: 0
     type: moist.window
     window: 1

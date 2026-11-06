@@ -41,6 +41,9 @@ struct BootCheck {
 class BootIntegrityCoordinator {
 public:
     static constexpr size_t kMaxChecks = 16;
+    /* Sentinel deadline: the check never times out (startup-relative checks
+     * whose results legitimately arrive after boot/discovery, F09). */
+    static constexpr irr_time_us kNoDeadline = (irr_time_us)INT64_MAX;
 
     void addCheck(uint32_t id, int dependency, bool blocking,
                   irr_time_us deadline_us);

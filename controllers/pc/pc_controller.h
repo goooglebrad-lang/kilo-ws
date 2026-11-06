@@ -13,7 +13,10 @@
  * Safety invariants:
  *  - A reset/expiry/pressure/time/volume fault always leaves every output off.
  *  - A terminal STOP (or any latched fault) fences the operation: a stale
- *    START/RENEW cannot reactivate it; only irr_pc_reset() re-arms.
+ *    START/RENEW cannot reactivate it. irr_pc_reset() only re-arms a state that
+ *    carries no active delivery, physical hazard lockout or unverified stop;
+ *    it never manufactures evidence that a hazard or flow has cleared.
+ *  - A stop is verified only from valid flow telemetry showing no flow.
  *  - The reserve pump is tried at most once, and only on a *verified* pump
  *    failure (never on a low-flow/pressure symptom, which is hydraulic).
  *  - The lifetime meter is cumulative and never reset; dose metering resumes a
@@ -23,6 +26,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "shared/control/operation.h"
 #include "shared/control/quality.h"
 #include "shared/control/time.h"
 
@@ -40,9 +44,13 @@ typedef enum {
     IRR_PC_STATE_PRIMING = 2,   /* pump on, ramp/startup envelope */
     IRR_PC_STATE_DELIVERING = 3,/* valve open, metering pulses */
     IRR_PC_STATE_COASTING = 4,  /* pump off, counting coast pulses */
-    IRR_PC_STATE_STOPPED = 5,   /* terminal stop; requires reset */
-    IRR_PC_STATE_FAULT = 6      /* latched fault; requires reset */
+    IRR_PC_STATE_STOPPED = 5,   /* terminal stop; reset only when verified */
+    IRR_PC_STATE_FAULT = 6      /* latched fault; safe reset/boot only */
 } irr_pc_state_t;
+
+/* Number of manifold outlets (0..3). */
+#define IRR_PC_VALVE_COUNT 4u
+#define IRR_PC_VALVE_INDEX_MAX (IRR_PC_VALVE_COUNT - 1u)
 
 typedef enum {
     IRR_PC_PUMP_MAIN = 0,
@@ -122,6 +130,7 @@ typedef struct {
     bool pump_on;
     irr_pc_pump_sel_t pump_sel;
     bool valve_open;
+    uint8_t valve_index;                /* active order's outlet (0..3) */
     irr_pc_state_t state;
     irr_pc_fault_t fault;
     bool fault_latched;
@@ -131,7 +140,7 @@ typedef struct {
     uint64_t lifetime_ul;               /* cumulative, microlitres */
     uint64_t dose_ul;                   /* this order, microlitres */
     bool dose_complete;                 /* target reached and stop verified */
-    bool stop_verified;                 /* clean stop (no sustained flow) */
+    bool stop_verified;                 /* valid telemetry proved no flow */
     bool resource_locked;               /* LOCKED_OUT: sustained post-stop flow */
     bool needs_manual_intervention;     /* SC72: standalone isolation lockout */
 } irr_pc_outputs_t;
@@ -151,18 +160,28 @@ typedef struct {
 
     bool order_active;
     irr_pc_order_t order;
+    irr_operation_id_t active_operation_id; /* active order's ID (NONE = legacy) */
+    irr_operation_id_t last_operation_id;   /* identified admission high-water mark
+                                             * (RAM only; survives reset, not boot) */
+    uint32_t last_renewal_seq;              /* latest accepted renewal sequence */
+    bool renewal_seq_seen;                  /* false until the first renewal */
 
     uint64_t lifetime_pulses;
     uint64_t dose_pulses_at_start;      /* lifetime pulse at order start */
     uint64_t flow_pulses_prev;          /* previous sample for delta */
+    uint64_t dose_pulses_latched;       /* metered dose preserved at terminal (F11) */
+    bool dose_latched;                  /* true when a completed dose is latched */
 
     irr_time_us prime_started_us;       /* pump-on instant */
     irr_time_us coast_started_us;       /* pump-off instant */
 
+    irr_validity_t flow_validity;       /* qualification of the flow meter */
     bool stop_verified;
     bool resource_locked;
     bool dose_complete;
     bool needs_manual_intervention;
+    bool hazard_latched;                /* WET/STUCK_OPEN/LEAK/ISOLATION evidence
+                                         * is sticky; reset cannot clear it */
 } irr_pc_t;
 
 /* ------------------------------------------------------------------------- */
@@ -176,24 +195,74 @@ void irr_pc_config_default(irr_pc_config_t *cfg);
  * OFF state. */
 void irr_pc_init(irr_pc_t *pc, const irr_pc_config_t *cfg);
 
-/* Re-arm from STOPPED/FAULT into IDLE. Does not reset the lifetime meter. */
-void irr_pc_reset(irr_pc_t *pc, irr_time_us now_us);
+/* Re-arm from a safe terminal state into IDLE. Returns false without touching
+ * any state when the reset would erase safety evidence:
+ *  - an order is still active (PRIMING/DELIVERING/COASTING or order_active),
+ *  - a leak resource lockout or isolation manual-intervention lockout is set,
+ *  - a FAULT is a WET, STUCK_OPEN, leak or isolation hazard, or
+ *  - the terminal stop was not verified from valid no-flow telemetry.
+ *
+ * On success it clears the latched fault and terminal flags, but preserves the
+ * lifetime meter, the operation-ID admission high-water mark, and the most
+ * recent latched dose/validity until the next START. A local re-arm is not a
+ * reboot; the high-water mark is volatile and is cleared only by
+ * irr_pc_init() (boot). */
+bool irr_pc_reset(irr_pc_t *pc, irr_time_us now_us);
 
 /* Accept a delivery order. Returns false (rejected) when the order is
  * infeasible (below resolution or beyond the time budget), when a terminal
- * operation is fenced, or when a permit is not present. */
+ * operation is fenced, or when a permit is not present. Legacy path: no
+ * operation identity. It works only before any identified ID is admitted in
+ * the current power session; afterwards ID 0 is fenced like any other
+ * non-increasing ID and it can never re-arm a terminal STOP. */
 bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us);
 
-/* Renew the active permit. Rejected (no output reactivation) when the current
- * permit has already lapsed or the operation is terminal. */
-bool irr_pc_renew(irr_pc_t *pc, irr_time_us new_expiry, irr_time_us now_us);
+/* Fenced START (F02/F28): carries the durable operation ID. A replayed START
+ * of the active operation is idempotent (no meter/expiry reset); a different
+ * active operation is rejected; after clean verified termination a strictly
+ * newer operation re-arms without a blanket reset, while a replay of the
+ * completed operation stays fenced. A resource lockout, isolation lockout or
+ * latched physical hazard rejects START regardless of the current state.
+ * Identified admissions are monotonic within the PC power session: after any
+ * admitted ID, older/equal IDs (including the invalid legacy ID 0 and a
+ * wrapped 64-bit value) are rejected even across
+ * irr_pc_reset(). The high-water mark is volatile RAM, not reboot-persistent. */
+bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
+                     irr_operation_id_t operation_id, irr_time_us now_us);
 
-/* Requested terminal stop. */
+/* Renew the active permit for `duration_us` from its local receipt instant.
+ * The resulting expiry is clamped to the order's original local run deadline.
+ * Rejected (no output reactivation, no shortening) when the current permit has
+ * already lapsed, the operation is terminal, the duration is non-positive, or
+ * the clamped expiry would not extend the permit. */
+bool irr_pc_renew(irr_pc_t *pc, irr_time_us duration_us, irr_time_us now_us);
+
+/* Operation-scoped renewal with an explicit transaction sequence. A
+ * stale/mismatched operation ID or an older sequence is rejected and never
+ * affects the active permit. A retransmission with the same sequence is an
+ * idempotent duplicate: it returns true but retains the expiry accepted for
+ * that sequence (it never extends on later receipt). */
+bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
+                     uint32_t renewal_seq, irr_time_us duration_us,
+                     irr_time_us now_us);
+
+/* Requested terminal stop of the active operation (local/legacy API). No-op
+ * when no order is active; it never fabricates a terminal state. */
 void irr_pc_stop(irr_pc_t *pc, irr_time_us now_us);
+
+/* Operation-scoped terminal stop. Returns false without touching any output
+ * when no operation is active or the ID is stale/mismatched. */
+bool irr_pc_stop_op(irr_pc_t *pc, irr_operation_id_t operation_id,
+                    irr_time_us now_us);
 
 /* Advance the controller. Evaluates protections, meters pulses and drives the
  * state machine; writes the commanded outputs. */
 void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out);
+
+/* Measured dose of the active or most recently latched order. The value is
+ * usable only when the return value is IRR_VALIDITY_VALID; otherwise *dose_ul
+ * is IRR_OPERATION_VOLUME_UNKNOWN (never a fabricated zero). */
+irr_validity_t irr_pc_measured_dose(const irr_pc_t *pc, uint64_t *dose_ul);
 
 #ifdef __cplusplus
 }

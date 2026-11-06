@@ -867,21 +867,24 @@ static void handle_config_network_post(const irr_http_request_t *req,
     char ssid[IRR_PROV_SSID_MAX + 1u];
     char pass[IRR_PROV_PASS_MAX + 1u];
     ssid[0] = '\0';
-    pass[0] = '\0';
+    /* Omission preserves the secret; an explicit empty string clears it. */
+    memcpy(pass, g_prov.passphrase, sizeof(pass));
     bool have_ssid = false;
+    bool have_pass = false;
     char key[32];
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "ssid") == 0) {
-            if (!irr_json_read_string(&r, ssid, sizeof(ssid))) {
+            if (have_ssid || !irr_json_read_string(&r, ssid, sizeof(ssid))) {
                 bad_request(resp);
                 return;
             }
             have_ssid = true;
         } else if (strcmp(key, "passphrase") == 0) {
-            if (!irr_json_read_string(&r, pass, sizeof(pass))) {
+            if (have_pass || !irr_json_read_string(&r, pass, sizeof(pass))) {
                 bad_request(resp);
                 return;
             }
+            have_pass = true;
         } else {
             irr_json_skip_value(&r);
         }
@@ -1908,7 +1911,6 @@ static void handle_events(const irr_http_request_t *req, irr_http_response_t *re
 {
     (void)req;
     wc_refresh_world();
-    irr_http_sse_begin(resp);
     /* Resnapshot: full current state on (re)connect. */
     char buf[256];
     irr_json_writer_t w;
@@ -1926,7 +1928,13 @@ static void handle_events(const irr_http_request_t *req, irr_http_response_t *re
     irr_json_w_key(&w, "watering_active");
     irr_json_w_bool(&w, g_wc.model.pump_running);
     irr_json_w_obj_end(&w);
-    irr_http_sse_send(resp, "snapshot", w.buf);
+    if (w.overflow) {
+        irr_http_respond_json(resp, 500, "{\"error\":\"overflow\"}",
+                              sizeof("{\"error\":\"overflow\"}") - 1u);
+        return;
+    }
+    irr_http_sse_begin(resp);
+    (void)irr_http_sse_send(resp, "snapshot", sizeof("snapshot") - 1u, buf, w.len);
     irr_http_sse_end(resp);
 }
 
@@ -2278,6 +2286,13 @@ static void handle_control_valves(const irr_http_request_t *req, irr_http_respon
         return;
     }
     if (!have_id || !have_open) {
+        bad_request(resp);
+        return;
+    }
+
+    /* Reject IDs outside the uint8 range before narrowing, so e.g. 257 cannot
+     * alias valve 1 (F21). */
+    if (id < 0 || id > 255) {
         bad_request(resp);
         return;
     }
@@ -3523,6 +3538,15 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
     if (have_volume && volume <= 0) { bad_request(resp); return; }
     if (have_target && (target < 0 || target > 100)) { bad_request(resp); return; }
     if (have_maxdur && maxdur <= 0) { bad_request(resp); return; }
+    /* Reject values that would overflow/narrow on assignment (F21). */
+    if (have_pc && (pc_id < 0 || pc_id > 255)) { bad_request(resp); return; }
+    if (have_line && (line_id < 0 || line_id > 255)) { bad_request(resp); return; }
+    if (have_volume && volume > INT32_MAX) { bad_request(resp); return; }
+    if (have_maxdur && maxdur > INT32_MAX) { bad_request(resp); return; }
+    if (have_sched) {
+        if (sched_wd >= 0 && sched_wd > 127) { bad_request(resp); return; }
+        if (sched_days >= 0 && (sched_days < 1 || sched_days > 255)) { bad_request(resp); return; }
+    }
     if (have_sched && have_start) {
         int hh = 0, mm = 0;
         if (!wc_parse_hhmm(sched_start, &hh, &mm)) { bad_request(resp); return; }
@@ -3629,12 +3653,15 @@ static void handle_config_zones_edit(const irr_http_request_t *req, irr_http_res
         return;
     }
     if (have_pc) {
+        if (pc < 0 || pc > 255) { bad_request(resp); return; }
         cmd.pc_id = (uint8_t)pc;
     }
     if (have_line) {
+        if (line < 0 || line > 255) { bad_request(resp); return; }
         cmd.line_id = (uint8_t)line;
     }
     if (have_vc) {
+        if (vc < 0 || vc > 255) { bad_request(resp); return; }
         cmd.vc_id = (uint8_t)vc;
     }
     if (!g_world_src.zone_cmd(&cmd)) {

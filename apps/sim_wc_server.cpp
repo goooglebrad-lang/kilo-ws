@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 #include <signal.h>
 #include <sys/select.h>
@@ -127,6 +128,10 @@ int main(int argc, char **argv)
     signal(SIGINT, handle_stop);
     signal(SIGTERM, handle_stop);
 
+    /* Periodic durable save so acknowledged changes survive a hard kill, not
+     * just a graceful shutdown (F44). */
+    time_t last_save = time(nullptr);
+
     for (;;) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -170,6 +175,14 @@ int main(int argc, char **argv)
             }
         }
         irr_sim_api_tick();
+
+        if (persist != nullptr) {
+            time_t now_wall = time(nullptr);
+            if (now_wall - last_save >= 5) {
+                (void)irr_wc_api_persist_save(persist);
+                last_save = now_wall;
+            }
+        }
 
         if (g_stop) {
             break;

@@ -138,7 +138,7 @@ void Rs485Network::resync(const SimTopology &topo)
         irr_pc_config_t pcfg;
         irr_pc_config_default(&pcfg);
         irr_pc_init(&pc.core, &pcfg);
-        irr_pc_reset(&pc.core, 0);
+        (void)irr_pc_reset(&pc.core, 0); /* fresh OFF state: always permitted */
         pc.node_ctx.core = &pc.core;
         pc.node_ctx.serial = pc.serial;
         const PcState &ps = topo.pcs[(size_t)(&pc - pcs_.data())];
@@ -607,7 +607,8 @@ bool Rs485Network::sendPcCommand(PcNode &pc, const irr_msg_t &msg,
 
 bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
                                 uint64_t volume_ul, int64_t deadline_us,
-                                int64_t permit_us, int64_t now_us)
+                                int64_t permit_us, int64_t now_us,
+                                uint64_t operation_id)
 {
     PcNode *pc = findPcBySerial(serial);
     if (pc == nullptr || pc->address == 0) {
@@ -616,14 +617,16 @@ bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
     irr_msg_t m;
     std::memset(&m, 0, sizeof(m));
     m.type = IRR_MSG_PC_START;
+    m.u.pc_start.operation_id = operation_id;
     m.u.pc_start.valve_index = valve_index;
     m.u.pc_start.volume_ul = volume_ul;
-    m.u.pc_start.deadline_us = deadline_us;
-    m.u.pc_start.permit_us = permit_us;
+    m.u.pc_start.timeout_ms = (uint32_t)((deadline_us - now_us) / 1000);
+    m.u.pc_start.permit_ms = (uint32_t)((permit_us - now_us) / 1000);
     return sendPcCommand(*pc, m, now_us);
 }
 
-bool Rs485Network::applyPcStop(uint32_t serial, int64_t now_us)
+bool Rs485Network::applyPcStop(uint32_t serial, uint64_t operation_id,
+                               int64_t now_us)
 {
     PcNode *pc = findPcBySerial(serial);
     if (pc == nullptr || pc->address == 0) {
@@ -632,10 +635,12 @@ bool Rs485Network::applyPcStop(uint32_t serial, int64_t now_us)
     irr_msg_t m;
     std::memset(&m, 0, sizeof(m));
     m.type = IRR_MSG_PC_STOP;
+    m.u.pc_stop.operation_id = operation_id;
     return sendPcCommand(*pc, m, now_us);
 }
 
-bool Rs485Network::applyPcRenew(uint32_t serial, int64_t permit_us,
+bool Rs485Network::applyPcRenew(uint32_t serial, uint64_t operation_id,
+                                uint32_t renewal_seq, uint32_t permit_ms,
                                 int64_t now_us)
 {
     PcNode *pc = findPcBySerial(serial);
@@ -645,7 +650,9 @@ bool Rs485Network::applyPcRenew(uint32_t serial, int64_t permit_us,
     irr_msg_t m;
     std::memset(&m, 0, sizeof(m));
     m.type = IRR_MSG_PC_RENEW;
-    m.u.pc_renew.permit_us = permit_us;
+    m.u.pc_renew.operation_id = operation_id;
+    m.u.pc_renew.renewal_seq = renewal_seq;
+    m.u.pc_renew.permit_ms = permit_ms;
     return sendPcCommand(*pc, m, now_us);
 }
 
@@ -697,22 +704,34 @@ bool Rs485Network::readPcLevel(uint32_t serial, int64_t now_us,
     return false;
 }
 
-bool Rs485Network::pcFeedback(uint32_t serial, bool *terminal,
-                              bool *dose_complete, uint64_t *dose_ul)
+bool Rs485Network::pcFeedback(uint32_t serial, uint64_t operation_id,
+                              bool *terminal, bool *fault,
+                              bool *dose_complete, uint64_t *dose_ul,
+                              irr_validity_t *dose_validity)
 {
     PcNode *pc = findPcBySerial(serial);
-    if (pc == nullptr) {
+    if (pc == nullptr || !irr_operation_id_valid(operation_id) ||
+        pc->core.active_operation_id != (irr_operation_id_t)operation_id) {
         return false;
     }
     if (terminal != nullptr) {
         *terminal = (pc->out.state == IRR_PC_STATE_STOPPED ||
                      pc->out.state == IRR_PC_STATE_FAULT);
     }
+    if (fault != nullptr) {
+        *fault = (pc->out.state == IRR_PC_STATE_FAULT ||
+                  pc->out.fault != IRR_PC_FAULT_NONE);
+    }
     if (dose_complete != nullptr) {
         *dose_complete = pc->out.dose_complete;
     }
+    uint64_t measured_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    irr_validity_t validity = irr_pc_measured_dose(&pc->core, &measured_ul);
     if (dose_ul != nullptr) {
-        *dose_ul = pc->out.dose_ul;
+        *dose_ul = measured_ul;
+    }
+    if (dose_validity != nullptr) {
+        *dose_validity = validity;
     }
     return true;
 }

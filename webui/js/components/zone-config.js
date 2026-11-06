@@ -1,5 +1,6 @@
 /* ZoneConfig: per-zone irrigation cards (D9/D10/D12) + topology editing (D4). */
 
+window.renderZoneConfig = (function () {
 function renderZoneConfig(el, zonesData, onSaveZone, onEditZone) {
   el.innerHTML = "";
   const card = document.createElement("div");
@@ -53,9 +54,9 @@ function zoneCard(z, onSave) {
   modeSel.value = z.irrigation_mode === "moisture" ? "moisture" : "volume";
   lc.appendChild(modeSel);
 
-  const vol = numberField(t("zone_volume_ml"), z.volume_ml);
-  const target = numberField(t("zone_target_moisture"), z.target_moisture_pct);
-  const maxdur = numberField(t("zone_max_duration"), z.max_duration_s);
+  const vol = numberField(t("zone_volume_ml"), z.volume_ml, 1, 2147483647);
+  const target = numberField(t("zone_target_moisture"), z.target_moisture_pct, 0, 100);
+  const maxdur = numberField(t("zone_max_duration"), z.max_duration_s, 1, 2147483647);
   lc.appendChild(vol);
   lc.appendChild(target);
   lc.appendChild(maxdur);
@@ -74,8 +75,8 @@ function zoneCard(z, onSave) {
   lc.appendChild(periodSel);
 
   const start = timeField(t("config_start_time"), s.start_time || "18:05");
-  const wd = numberField(t("zone_weekday_mask"), s.weekday_mask != null ? s.weekday_mask : 127);
-  const days = numberField(t("zone_interval_days"), s.interval_days != null ? s.interval_days : 1);
+  const wd = numberField(t("zone_weekday_mask"), s.weekday_mask != null ? s.weekday_mask : 127, 0, 127);
+  const days = numberField(t("zone_interval_days"), s.interval_days != null ? s.interval_days : 1, 1, 255);
   lc.appendChild(start);
   lc.appendChild(wd);
   lc.appendChild(days);
@@ -85,18 +86,23 @@ function zoneCard(z, onSave) {
   save.className = "primary";
   save.textContent = t("config_save");
   save.addEventListener("click", () => {
+    if (![vol, target, maxdur, wd, days].every(validNumber)) return;
+    if (!start.input.value) {
+      start.input.reportValidity();
+      return;
+    }
     const patch = {
       kind: z.kind,
       irrigation_mode: modeSel.value,
-      volume_ml: parseInt(vol.input.value, 10),
-      target_moisture_pct: parseInt(target.input.value, 10),
-      max_duration_s: parseInt(maxdur.input.value, 10),
+      volume_ml: Number(vol.input.value),
+      target_moisture_pct: Number(target.input.value),
+      max_duration_s: Number(maxdur.input.value),
       schedule: {
         period: periodSel.value,
-        start_time: start.input.value || "18:05",
-        weekday_mask: parseInt(wd.input.value, 10),
-        interval_days: parseInt(days.input.value, 10),
-        interval_basis: "week",
+        start_time: start.input.value,
+        weekday_mask: Number(wd.input.value),
+        interval_days: Number(days.input.value),
+        interval_basis: s.interval_basis != null ? s.interval_basis : "week",
       },
     };
     if (z.kind === "vc") {
@@ -116,9 +122,9 @@ function zoneEditor(onEdit) {
   const box = document.createElement("div");
   box.className = "zone-editor";
 
-  const pc = numberField(t("zone_pc"), 1);
-  const line = numberField(t("zone_line"), 1);
-  const vc = numberField(t("zone_vc"), 1);
+  const pc = numberField(t("zone_pc"), 1, 0, 255);
+  const line = numberField(t("zone_line"), 1, 0, 255);
+  const vc = numberField(t("zone_vc"), 1, 0, 255);
   const serial = textField(t("zone_new_serial"), "VC-9999");
   box.appendChild(pc);
   box.appendChild(line);
@@ -134,22 +140,42 @@ function zoneEditor(onEdit) {
     b.addEventListener("click", fn);
     actions.appendChild(b);
   };
-  mk(t("zone_add_vc"), () => onEdit("add", { pc: parseInt(pc.input.value, 10), line: parseInt(line.input.value, 10) }));
-  mk(t("zone_remove_vc"), () => onEdit("remove", { pc: parseInt(pc.input.value, 10), line: parseInt(line.input.value, 10), vc: parseInt(vc.input.value, 10) }));
-  mk(t("zone_replace_vc"), () => onEdit("replace", { pc: parseInt(pc.input.value, 10), line: parseInt(line.input.value, 10), vc: parseInt(vc.input.value, 10), serial: serial.input.value }));
-  mk(t("zone_reassign_vc"), () => onEdit("reassign", { pc: parseInt(pc.input.value, 10), line: parseInt(line.input.value, 10), serial: serial.input.value }));
+  const edit = (op, needsVc, needsSerial) => {
+    if (![pc, line, ...(needsVc ? [vc] : [])].every(validNumber)) return;
+    const body = { pc: Number(pc.input.value), line: Number(line.input.value) };
+    if (needsVc) body.vc = Number(vc.input.value);
+    if (needsSerial) body.serial = serial.input.value;
+    onEdit(op, body);
+  };
+  mk(t("zone_add_vc"), () => edit("add", false, false));
+  mk(t("zone_remove_vc"), () => edit("remove", true, false));
+  mk(t("zone_replace_vc"), () => edit("replace", true, true));
+  mk(t("zone_reassign_vc"), () => edit("reassign", false, true));
   box.appendChild(actions);
   return box;
 }
 
-function numberField(labelText, value) {
+function validNumber(row) {
+  const input = row.input;
+  if (!input.value.trim() || !Number.isSafeInteger(Number(input.value)) || !input.checkValidity()) {
+    input.reportValidity();
+    return false;
+  }
+  return true;
+}
+
+function numberField(labelText, value, min, max) {
   const lab = document.createElement("label");
   lab.className = "field";
   const span = document.createElement("span");
   span.textContent = labelText;
   const input = document.createElement("input");
   input.type = "number";
-  input.value = String(value);
+  input.required = true;
+  input.min = String(min);
+  input.max = String(max);
+  input.step = "1";
+  input.value = value == null ? "" : String(value);
   lab.appendChild(span);
   lab.appendChild(input);
   lab.input = input;
@@ -163,6 +189,7 @@ function timeField(labelText, value) {
   span.textContent = labelText;
   const input = document.createElement("input");
   input.type = "time";
+  input.required = true;
   input.value = value || "00:00";
   lab.appendChild(span);
   lab.appendChild(input);
@@ -183,3 +210,5 @@ function textField(labelText, value) {
   lab.input = input;
   return lab;
 }
+return renderZoneConfig;
+})();

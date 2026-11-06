@@ -39,7 +39,8 @@ void BootIntegrityCoordinator::recordResult(uint32_t id, bool pass,
 {
     for (size_t i = 0; i < count_; i++) {
         if (checks_[i].id == id) {
-            if (now_us > checks_[i].deadline_us) {
+            if (checks_[i].deadline_us != kNoDeadline &&
+                now_us > checks_[i].deadline_us) {
                 checks_[i].status = CheckStatus::Fail; /* bounded deadline */
             } else {
                 checks_[i].status = pass ? CheckStatus::Pass : CheckStatus::Fail;
@@ -70,9 +71,10 @@ bool BootIntegrityCoordinator::blocked(uint32_t id) const
 
 bool BootIntegrityCoordinator::finalize(irr_time_us now_us)
 {
-    /* Time out pending checks past their deadline. */
+    /* Time out pending checks past their (bounded) deadline. */
     for (size_t i = 0; i < count_; i++) {
         if (checks_[i].status == CheckStatus::Pending &&
+            checks_[i].deadline_us != kNoDeadline &&
             now_us > checks_[i].deadline_us) {
             checks_[i].status = CheckStatus::Fail;
         }

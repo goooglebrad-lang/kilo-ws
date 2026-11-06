@@ -247,6 +247,7 @@ typedef struct {
     uint32_t entries;
     uint32_t schedules_claimed;
     uint32_t doses_released;
+    bool plan_overflow;  /* some watering entries were rejected (plan full) */
     uint8_t plan_count;
     irr_wc_watering_plan_entry_t plan[IRR_WC_WATERING_PLAN_MAX];
 } irr_wc_watering_status_t;

@@ -6,13 +6,16 @@
  *
  * Maps wire messages onto the `irr_pc_t` command API and back:
  *   HELLO      -> HELLO_ACK (serial + role)
- *   PC_START   -> irr_pc_start(order)
- *   PC_STOP    -> irr_pc_stop()
- *   PC_RENEW   -> irr_pc_renew()
- *   PC_STATUS  -> PC_STATUS_ACK (state/fault/dose_complete)
+ *   PC_START   -> irr_pc_start_op(order, operation_id)
+ *   PC_STOP    -> irr_pc_stop_op(operation_id)
+ *   PC_RENEW   -> irr_pc_renew_op(operation_id, renewal_seq, duration)
+ *   PC_STATUS  -> PC_STATUS_ACK (operation_id/state/fault/dose/validity)
  *
- * START/STOP/RENEW are fire-and-forget (the master confirms via PC_STATUS);
- * only HELLO and PC_STATUS produce a response.
+ * STOP and RENEW carry the operation they target; a stale or mismatched ID is
+ * ignored and cannot affect a newer operation. RENEW durations are local
+ * (relative) and clamped to the run deadline. START/STOP/RENEW are
+ * fire-and-forget (the master confirms via PC_STATUS); only HELLO and
+ * PC_STATUS produce a response.
  */
 
 #include <stdbool.h>

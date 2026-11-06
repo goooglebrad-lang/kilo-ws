@@ -35,6 +35,17 @@ static bool telemetry_valid(const irr_telemetry_t *t)
     return t->quality == IRR_QUALITY_VALID;
 }
 
+/* Physical hazards whose resolution requires external evidence. A blanket
+ * reset cannot prove the wet enclosure dried, the valve closed, or the leak
+ * stopped, so these stay latched until boot/init. */
+static bool fault_is_physical_hazard(irr_pc_fault_t fault)
+{
+    return fault == IRR_PC_FAULT_WET ||
+           fault == IRR_PC_FAULT_STUCK_OPEN ||
+           fault == IRR_PC_FAULT_LEAK ||
+           fault == IRR_PC_FAULT_ISOLATION;
+}
+
 void irr_pc_config_default(irr_pc_config_t *cfg)
 {
     cfg->ul_per_pulse = 500u;                  /* 0.5 ml per pulse */
@@ -60,30 +71,80 @@ void irr_pc_init(irr_pc_t *pc, const irr_pc_config_t *cfg)
     pc->pump_sel = IRR_PC_PUMP_MAIN;
     pc->reserve_tried = false;
     pc->order_active = false;
+    pc->active_operation_id = IRR_OPERATION_ID_NONE;
+    pc->last_operation_id = IRR_OPERATION_ID_NONE;
+    pc->last_renewal_seq = 0u;
+    pc->renewal_seq_seen = false;
     pc->lifetime_pulses = 0u;
     pc->dose_pulses_at_start = 0u;
     pc->flow_pulses_prev = 0u;
+    pc->dose_pulses_latched = 0u;
+    pc->dose_latched = false;
+    pc->flow_validity = IRR_VALIDITY_UNKNOWN;
     pc->stop_verified = false;
     pc->resource_locked = false;
     pc->dose_complete = false;
     pc->needs_manual_intervention = false;
+    pc->hazard_latched = false;
 }
 
-void irr_pc_reset(irr_pc_t *pc, irr_time_us now_us)
+bool irr_pc_reset(irr_pc_t *pc, irr_time_us now_us)
 {
     (void)now_us;
+
+    if (pc == NULL) {
+        return false;
+    }
+
+    /* A blanket re-arm must never cancel live actuation. */
+    if (pc->order_active ||
+        pc->state == IRR_PC_STATE_PRIMING ||
+        pc->state == IRR_PC_STATE_DELIVERING ||
+        pc->state == IRR_PC_STATE_COASTING) {
+        return false;
+    }
+
+    /* Physical-state hazards carry no evidence of clearance through this API,
+     * so the lockout survives a reset (only boot/init clears it). */
+    if (pc->resource_locked || pc->needs_manual_intervention ||
+        pc->hazard_latched || fault_is_physical_hazard(pc->fault)) {
+        return false;
+    }
+
+    /* A terminal stop without verified flow cessation is not a clean
+     * termination; keep it fenced until boot/recovery establishes safety. */
+    if (pc->state == IRR_PC_STATE_STOPPED && !pc->stop_verified) {
+        return false;
+    }
+
     pc->state = IRR_PC_STATE_IDLE;
     pc->fault = IRR_PC_FAULT_NONE;
     pc->order_active = false;
+    pc->active_operation_id = IRR_OPERATION_ID_NONE;
+    /* Keep last_operation_id: a local re-arm is not a new power session. The
+     * admission high-water mark is RAM-only and is cleared by irr_pc_init()
+     * (boot), not by this output re-arm. */
+    pc->last_renewal_seq = 0u;
+    pc->renewal_seq_seen = false;
     pc->pump_sel = IRR_PC_PUMP_MAIN;
     pc->reserve_tried = false;
+    /* Preserve the latched dose/validity as terminal evidence until the next
+     * START overwrites it. */
     pc->stop_verified = false;
     pc->resource_locked = false;
     pc->dose_complete = false;
     pc->needs_manual_intervention = false;
+    pc->hazard_latched = false;
+    return true;
 }
 
 bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us)
+{
+    return irr_pc_start_op(pc, order, IRR_OPERATION_ID_NONE, now_us);
+}
+
+bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
+                     irr_operation_id_t operation_id, irr_time_us now_us)
 {
     uint64_t pulses_needed;
 
@@ -91,9 +152,56 @@ bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us)
         return false;
     }
 
-    /* Terminal STOP / latched fault fences any new START (SC62). */
-    if (pc->state == IRR_PC_STATE_STOPPED || pc->state == IRR_PC_STATE_FAULT) {
+    /* Outlet must be a real manifold outlet (0..3) (F10). */
+    if (order->valve_index > IRR_PC_VALVE_INDEX_MAX) {
         return false;
+    }
+
+    /* Lockouts fence START independently of the current state, so no state
+     * transition or reset bookkeeping can bypass them. */
+    if (pc->resource_locked || pc->needs_manual_intervention ||
+        pc->hazard_latched) {
+        return false;
+    }
+
+    /* Latched fault fences any new START. */
+    if (pc->state == IRR_PC_STATE_FAULT) {
+        return false;
+    }
+
+    /* Operation fencing (F02/F28). */
+    if (pc->order_active) {
+        /* A replayed START of the active operation is idempotent: accept it
+         * without resetting the meter or the permit/expiry. */
+        if (operation_id != IRR_OPERATION_ID_NONE &&
+            operation_id == pc->active_operation_id) {
+            return true;
+        }
+        return false; /* a different (or unknown) active order is rejected */
+    }
+
+    /* Identified admissions are monotonic within this PC power session. Once an
+     * operation ID has been admitted, only a strictly newer ID may start new
+     * work. This fences retries of any older operation, an immediate replay of
+     * the last admitted ID, the reserved invalid ID 0 (which would otherwise
+     * bypass identity on the legacy path), and a wrapped 64-bit ID. A true
+     * 64-bit wrap is allocator exhaustion, not permission to reuse low IDs.
+     * The high-water mark is volatile RAM: irr_pc_init()/reboot clears it, so
+     * this is not reboot-persistent replay protection. */
+    if (pc->last_operation_id != IRR_OPERATION_ID_NONE &&
+        (operation_id == IRR_OPERATION_ID_NONE ||
+         operation_id <= pc->last_operation_id)) {
+        return false;
+    }
+
+    if (pc->state == IRR_PC_STATE_STOPPED) {
+        if (operation_id == IRR_OPERATION_ID_NONE) {
+            return false; /* legacy: a terminal STOP still fences (SC62) */
+        }
+        if (!(pc->stop_verified && pc->dose_complete)) {
+            return false; /* uncertain stop still fences */
+        }
+        /* Clean verified termination: a strictly newer ID re-arms (F28). */
     }
 
     /* Infeasible dose: below resolution (SC71). */
@@ -109,21 +217,33 @@ bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us)
 
     pc->order = *order;
     pc->order_active = true;
+    pc->active_operation_id = operation_id;
+    pc->last_operation_id = operation_id;
+    pc->last_renewal_seq = 0u;
+    pc->renewal_seq_seen = false;
     pc->dose_pulses_at_start = pc->lifetime_pulses;
+    pc->dose_latched = false;
+    pc->flow_validity = IRR_VALIDITY_UNKNOWN;
     pc->dose_complete = false;
     pc->stop_verified = false;
     pc->resource_locked = false;
     pc->needs_manual_intervention = false;
 
-    if (pc->state == IRR_PC_STATE_IDLE || pc->state == IRR_PC_STATE_OFF) {
+    if (pc->state == IRR_PC_STATE_IDLE || pc->state == IRR_PC_STATE_OFF ||
+        pc->state == IRR_PC_STATE_STOPPED) {
         pc->state = IRR_PC_STATE_PRIMING;
         pc->prime_started_us = now_us;
     }
     return true;
 }
 
-bool irr_pc_renew(irr_pc_t *pc, irr_time_us new_expiry, irr_time_us now_us)
+bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
+                     uint32_t renewal_seq, irr_time_us duration_us,
+                     irr_time_us now_us)
 {
+    irr_time_us requested_expiry;
+    irr_time_us bounded_expiry;
+
     /* Rejected at or after expiry: expiry wins, no output reactivation (SC63). */
     if (!pc->order_active) {
         return false;
@@ -131,13 +251,64 @@ bool irr_pc_renew(irr_pc_t *pc, irr_time_us new_expiry, irr_time_us now_us)
     if (pc->state == IRR_PC_STATE_STOPPED || pc->state == IRR_PC_STATE_FAULT) {
         return false;
     }
+    if (operation_id != pc->active_operation_id) {
+        return false; /* stale/mismatched renewal; never touch this permit */
+    }
+    if (duration_us <= 0) {
+        return false;
+    }
     if (now_us >= pc->order.permit_expiry) {
         return false;
     }
-    if (new_expiry <= now_us) {
+
+    /* Renewal transactions are ordered per operation. A duplicate sequence is
+     * a retransmission: accept it idempotently but retain the expiry accepted
+     * when that sequence first arrived. An older sequence is stale and cannot
+     * extend the permit. */
+    if (pc->renewal_seq_seen) {
+        int32_t delta = (int32_t)(renewal_seq - pc->last_renewal_seq);
+        if (delta == 0) {
+            return true;
+        }
+        if (delta < 0) {
+            return false;
+        }
+    }
+
+    /* Relative duration is measured from local receipt and can never extend the
+     * run past the original local deadline. */
+    requested_expiry = irr_time_add_us(now_us, duration_us);
+    bounded_expiry = requested_expiry;
+    if (bounded_expiry > pc->order.deadline) {
+        bounded_expiry = pc->order.deadline;
+    }
+    if (bounded_expiry <= now_us) {
         return false;
     }
-    pc->order.permit_expiry = new_expiry;
+    /* A renewal only extends; a short request cannot reduce safety. */
+    if (bounded_expiry > pc->order.permit_expiry) {
+        pc->order.permit_expiry = bounded_expiry;
+    }
+    pc->last_renewal_seq = renewal_seq;
+    pc->renewal_seq_seen = true;
+    return true;
+}
+
+bool irr_pc_renew(irr_pc_t *pc, irr_time_us duration_us, irr_time_us now_us)
+{
+    uint32_t renewal_seq =
+        pc->renewal_seq_seen ? pc->last_renewal_seq + 1u : 1u;
+    return irr_pc_renew_op(pc, pc->active_operation_id, renewal_seq,
+                           duration_us, now_us);
+}
+
+bool irr_pc_stop_op(irr_pc_t *pc, irr_operation_id_t operation_id,
+                    irr_time_us now_us)
+{
+    if (!pc->order_active || operation_id != pc->active_operation_id) {
+        return false; /* stale STOP cannot disturb a newer/absent operation */
+    }
+    irr_pc_stop(pc, now_us);
     return true;
 }
 
@@ -147,11 +318,9 @@ void irr_pc_stop(irr_pc_t *pc, irr_time_us now_us)
         pc->state == IRR_PC_STATE_DELIVERING) {
         pc->state = IRR_PC_STATE_COASTING;
         pc->coast_started_us = now_us;
-    } else if (pc->state == IRR_PC_STATE_IDLE ||
-               pc->state == IRR_PC_STATE_OFF) {
-        pc->state = IRR_PC_STATE_STOPPED;
-        pc->order_active = false;
     }
+    /* With no active order there is nothing to stop: do not fabricate an
+     * unverified terminal STOPPED that would then fence re-arm. */
 }
 
 /* Evaluate the protection lattice in priority order. Returns the first fault
@@ -244,6 +413,17 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
     out->fault_latched = false;
     out->terminal_stopped = false;
 
+    /* Validity is accumulated for the whole operation and never restored by a
+     * later healthy sample. It stays latched with the measured dose after the
+     * operation terminates; only a reset or a new operation clears it. */
+    if (pc->order_active) {
+        if (!in->flow_sensor_ok) {
+            pc->flow_validity = IRR_VALIDITY_INVALID;
+        } else if (pc->flow_validity == IRR_VALIDITY_UNKNOWN) {
+            pc->flow_validity = IRR_VALIDITY_VALID;
+        }
+    }
+
     /* Meter pulses. Credit only fresh, sensor-healthy deltas. */
     if (in->flow_sensor_ok && in->flow_pulses >= pc->flow_pulses_prev) {
         uint64_t delta = in->flow_pulses - pc->flow_pulses_prev;
@@ -255,6 +435,10 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
     out->lifetime_ul = u64_mul_u32(pc->lifetime_pulses, pc->cfg.ul_per_pulse);
     if (pc->order_active) {
         out->dose_pulses = pc->lifetime_pulses - pc->dose_pulses_at_start;
+        out->dose_ul = u64_mul_u32(out->dose_pulses, pc->cfg.ul_per_pulse);
+    } else if (pc->dose_latched) {
+        /* Preserve the metered dose of the just-completed order (F11). */
+        out->dose_pulses = pc->dose_pulses_latched;
         out->dose_ul = u64_mul_u32(out->dose_pulses, pc->cfg.ul_per_pulse);
     }
 
@@ -280,9 +464,26 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
     }
 
     if (fault != IRR_PC_FAULT_NONE) {
+        if (pc->order_active) {
+            pc->dose_pulses_latched = out->dose_pulses;
+            pc->dose_latched = true;
+        }
         pc->state = IRR_PC_STATE_FAULT;
         pc->fault = fault;
         pc->order_active = false;
+        /* Hazardous faults latch a lockout in the context so it cannot be
+         * mistaken for a clearable ordinary fault on a later step. Never clear
+         * an existing lockout here: a later unrelated fault must not launder
+         * the physical hazard into a resettable state. */
+        if (fault_is_physical_hazard(fault)) {
+            pc->hazard_latched = true;
+        }
+        if (fault == IRR_PC_FAULT_LEAK) {
+            pc->resource_locked = true;
+        }
+        if (fault == IRR_PC_FAULT_ISOLATION) {
+            pc->needs_manual_intervention = true;
+        }
         out->state = pc->state;
         out->fault = fault;
         out->fault_latched = true;
@@ -292,13 +493,15 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
         out->pump_sel = IRR_PC_PUMP_NONE;
         out->dose_complete = false;
         out->stop_verified = false;
-        out->resource_locked = (fault == IRR_PC_FAULT_LEAK);
-        out->needs_manual_intervention = (fault == IRR_PC_FAULT_ISOLATION);
+        out->resource_locked = pc->resource_locked;
+        out->needs_manual_intervention = pc->needs_manual_intervention;
         return;
     }
 
     /* Permit expiry is terminal: expiry wins over a late renewal (SC63). */
     if (pc->order_active && now >= pc->order.permit_expiry) {
+        pc->dose_pulses_latched = out->dose_pulses;
+        pc->dose_latched = true;
         pc->state = IRR_PC_STATE_STOPPED;
         pc->order_active = false;
         out->state = pc->state;
@@ -314,6 +517,8 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
         (pc->state == IRR_PC_STATE_PRIMING ||
          pc->state == IRR_PC_STATE_DELIVERING ||
          pc->state == IRR_PC_STATE_COASTING)) {
+        pc->dose_pulses_latched = out->dose_pulses;
+        pc->dose_latched = true;
         pc->state = IRR_PC_STATE_STOPPED;
         pc->order_active = false;
         out->state = pc->state;
@@ -361,13 +566,28 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
         out->pump_on = false;
         out->valve_open = false;
         if (now - pc->coast_started_us >= pc->cfg.coast_us) {
-            if (telemetry_valid(&in->flow_lps) && in->flow_lps.value > 0) {
+            if (!telemetry_valid(&in->flow_lps)) {
+                /* No valid flow sample: cessation is unproven. Terminate
+                 * without claiming a verified stop so reset stays fenced. */
+                pc->dose_pulses_latched = out->dose_pulses;
+                pc->dose_latched = true;
+                pc->state = IRR_PC_STATE_STOPPED;
+                pc->stop_verified = false;
+                pc->dose_complete = false;
+                pc->order_active = false;
+            } else if (in->flow_lps.value > 0) {
                 /* Sustained post-stop flow: resource locked out (SC64). */
+                pc->dose_pulses_latched = out->dose_pulses;
+                pc->dose_latched = true;
                 pc->state = IRR_PC_STATE_FAULT;
                 pc->fault = IRR_PC_FAULT_LEAK;
                 pc->resource_locked = true;
+                pc->hazard_latched = true;
                 pc->order_active = false;
             } else {
+                /* Only valid zero/no-flow telemetry proves the stop. */
+                pc->dose_pulses_latched = out->dose_pulses;
+                pc->dose_latched = true;
                 pc->state = IRR_PC_STATE_STOPPED;
                 pc->stop_verified = true;
                 /* COMPLETE only when the metered target was reached (§5.5);
@@ -390,10 +610,46 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
     out->terminal_stopped = (pc->state == IRR_PC_STATE_STOPPED);
     out->fault_latched = (pc->state == IRR_PC_STATE_FAULT);
     out->pump_sel = out->pump_on ? pc->pump_sel : IRR_PC_PUMP_NONE;
+    /* Expose the active order's outlet so the actuator drives the correct
+     * manifold valve, not a shared one (F10). */
+    out->valve_index = pc->order_active ? pc->order.valve_index : 0u;
     out->dose_complete = pc->dose_complete;
     out->stop_verified = pc->stop_verified;
     out->resource_locked = pc->resource_locked;
     out->needs_manual_intervention = pc->needs_manual_intervention;
+}
+
+irr_validity_t irr_pc_measured_dose(const irr_pc_t *pc, uint64_t *dose_ul)
+{
+    uint64_t dose;
+    irr_validity_t validity;
+
+    if (pc == NULL) {
+        if (dose_ul != NULL) {
+            *dose_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+        }
+        return IRR_VALIDITY_UNKNOWN;
+    }
+
+    if (pc->order_active) {
+        dose = u64_mul_u32(pc->lifetime_pulses - pc->dose_pulses_at_start,
+                           pc->cfg.ul_per_pulse);
+        validity = pc->flow_validity;
+    } else if (pc->dose_latched) {
+        dose = u64_mul_u32(pc->dose_pulses_latched, pc->cfg.ul_per_pulse);
+        validity = pc->flow_validity;
+    } else {
+        dose = IRR_OPERATION_VOLUME_UNKNOWN;
+        validity = IRR_VALIDITY_UNKNOWN;
+    }
+
+    if (validity != IRR_VALIDITY_VALID) {
+        dose = IRR_OPERATION_VOLUME_UNKNOWN;
+    }
+    if (dose_ul != NULL) {
+        *dose_ul = dose;
+    }
+    return validity;
 }
 
 /*
@@ -406,7 +662,9 @@ int irr_pc_selfcheck(void)
     irr_pc_config_t cfg;
     irr_pc_config_default(&cfg);
     irr_pc_init(&pc, &cfg);
-    irr_pc_reset(&pc, 0);
+    if (!irr_pc_reset(&pc, 0)) {
+        return 1;
+    }
 
     irr_pc_order_t order;
     order.valve_index = 0;

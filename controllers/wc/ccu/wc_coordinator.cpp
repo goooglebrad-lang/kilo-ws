@@ -3,6 +3,32 @@
 namespace irr {
 namespace wc {
 
+namespace {
+
+/* Every ordinary PC stop is bound to the operation it terminates so a stale
+ * frame cannot stop a newer delivery on the same outlet. */
+WcCommand stopPc(const DeliveryRequest &r)
+{
+    WcCommand cmd{WcCmdKind::PcStop, r.pc_serial, 0};
+    cmd.operation_id = r.operation_id;
+    return cmd;
+}
+
+bool withinWindow(const DeliveryRequest &r, irr_time_us now)
+{
+    return now >= 0 && now != IRR_TIME_NEVER &&
+        (r.window_start_us == IRR_TIME_NEVER || now >= r.window_start_us) &&
+        (r.window_close_us == IRR_TIME_NEVER || now < r.window_close_us);
+}
+
+bool withinCivilWindow(const DeliveryRequest &r, int64_t epoch_s)
+{
+    return r.civil_close_epoch_s == 0 ||
+        (epoch_s >= r.civil_open_epoch_s && epoch_s < r.civil_close_epoch_s);
+}
+
+} // namespace
+
 /* ------------------------------------------------------------------------- */
 /* CommissioningCoordinator                                                    */
 /* ------------------------------------------------------------------------- */
@@ -10,7 +36,8 @@ namespace wc {
 bool CommissioningCoordinator::addDevice(uint32_t serial, DeviceRole role,
                                          uint32_t address)
 {
-    if (count_ >= kMaxDevices) {
+    if (serial == 0u || address == 0u || address > 254u ||
+        (unsigned)role > (unsigned)DeviceRole::Ccu || count_ >= kMaxDevices) {
         return false;
     }
     if (find(serial) != nullptr) {
@@ -27,7 +54,7 @@ bool CommissioningCoordinator::addDevice(uint32_t serial, DeviceRole role,
 bool CommissioningCoordinator::bindDestination(uint32_t serial, int destination)
 {
     DeviceRecord *d = find(serial);
-    if (d == nullptr || destination < 0 || destination >= kMaxDestinations) {
+    if (d == nullptr || d->retired || destination < 0 || destination >= kMaxDestinations) {
         return false;
     }
     /* A destination is owned by exactly one device. */
@@ -39,12 +66,48 @@ bool CommissioningCoordinator::bindDestination(uint32_t serial, int destination)
     return true;
 }
 
+bool CommissioningCoordinator::bindZone(irr_zone_id_t zone_id, int destination,
+                                         uint32_t pc_serial, uint32_t vc_serial,
+                                         uint8_t physical_outlet)
+{
+    const DeviceRecord *pc = find(pc_serial);
+    const DeviceRecord *vc = vc_serial == 0u ? nullptr : find(vc_serial);
+    if (!irr_zone_id_valid(zone_id) || pc_serial == 0u ||
+        destination < 0 || destination >= kMaxDestinations ||
+        physical_outlet > IRR_ZONE_PHYSICAL_OUTLET_MAX || pc == nullptr || pc->retired ||
+        pc->role != DeviceRole::Pc || (vc_serial != 0u &&
+        (vc == nullptr || vc->retired || vc->role != DeviceRole::Vc || vc->destination != destination)))
+        return false;
+    for (size_t i = 0; i < zone_count_; ++i) {
+        const ZoneBinding &z = zones_[i];
+        if (z.zone_id == zone_id || z.destination == destination)
+            return z.zone_id == zone_id && z.destination == destination &&
+                z.target.pc_serial == pc_serial && z.target.vc_serial == vc_serial &&
+                z.target.physical_outlet == physical_outlet;
+        if (vc_serial == 0u && z.target.vc_serial == 0u &&
+            z.target.pc_serial == pc_serial && z.target.physical_outlet == physical_outlet)
+            return false;
+    }
+    if (zone_count_ >= (size_t)kMaxDestinations) return false;
+    zones_[zone_count_++] = ZoneBinding{zone_id, destination,
+                                       {pc_serial, vc_serial, physical_outlet}};
+    return true;
+}
+
+const ZoneBinding *CommissioningCoordinator::zoneForDestination(int destination) const
+{
+    for (size_t i = 0; i < zone_count_; ++i)
+        if (zones_[i].destination == destination) return &zones_[i];
+    return nullptr;
+}
+
 bool CommissioningCoordinator::replaceDevice(uint32_t old_serial,
                                              uint32_t new_serial,
                                              uint32_t new_address)
 {
     DeviceRecord *old = find(old_serial);
-    if (old == nullptr || find(new_serial) != nullptr) {
+    if (old == nullptr || old->retired || new_serial == 0u || new_address == 0u ||
+        new_address > 254u || find(new_serial) != nullptr) {
         return false;
     }
     if (count_ >= kMaxDevices) {
@@ -63,13 +126,29 @@ bool CommissioningCoordinator::replaceDevice(uint32_t old_serial,
      * must be explicitly re-armed (SC86). */
     d.revision = 0;
     d.armed = false;
+
+    for (size_t i = 0; i < zone_count_; ++i) {
+        irr_operation_binding_t &target = zones_[i].target;
+        if (target.pc_serial == old_serial) target.pc_serial = new_serial;
+        if (target.vc_serial == old_serial) target.vc_serial = new_serial;
+    }
+
+    /* Retire the old identity so it no longer owns the destination and cannot
+     * be reached or armed; otherwise validateTopology() rejects the shared
+     * destination (F34). */
+    old->destination = kNoDestination;
+    old->armed = false;
+    old->link_up = false;
+    old->awaiting_ack = false;
+    old->lease_expiry_us = 0;
+    old->retired = true;
     return true;
 }
 
 bool CommissioningCoordinator::setRevision(uint32_t serial, uint32_t revision)
 {
     DeviceRecord *d = find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired) {
         return false;
     }
     d->revision = revision;
@@ -79,7 +158,7 @@ bool CommissioningCoordinator::setRevision(uint32_t serial, uint32_t revision)
 bool CommissioningCoordinator::arm(uint32_t serial)
 {
     DeviceRecord *d = find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired) {
         return false;
     }
     d->armed = true;
@@ -89,7 +168,7 @@ bool CommissioningCoordinator::arm(uint32_t serial)
 bool CommissioningCoordinator::disarm(uint32_t serial)
 {
     DeviceRecord *d = find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired) {
         return false;
     }
     d->armed = false;
@@ -159,6 +238,11 @@ DeviceRecord *CommissioningCoordinator::at(size_t i)
     return (i < count_) ? &devices_[i] : nullptr;
 }
 
+const DeviceRecord *CommissioningCoordinator::at(size_t i) const
+{
+    return (i < count_) ? &devices_[i] : nullptr;
+}
+
 /* ------------------------------------------------------------------------- */
 /* DeviceSupervisor                                                           */
 /* ------------------------------------------------------------------------- */
@@ -166,7 +250,7 @@ DeviceRecord *CommissioningCoordinator::at(size_t i)
 void DeviceSupervisor::noteLink(uint32_t serial, bool up, irr_time_us now)
 {
     DeviceRecord *d = commissioning_.find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired) {
         return;
     }
     d->link_up = up;
@@ -179,7 +263,7 @@ void DeviceSupervisor::noteLink(uint32_t serial, bool up, irr_time_us now)
 void DeviceSupervisor::markAckPending(uint32_t serial, bool pending, irr_time_us now)
 {
     DeviceRecord *d = commissioning_.find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired) {
         return;
     }
     d->awaiting_ack = pending;
@@ -191,7 +275,7 @@ void DeviceSupervisor::markAckPending(uint32_t serial, bool pending, irr_time_us
 void DeviceSupervisor::setLease(uint32_t serial, irr_time_us expiry_us)
 {
     DeviceRecord *d = commissioning_.find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired || expiry_us < 0 || expiry_us == IRR_TIME_NEVER) {
         return;
     }
     d->lease_expiry_us = expiry_us;
@@ -200,26 +284,29 @@ void DeviceSupervisor::setLease(uint32_t serial, irr_time_us expiry_us)
 bool DeviceSupervisor::reachable(uint32_t serial) const
 {
     const DeviceRecord *d = commissioning_.find(serial);
-    return d != nullptr && d->link_up;
+    return d != nullptr && !d->retired && d->link_up;
 }
 
 bool DeviceSupervisor::leaseHolds(uint32_t serial, irr_time_us now) const
 {
     const DeviceRecord *d = commissioning_.find(serial);
-    return d != nullptr && d->lease_expiry_us > now;
+    return d != nullptr && !d->retired && now >= 0 && now != IRR_TIME_NEVER &&
+        d->lease_expiry_us != IRR_TIME_NEVER && d->lease_expiry_us > now;
 }
 
 bool DeviceSupervisor::hasPendingAck(uint32_t serial) const
 {
     const DeviceRecord *d = commissioning_.find(serial);
-    return d != nullptr && d->awaiting_ack;
+    return d != nullptr && !d->retired && d->awaiting_ack;
 }
 
 bool DeviceSupervisor::permitAllowed(uint32_t vc_serial, irr_time_us pc_permit_us,
                                      irr_time_us margin_us, irr_time_us now) const
 {
     const DeviceRecord *d = commissioning_.find(vc_serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired || now < 0 || now == IRR_TIME_NEVER ||
+        d->lease_expiry_us == IRR_TIME_NEVER || pc_permit_us <= 0 || margin_us < 0 ||
+        pc_permit_us > INT64_MAX - margin_us) {
         return false;
     }
     /* Confirmed remaining VC lease must exceed the PC permit + margins. */
@@ -230,7 +317,7 @@ bool DeviceSupervisor::permitAllowed(uint32_t vc_serial, irr_time_us pc_permit_u
 void DeviceSupervisor::reconcileReconnect(uint32_t serial, irr_time_us now)
 {
     DeviceRecord *d = commissioning_.find(serial);
-    if (d == nullptr) {
+    if (d == nullptr || d->retired) {
         return;
     }
     d->link_up = true;
@@ -250,25 +337,397 @@ WateringCoordinator::WateringCoordinator(CommissioningCoordinator &commissioning
 
 bool WateringCoordinator::enqueue(const DeliveryRequest &request)
 {
+    if (store_ != nullptr) {
+        return false; /* durable admission requires an explicit time */
+    }
+    return enqueue(request, 0);
+}
+
+bool WateringCoordinator::enqueue(const DeliveryRequest &request,
+                                  irr_time_us now_us, irr_operation_id_t *admitted_id)
+{
+    if (admitted_id != nullptr) *admitted_id = IRR_OPERATION_ID_NONE;
     if (request.destination < 0 || request.destination >= kMaxDestinations) {
         return false;
     }
-    if (inhibited_[request.destination]) {
-        return false; /* inhibited destination (uncertain isolation) */
+    if (store_fenced_) {
+        return false; /* a failed terminal commit requires recovery first */
+    }
+    if (inhibited_[request.destination] ||
+        pcScopeInhibited(request.pc_serial)) {
+        return false; /* inhibited destination or shared PC scope */
     }
     if (queue_count_ >= kMaxQueue) {
         return false;
     }
+    if (!irr_operation_trigger_valid(request.trigger) ||
+        (request.trigger == IRR_OP_TRIGGER_SCHEDULED && request.civil_close_epoch_s == 0) ||
+        request.volume_ul == 0 || request.volume_ul == IRR_OPERATION_VOLUME_UNKNOWN ||
+        request.valve_index > IRR_ZONE_PHYSICAL_OUTLET_MAX || request.pc_permit_us <= 0 ||
+        request.pc_permit_us > INT64_MAX - kStopMarginUs - kDriftMarginUs - kCommMarginUs ||
+        request.deadline <= 0 || request.deadline == IRR_TIME_NEVER ||
+        request.window_start_us < 0 || request.window_close_us < 0 ||
+        (request.window_start_us != IRR_TIME_NEVER && request.window_close_us != IRR_TIME_NEVER &&
+         request.window_close_us < request.window_start_us) ||
+        request.civil_open_epoch_s < 0 || request.civil_close_epoch_s < 0 ||
+        (request.civil_close_epoch_s == 0 && request.civil_open_epoch_s != 0) ||
+        (request.civil_close_epoch_s != 0 && request.civil_close_epoch_s <= request.civil_open_epoch_s) ||
+        !withinWindow(request, now_us) || now_us >= request.deadline) return false;
+
+    irr_operation_id_t operation_id = IRR_OPERATION_ID_NONE;
+    const ZoneBinding *zone = nullptr;
+    if (store_ != nullptr) {
+        if (!store_->ready) {
+            return false; /* fail closed: no durable admission, no queued work */
+        }
+        zone = commissioning_.zoneForDestination(request.destination);
+        if (zone == nullptr || !bindingMatches(request)) return false;
+        irr_operation_admission_t admission{};
+        admission.request.trigger = request.trigger;
+        admission.request.zone_id = zone->zone_id;
+        admission.request.expected_config_revision = request.expected_config_revision;
+        admission.request.requested_volume_ul = request.volume_ul;
+        admission.request.window_start_us = request.window_start_us;
+        admission.request.window_close_us = request.window_close_us;
+        admission.request.expiry_us = request.deadline;
+        admission.request.civil_open_epoch_s = request.civil_open_epoch_s;
+        admission.request.civil_close_epoch_s = request.civil_close_epoch_s;
+        admission.binding = zone->target;
+        /* No shared budget authority is connected here yet. Preserve zero
+         * reservation evidence instead of claiming the request was reserved. */
+        if (admission.request.expiry_us == IRR_TIME_NEVER ||
+            admission.request.expiry_us <= now_us) {
+            return false; /* no usable idempotency/dispatch window */
+        }
+        if (irr_operation_store_admit(store_, &admission, now_us, &operation_id,
+                                      nullptr) != IRR_OPERATION_STORE_OK) {
+            return false;
+        }
+    } else {
+        if (next_operation_id_ == IRR_OPERATION_ID_NONE) return false;
+        operation_id = next_operation_id_++;
+    }
+
     size_t tail = (queue_head_ + queue_count_) % kMaxQueue;
     queue_[tail] = request;
+    if (zone != nullptr) queue_[tail].zone_id = zone->zone_id;
+    queue_[tail].operation_id = operation_id;
+    pc_of_destination_[request.destination] = request.pc_serial;
     queue_count_++;
+    if (admitted_id != nullptr) *admitted_id = operation_id;
     return true;
+}
+
+bool WateringCoordinator::bindingMatches(const DeliveryRequest &request) const
+{
+    const ZoneBinding *z = commissioning_.zoneForDestination(request.destination);
+    if (z == nullptr || (request.zone_id != IRR_ZONE_ID_NONE && request.zone_id != z->zone_id) ||
+        z->target.pc_serial != request.pc_serial || z->target.vc_serial != request.vc_serial ||
+        z->target.physical_outlet != request.valve_index) return false;
+    const DeviceRecord *pc = commissioning_.find(z->target.pc_serial);
+    const DeviceRecord *vc = z->target.vc_serial == 0u ? nullptr :
+        commissioning_.find(z->target.vc_serial);
+    return pc != nullptr && !pc->retired && pc->role == DeviceRole::Pc && pc->armed &&
+        supervisor_.reachable(pc->serial) && (z->target.vc_serial == 0u ||
+        (vc != nullptr && !vc->retired && vc->role == DeviceRole::Vc && vc->armed &&
+         vc->destination == z->destination && supervisor_.reachable(vc->serial)));
+}
+
+void WateringCoordinator::beginActive(const DeliveryRequest &request)
+{
+    active_ = request;
+    vc_opened_ = false;
+    pc_started_ = false;
+    active_dispatch_intent_ = false;
+    active_dose_complete_ = false;
+    active_pc_fault_ = false;
+    active_stop_confirmed_ = false;
+    active_cancel_requested_ = false;
+    active_terminal_meter_valid_ = false;
+    pc_stop_requested_us_ = IRR_TIME_NEVER;
+    vc_close_requested_us_ = IRR_TIME_NEVER;
+    active_measured_ul_ = 0;
+    active_measured_observed_ = false;
+    active_isolation_quality_ = (uint8_t)IRR_ISOLATION_NONE;
+}
+
+void WateringCoordinator::noteMeasuredVolume(const Feedback &fb)
+{
+    /* Only an explicitly valid reading is a measurement. Missing, invalid or
+     * unknown feedback must not be turned into zero volume, and a later absent
+     * reading must not erase an earlier observation. */
+    if (fb.pc_dose_validity != IRR_VALIDITY_VALID ||
+        fb.pc_dose_ul == IRR_OPERATION_VOLUME_UNKNOWN) {
+        return;
+    }
+    active_measured_observed_ = true;
+    /* An intermediate sample is a lower bound, not a qualified final total. */
+    if (fb.pc_terminal && fb.pc_dose_ul >= active_measured_ul_) {
+        active_terminal_meter_valid_ = true;
+    }
+    if (fb.pc_dose_ul > active_measured_ul_) {
+        active_measured_ul_ = fb.pc_dose_ul;
+    }
+}
+
+void WateringCoordinator::notePcStopRequested(irr_time_us now)
+{
+    if (pc_stop_requested_us_ == IRR_TIME_NEVER) {
+        pc_stop_requested_us_ = now;
+    }
+}
+
+bool WateringCoordinator::pcStopWaitExhausted(irr_time_us now) const
+{
+    if (pc_stop_requested_us_ == IRR_TIME_NEVER) {
+        return false; /* no stop request issued yet */
+    }
+    if (!supervisor_.reachable(active_.pc_serial)) {
+        return true; /* the PC cannot confirm its terminal state any more */
+    }
+    return irr_time_between(pc_stop_requested_us_, now) >=
+           kPcTerminalTimeoutUs;
+}
+
+void WateringCoordinator::noteVcCloseRequested(irr_time_us now)
+{
+    if (vc_close_requested_us_ == IRR_TIME_NEVER) {
+        vc_close_requested_us_ = now;
+    }
+}
+
+bool WateringCoordinator::vcCloseWaitExhausted(irr_time_us now) const
+{
+    if (vc_close_requested_us_ == IRR_TIME_NEVER) {
+        return false; /* no close request issued yet */
+    }
+    if (!supervisor_.reachable(active_.vc_serial)) {
+        return true; /* the VC cannot confirm its closed position any more */
+    }
+    return irr_time_between(vc_close_requested_us_, now) >=
+           kVcCloseTimeoutUs;
+}
+
+void WateringCoordinator::inhibitUnconfirmedStopScope()
+{
+    if (active_.destination < 0 || active_.destination >= kMaxDestinations ||
+        pc_of_destination_[active_.destination] == 0u) {
+        /* The active PC binding is unknown, so the shared hazard scope cannot
+         * be narrowed safely. */
+        inhibitAllDestinations();
+        return;
+    }
+    inhibitDestination(active_.destination);
+}
+
+bool WateringCoordinator::recordDispatchIntent(irr_operation_phase_t phase,
+                                               irr_time_us now)
+{
+    if (store_ == nullptr) {
+        return true;
+    }
+    if (store_fenced_ || !store_->ready ||
+        !irr_operation_id_valid(active_.operation_id)) {
+        return false;
+    }
+    if (irr_operation_store_dispatch_intent(store_, active_.operation_id, phase,
+                                            now, nullptr) !=
+        IRR_OPERATION_STORE_OK) {
+        return false;
+    }
+    active_dispatch_intent_ = true;
+    return true;
+}
+
+bool WateringCoordinator::recordTerminal(irr_operation_outcome_t outcome,
+                                         irr_time_us now,
+                                         uint8_t isolation_quality)
+{
+    if (store_ == nullptr || !irr_operation_id_valid(active_.operation_id)) {
+        return true;
+    }
+    if (outcome == IRR_OP_OUTCOME_SUCCESS &&
+        (!active_dispatch_intent_ || active_pc_fault_ || !active_stop_confirmed_ ||
+         !active_terminal_meter_valid_ || active_measured_ul_ < active_.volume_ul ||
+         isolation_quality == (uint8_t)IRR_ISOLATION_NONE)) {
+        outcome = IRR_OP_OUTCOME_UNCERTAIN;
+    }
+    if (outcome == IRR_OP_OUTCOME_UNCERTAIN && !active_dispatch_intent_) {
+        outcome = IRR_OP_OUTCOME_CANCELLED;
+    }
+    if (outcome == IRR_OP_OUTCOME_UNCERTAIN && active_cancel_requested_ &&
+        active_stop_confirmed_ && active_terminal_meter_valid_ && !active_pc_fault_ &&
+        isolation_quality != (uint8_t)IRR_ISOLATION_NONE) {
+        outcome = IRR_OP_OUTCOME_CANCELLED;
+    }
+    const bool measured_known =
+        active_measured_observed_ ||
+        (!pc_started_ && !active_dispatch_intent_);
+    const bool destination_known = !active_dispatch_intent_;
+    const bool unresolved_flow =
+        (pc_started_ && !active_stop_confirmed_) ||
+        (active_dispatch_intent_ && !active_terminal_meter_valid_) ||
+        (vc_opened_ && isolation_quality == (uint8_t)IRR_ISOLATION_NONE);
+
+    irr_operation_result_t result{};
+    result.id = active_.operation_id;
+    result.outcome = outcome;
+    result.rejection = IRR_OP_REJECT_NONE;
+    result.isolation_quality = isolation_quality;
+    result.common_meter_ul = measured_known ? active_measured_ul_
+                                            : IRR_OPERATION_VOLUME_UNKNOWN;
+    result.estimated_destination_ul =
+        destination_known ? 0u : IRR_OPERATION_VOLUME_UNKNOWN;
+    result.uncertain_ul = 0u;
+    if (outcome == IRR_OP_OUTCOME_UNCERTAIN &&
+        (unresolved_flow || !measured_known)) {
+        result.uncertain_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    }
+    result.finished_us = now;
+    if (irr_operation_store_finish(store_, &result, nullptr) !=
+        IRR_OPERATION_STORE_OK) {
+        /* The terminal outcome is not durable. Stop admitting or dispatching
+         * until recovery; queued work must not silently start behind it. */
+        store_fenced_ = true;
+        queue_head_ = 0;
+        queue_count_ = 0;
+        return false;
+    }
+    return true;
+}
+
+bool WateringCoordinator::finishQueuedCancellation(const DeliveryRequest &r,
+                                                   irr_time_us now)
+{
+    if (!irr_operation_id_valid(r.operation_id)) {
+        /* Corrupt queue identity: no terminal outcome can be attributed. */
+        store_fenced_ = true;
+        queue_head_ = 0;
+        queue_count_ = 0;
+        return false;
+    }
+    if (store_ == nullptr) {
+        /* Volatile host-harness path only: no durable terminal exists, so a
+         * true stopOperation() result is not a completion guarantee. The
+         * product CcuRuntime always attaches a store. */
+        return true;
+    }
+    if (!store_->ready) {
+        /* An attached store is the authoritative durable record. If it cannot
+         * accept the cancellation, removing the entry would silently lose the
+         * terminal outcome. Fence admission and drop the queue instead. */
+        store_fenced_ = true;
+        queue_head_ = 0;
+        queue_count_ = 0;
+        return false;
+    }
+    irr_operation_result_t result{};
+    result.id = r.operation_id;
+    result.outcome = IRR_OP_OUTCOME_CANCELLED;
+    result.rejection = IRR_OP_REJECT_NONE;
+    result.isolation_quality = (uint8_t)IRR_ISOLATION_NONE;
+    result.finished_us = now;
+    if (irr_operation_store_finish(store_, &result, nullptr) !=
+        IRR_OPERATION_STORE_OK) {
+        /* A cancellation whose terminal record cannot be written is
+         * ambiguous; fence admission and stop dequeuing work. */
+        store_fenced_ = true;
+        queue_head_ = 0;
+        queue_count_ = 0;
+        return false;
+    }
+    return true;
+}
+
+void WateringCoordinator::cancelQueued(irr_time_us now)
+{
+    while (queue_count_ > 0) {
+        DeliveryRequest r = queue_[queue_head_];
+        if (!finishQueuedCancellation(r, now)) {
+            return;
+        }
+        queue_head_ = (queue_head_ + 1) % kMaxQueue;
+        queue_count_--;
+    }
+}
+
+bool WateringCoordinator::cancelQueuedOperation(irr_operation_id_t id,
+                                                irr_time_us now)
+{
+    size_t found = queue_count_;
+    for (size_t i = 0; i < queue_count_; i++) {
+        size_t idx = (queue_head_ + i) % kMaxQueue;
+        if (queue_[idx].operation_id == id) {
+            found = i;
+            break;
+        }
+    }
+    if (found == queue_count_) {
+        return false;
+    }
+
+    size_t idx = (queue_head_ + found) % kMaxQueue;
+    DeliveryRequest target = queue_[idx];
+    if (!finishQueuedCancellation(target, now)) {
+        return false;
+    }
+
+    /* Close the gap without reordering the remaining FIFO entries. */
+    for (size_t i = found; i + 1u < queue_count_; i++) {
+        size_t dst = (queue_head_ + i) % kMaxQueue;
+        size_t src = (queue_head_ + i + 1u) % kMaxQueue;
+        queue_[dst] = queue_[src];
+    }
+    size_t tail = (queue_head_ + queue_count_ - 1u) % kMaxQueue;
+    queue_[tail] = DeliveryRequest{};
+    queue_count_--;
+    return true;
+}
+
+bool WateringCoordinator::stopOperation(irr_operation_id_t id,
+                                        irr_time_us now_us)
+{
+    if (!irr_operation_id_valid(id)) {
+        return false;
+    }
+
+    if (phase_ != DeliveryPhase::Idle && phase_ != DeliveryPhase::Done &&
+        active_.operation_id == id) {
+        if (phase_ == DeliveryPhase::PrepareVc || phase_ == DeliveryPhase::AwaitVcAck ||
+            phase_ == DeliveryPhase::StartPc || phase_ == DeliveryPhase::Delivering) {
+            active_cancel_requested_ = true;
+            phase_ = DeliveryPhase::Aborting;
+        }
+        return true;
+    }
+
+    return cancelQueuedOperation(id, now_us);
+}
+
+void WateringCoordinator::abortActive()
+{
+    if (phase_ == DeliveryPhase::Idle || phase_ == DeliveryPhase::Done ||
+        phase_ == DeliveryPhase::Aborted) {
+        return; /* nothing active to stop */
+    }
+    phase_ = DeliveryPhase::Aborting;
+}
+
+void WateringCoordinator::abortAll(irr_time_us now)
+{
+    irr_operation_store_suspend_run(store_);
+    stopForSafety(now);
+}
+
+void WateringCoordinator::stopForSafety(irr_time_us now)
+{
+    cancelQueued(now); /* cancel queued work so it cannot resume (F01) */
+    abortActive();
 }
 
 void WateringCoordinator::abort(irr_time_us now)
 {
-    (void)now;
-    phase_ = DeliveryPhase::Aborted;
+    abortAll(now);
 }
 
 void WateringCoordinator::reconcileReconnect(uint32_t serial, irr_time_us now)
@@ -278,8 +737,20 @@ void WateringCoordinator::reconcileReconnect(uint32_t serial, irr_time_us now)
 
 void WateringCoordinator::inhibitDestination(int destination)
 {
-    if (destination >= 0 && destination < kMaxDestinations) {
-        inhibited_[destination] = true;
+    if (destination < 0 || destination >= kMaxDestinations) {
+        return;
+    }
+    inhibited_[destination] = true;
+    /* Scoped inhibition (F43): a shared hydraulic hazard (e.g., uncertain VC
+     * closure) inhibits every destination on the same PC, not just the
+     * originating one. */
+    uint32_t pc = pc_of_destination_[destination];
+    if (pc != 0u) {
+        for (int i = 0; i < kMaxDestinations; i++) {
+            if (pc_of_destination_[i] == pc) {
+                inhibited_[i] = true;
+            }
+        }
     }
 }
 
@@ -287,6 +758,33 @@ bool WateringCoordinator::isInhibited(int destination) const
 {
     return destination >= 0 && destination < kMaxDestinations &&
            inhibited_[destination];
+}
+
+bool WateringCoordinator::pcScopeInhibited(uint32_t pc_serial) const
+{
+    if (pc_serial == 0u) {
+        return false;
+    }
+    for (int i = 0; i < kMaxDestinations; i++) {
+        if (inhibited_[i] && pc_of_destination_[i] == pc_serial) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void WateringCoordinator::inhibitAllDestinations()
+{
+    for (int i = 0; i < kMaxDestinations; i++) {
+        inhibited_[i] = true;
+    }
+}
+
+void WateringCoordinator::clearInhibition(int destination)
+{
+    if (destination >= 0 && destination < kMaxDestinations) {
+        inhibited_[destination] = false;
+    }
 }
 
 uint64_t WateringCoordinator::volumeAccounted(int destination) const
@@ -305,16 +803,24 @@ irr_time_us WateringCoordinator::leaseFor(const DeliveryRequest &r)
 WcCommand WateringCoordinator::openVc(const DeliveryRequest &r, irr_time_us now)
 {
     irr_time_us lease = leaseFor(r);
-    supervisor_.setLease(r.vc_serial, now + lease);
+    supervisor_.setLease(r.vc_serial, irr_time_add_us(now, lease));
     return WcCommand{WcCmdKind::VcOpen, r.vc_serial, lease};
 }
 
-WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
+WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t civil_epoch_s)
 {
-    if (phase_ == DeliveryPhase::Idle && queue_count_ > 0) {
-        active_ = queue_[queue_head_];
+    const bool recovery_required = store_ != nullptr && irr_operation_store_recovery_required(store_);
+    if (store_ != nullptr && (recovery_required || irr_operation_store_control_suspended(store_))) {
+        /* Missing startup media is not itself a historical hydraulic fault.
+         * Still abort work, without permanently poisoning clean commissioning. */
+        if (recovery_required && (store_->ready || store_->recovery_latched)) inhibitAllDestinations();
+        stopForSafety(now); /* cancellation may fail; active stop/isolation still runs */
+    }
+    if (phase_ == DeliveryPhase::Idle && queue_count_ > 0 && !store_fenced_) {
+        DeliveryRequest next = queue_[queue_head_];
         queue_head_ = (queue_head_ + 1) % kMaxQueue;
         queue_count_--;
+        beginActive(next);
         phase_ = DeliveryPhase::PrepareVc;
     }
 
@@ -324,6 +830,18 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
 
     case DeliveryPhase::PrepareVc: {
         const DeliveryRequest &r = active_;
+        /* Inhibition can change while a request is queued: revalidate before
+         * the first irreversible hydraulic command. */
+        if (inhibited_[r.destination] || !withinWindow(r, now) ||
+            !withinCivilWindow(r, civil_epoch_s) ||
+            (store_ != nullptr && !bindingMatches(r))) {
+            phase_ = DeliveryPhase::Aborted;
+            return WcCommand{};
+        }
+        if (now >= r.deadline) {
+            phase_ = DeliveryPhase::Aborted;
+            return WcCommand{};
+        }
         /* VC-less line (D10): no valve to open — the PC's own line valve meters
          * the flow, so skip straight to PC start. */
         if (r.vc_serial == 0) {
@@ -339,20 +857,49 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
             phase_ = DeliveryPhase::Aborted;
             return WcCommand{};
         }
+        /* First irreversible hydraulic command: the intent must be durable. */
+        if (irr_time_add_us(now, leaseFor(r)) == IRR_TIME_NEVER) {
+            phase_ = DeliveryPhase::Aborted;
+            return WcCommand{};
+        }
+        if (!recordDispatchIntent(IRR_OP_PHASE_OPENING, now)) {
+            phase_ = DeliveryPhase::Aborted;
+            return WcCommand{};
+        }
         WcCommand cmd = openVc(r, now);
+        vc_opened_ = true;
         phase_ = DeliveryPhase::AwaitVcAck;
         return cmd;
     }
 
     case DeliveryPhase::AwaitVcAck: {
         const DeliveryRequest &r = active_;
+        if (now >= r.deadline || !withinWindow(r, now) ||
+            !withinCivilWindow(r, civil_epoch_s) ||
+            (store_ != nullptr && !bindingMatches(r))) {
+            /* The open command is irreversible once issued: close the VC before
+             * recording the terminal result, and never start the PC late. */
+            phase_ = vc_opened_ ? DeliveryPhase::Aborting
+                               : DeliveryPhase::Aborted;
+            if (vc_opened_) {
+                noteVcCloseRequested(now);
+                return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+            }
+            return WcCommand{};
+        }
         if (fb.vc_open_ack) {
             irr_time_us margin = kStopMarginUs + kDriftMarginUs;
             if (!supervisor_.permitAllowed(r.vc_serial, r.pc_permit_us, margin,
                                            now)) {
                 /* Lease too short: renew before granting the PC permit. */
                 irr_time_us lease = leaseFor(r);
-                supervisor_.setLease(r.vc_serial, now + lease);
+                irr_time_us expiry = irr_time_add_us(now, lease);
+                if (expiry == IRR_TIME_NEVER) {
+                    phase_ = DeliveryPhase::Aborting;
+                    noteVcCloseRequested(now);
+                    return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+                }
+                supervisor_.setLease(r.vc_serial, expiry);
                 return WcCommand{WcCmdKind::VcRenew, r.vc_serial, lease};
             }
             phase_ = DeliveryPhase::StartPc;
@@ -367,74 +914,206 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
 
     case DeliveryPhase::StartPc: {
         const DeliveryRequest &r = active_;
+        if (inhibited_[r.destination] || !withinWindow(r, now) ||
+            !withinCivilWindow(r, civil_epoch_s) ||
+            (store_ != nullptr && !bindingMatches(r))) {
+            phase_ = vc_opened_ ? DeliveryPhase::Aborting
+                               : DeliveryPhase::Aborted;
+            if (vc_opened_) {
+                noteVcCloseRequested(now);
+            }
+            return vc_opened_ ? WcCommand{WcCmdKind::VcClose, r.vc_serial, 0}
+                              : WcCommand{};
+        }
+        if (now >= r.deadline) {
+            phase_ = vc_opened_ ? DeliveryPhase::Aborting
+                               : DeliveryPhase::Aborted;
+            if (vc_opened_) {
+                noteVcCloseRequested(now);
+            }
+            return vc_opened_ ? WcCommand{WcCmdKind::VcClose, r.vc_serial, 0}
+                              : WcCommand{};
+        }
         DeviceRecord *pc = commissioning_.find(r.pc_serial);
         if (pc == nullptr || !supervisor_.reachable(r.pc_serial)) {
             /* PC-only loss before start: order the VC closed (SC73). */
             phase_ = DeliveryPhase::Aborted;
+            if (r.vc_serial == 0) {
+                return WcCommand{};
+            }
+            noteVcCloseRequested(now);
             return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
         }
+        /* The PC start is the irreversible delivery dispatch. */
+        if (!recordDispatchIntent(IRR_OP_PHASE_STARTING, now)) {
+            phase_ = vc_opened_ ? DeliveryPhase::Aborting
+                               : DeliveryPhase::Aborted;
+            if (vc_opened_) {
+                noteVcCloseRequested(now);
+            }
+            return vc_opened_ ? WcCommand{WcCmdKind::VcClose, r.vc_serial, 0}
+                              : WcCommand{};
+        }
         phase_ = DeliveryPhase::Delivering;
-        return WcCommand{WcCmdKind::PcStart, r.pc_serial, 0};
+        pc_started_ = true;
+        WcCommand cmd{WcCmdKind::PcStart, r.pc_serial, 0};
+        cmd.operation_id = r.operation_id;
+        return cmd;
     }
 
     case DeliveryPhase::Delivering: {
         const DeliveryRequest &r = active_;
-        if (fb.pc_dose_complete) {
+        if (pc_started_) {
+            noteMeasuredVolume(fb);
+        }
+        if (fb.pc_fault) {
+            active_pc_fault_ = true;
+            active_dose_complete_ = false;
+        }
+        if (fb.pc_dose_complete && !active_pc_fault_) {
+            active_dose_complete_ = true;
             phase_ = DeliveryPhase::StopRequested;
-            return WcCommand{WcCmdKind::PcStop, r.pc_serial, 0};
+            notePcStopRequested(now);
+            return stopPc(r);
         }
         if (fb.pc_terminal) {
-            /* VC-less line: account on terminal stop (no VC to isolate). */
+            /* A terminal without a completion report is ambiguous: the PC may
+             * have faulted early. Record uncertainty, never success. The pump
+             * stop itself is confirmed, so isolation need not inhibit the PC. */
+            active_stop_confirmed_ = true;
             if (r.vc_serial == 0) {
-                accounted_ul_[r.destination] += r.volume_ul;
+                noteMeasuredVolume(fb);
+                if (active_measured_observed_) {
+                    accounted_ul_[r.destination] += active_measured_ul_;
+                }
+                /* Confirmed PC terminal is electrical evidence only, never
+                 * hydraulic/mechanical isolation of a VC-less line. */
+                active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+                (void)recordTerminal(IRR_OP_OUTCOME_UNCERTAIN, now,
+                                     active_isolation_quality_);
                 phase_ = DeliveryPhase::Done;
                 return WcCommand{};
             }
             phase_ = DeliveryPhase::Isolating;
+            noteVcCloseRequested(now);
             return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
         }
         if (!supervisor_.reachable(r.pc_serial)) {
-            /* PC-only loss mid-delivery: abort, order VC closed (SC73). */
+            /* PC-only loss mid-delivery: abort, order VC closed (SC73). The
+             * terminal record waits for closure (or its bounded timeout). */
             phase_ = DeliveryPhase::Aborted;
-            return WcCommand{r.vc_serial == 0 ? WcCmdKind::None : WcCmdKind::VcClose,
-                             r.vc_serial, 0};
+            if (r.vc_serial == 0) {
+                return WcCommand{};
+            }
+            noteVcCloseRequested(now);
+            return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
         }
-        if (!supervisor_.reachable(r.vc_serial)) {
-            /* Active-VC-only loss: immediate PC stop, no renewed permit (SC74). */
+        if (r.vc_serial != 0 && !supervisor_.reachable(r.vc_serial)) {
+            /* Active-VC-only loss: immediate PC stop, no renewed permit (SC74).
+             * A VC-less line has no VC to lose, so this check is skipped. */
             phase_ = DeliveryPhase::Aborted;
-            return WcCommand{WcCmdKind::PcStop, r.pc_serial, 0};
+            notePcStopRequested(now);
+            return stopPc(r);
         }
         if (now >= r.deadline) {
             phase_ = DeliveryPhase::Aborted;
-            return WcCommand{WcCmdKind::PcStop, r.pc_serial, 0};
+            notePcStopRequested(now);
+            return stopPc(r);
         }
         return WcCommand{};
     }
 
     case DeliveryPhase::StopRequested: {
         const DeliveryRequest &r = active_;
+        if (pc_started_) {
+            noteMeasuredVolume(fb);
+        }
+        if (fb.pc_fault) {
+            active_pc_fault_ = true;
+            active_dose_complete_ = false;
+        }
+        notePcStopRequested(now);
         if (fb.pc_terminal) {
-            /* VC-less line: account on clean stop (no VC to isolate). */
+            active_stop_confirmed_ = true;
             if (r.vc_serial == 0) {
-                accounted_ul_[r.destination] += r.volume_ul;
+                noteMeasuredVolume(fb);
+                if (active_measured_observed_) {
+                    accounted_ul_[r.destination] += active_measured_ul_;
+                }
+                active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+                (void)recordTerminal(
+                    (active_dose_complete_ && !active_pc_fault_)
+                        ? IRR_OP_OUTCOME_SUCCESS
+                        : IRR_OP_OUTCOME_UNCERTAIN,
+                    now, active_isolation_quality_);
                 phase_ = DeliveryPhase::Done;
                 return WcCommand{};
             }
             phase_ = DeliveryPhase::Isolating;
+            noteVcCloseRequested(now);
             return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
         }
-        return WcCommand{WcCmdKind::PcStop, r.pc_serial, 0};
+        if (pcStopWaitExhausted(now)) {
+            /* The pump stop could not be confirmed (lost link or no terminal
+             * feedback). Isolate anyway, inhibit the shared PC scope, and never
+             * report success. */
+            if (r.vc_serial == 0) {
+                noteMeasuredVolume(fb);
+                if (active_measured_observed_) {
+                    accounted_ul_[r.destination] += active_measured_ul_;
+                }
+                active_isolation_quality_ = (uint8_t)IRR_ISOLATION_NONE;
+                inhibitUnconfirmedStopScope();
+                (void)recordTerminal(IRR_OP_OUTCOME_UNCERTAIN, now,
+                                     active_isolation_quality_);
+                phase_ = DeliveryPhase::Done;
+                return WcCommand{};
+            }
+            phase_ = DeliveryPhase::Isolating;
+            noteVcCloseRequested(now);
+            return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+        }
+        return stopPc(r);
     }
 
     case DeliveryPhase::Isolating: {
         const DeliveryRequest &r = active_;
-        if (fb.vc_closed_ack) {
-            accounted_ul_[r.destination] += r.volume_ul;
+        if (pc_started_) {
+            noteMeasuredVolume(fb);
+        }
+        if (fb.pc_fault) {
+            active_pc_fault_ = true;
+            active_dose_complete_ = false;
+        }
+        if (fb.vc_closed_ack && supervisor_.reachable(r.vc_serial)) {
+            if (active_measured_observed_) {
+                accounted_ul_[r.destination] += active_measured_ul_;
+            }
+            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
+            if (pc_started_ && !active_stop_confirmed_) {
+                /* Valve closure does not prove the pump stopped. Keep the
+                 * shared PC scope inhibited until explicit reconciliation. */
+                inhibitUnconfirmedStopScope();
+            }
+            (void)recordTerminal(
+                (active_dose_complete_ && active_stop_confirmed_ &&
+                 !active_pc_fault_)
+                    ? IRR_OP_OUTCOME_SUCCESS
+                    : IRR_OP_OUTCOME_UNCERTAIN,
+                now, active_isolation_quality_);
             phase_ = DeliveryPhase::Done;
             return WcCommand{};
         }
         if (!supervisor_.reachable(r.vc_serial)) {
             /* Uncertain closure: inhibit the destination (SC70). */
+            inhibitDestination(r.destination);
+            phase_ = DeliveryPhase::Aborted;
+            return WcCommand{};
+        }
+        noteVcCloseRequested(now);
+        if (vcCloseWaitExhausted(now)) {
+            /* The VC link is up but closed-position confirmation never arrived:
+             * closure is uncertain, so inhibit and never claim isolation. */
             inhibitDestination(r.destination);
             phase_ = DeliveryPhase::Aborted;
             return WcCommand{};
@@ -446,9 +1125,127 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb)
         phase_ = DeliveryPhase::Idle;
         return WcCommand{};
 
-    case DeliveryPhase::Aborted:
+    case DeliveryPhase::Aborting: {
+        const DeliveryRequest &r = active_;
+        if (pc_started_) {
+            noteMeasuredVolume(fb);
+        }
+        if (fb.pc_fault) {
+            active_pc_fault_ = true;
+            active_dose_complete_ = false;
+        }
+        /* Stop the PC first if it was started. The wait is bounded by the stop
+         * envelope plus one communication round-trip, and a lost PC link ends
+         * it immediately: an unconfirmed pump stop must not prevent VC close. */
+        if (pc_started_ && !active_stop_confirmed_) {
+            if (fb.pc_terminal) {
+                active_stop_confirmed_ = true;
+            } else {
+                notePcStopRequested(now);
+                if (!pcStopWaitExhausted(now)) {
+                    return stopPc(r);
+                }
+            }
+        }
+        /* Then close the VC if this delivery opened one. A closed feedback that
+         * predates the close command is not confirmation. */
+        if (r.vc_serial != 0 && vc_opened_) {
+            const bool close_issued =
+                vc_close_requested_us_ != IRR_TIME_NEVER;
+            if (!close_issued || !fb.vc_closed_ack ||
+                !supervisor_.reachable(r.vc_serial)) {
+                if (!supervisor_.reachable(r.vc_serial)) {
+                    /* Uncertain closure: inhibit the destination (SC70). */
+                    inhibitDestination(r.destination);
+                    phase_ = DeliveryPhase::Aborted;
+                    return WcCommand{};
+                }
+                noteVcCloseRequested(now);
+                if (vcCloseWaitExhausted(now)) {
+                    /* Close confirmation never arrived while the link stayed up:
+                     * closure is uncertain, so inhibit and terminate. */
+                    inhibitDestination(r.destination);
+                    phase_ = DeliveryPhase::Aborted;
+                    return WcCommand{};
+                }
+                return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+            }
+            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
+        }
+        /* Stop may have timed out rather than been confirmed. Do not allow new
+         * work on the shared PC while the pump state is unknown. */
+        if (r.vc_serial == 0 && pc_started_ && active_stop_confirmed_)
+            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+        if (pc_started_ && !active_stop_confirmed_) {
+            inhibitUnconfirmedStopScope();
+        }
+        if (active_dispatch_intent_ && active_measured_observed_) {
+            accounted_ul_[r.destination] += active_measured_ul_;
+        }
+        /* Queued work was cancelled on abort; never report success here. */
+        (void)recordTerminal(active_dispatch_intent_ ? IRR_OP_OUTCOME_UNCERTAIN
+                                                     : IRR_OP_OUTCOME_CANCELLED,
+                             now, active_isolation_quality_);
         phase_ = DeliveryPhase::Idle;
         return WcCommand{};
+    }
+
+    case DeliveryPhase::Aborted: {
+        const DeliveryRequest &r = active_;
+        if (pc_started_) {
+            noteMeasuredVolume(fb);
+        }
+        if (fb.pc_fault) {
+            active_pc_fault_ = true;
+            active_dose_complete_ = false;
+        }
+        /* Abort is not terminal until the commands it issued have been given a
+         * bounded chance to take effect. Jumping straight to Idle after a
+         * PC-loss or VC-loss abort could report an outcome before the pump stop
+         * or valve close was ever observed. */
+        if (pc_started_ && !active_stop_confirmed_) {
+            if (fb.pc_terminal) {
+                active_stop_confirmed_ = true;
+            } else {
+                notePcStopRequested(now);
+                if (!pcStopWaitExhausted(now)) {
+                    return stopPc(r);
+                }
+            }
+        }
+        if (r.vc_serial != 0 && vc_opened_) {
+            const bool close_issued =
+                vc_close_requested_us_ != IRR_TIME_NEVER;
+            if (!close_issued || !fb.vc_closed_ack ||
+                !supervisor_.reachable(r.vc_serial)) {
+                if (!supervisor_.reachable(r.vc_serial)) {
+                    inhibitDestination(r.destination);
+                } else {
+                    noteVcCloseRequested(now);
+                    if (!vcCloseWaitExhausted(now)) {
+                        return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+                    }
+                    /* Close confirmation never arrived while the link stayed
+                     * up: closure is uncertain, so never claim isolation. */
+                    inhibitDestination(r.destination);
+                }
+            } else {
+                active_isolation_quality_ =
+                    (uint8_t)IRR_ISOLATION_HYDRAULIC;
+            }
+        }
+        if (pc_started_ && !active_stop_confirmed_) {
+            inhibitUnconfirmedStopScope();
+        }
+        if (active_dispatch_intent_ && active_measured_observed_) {
+            accounted_ul_[r.destination] += active_measured_ul_;
+        }
+        (void)recordTerminal(active_dispatch_intent_ ? IRR_OP_OUTCOME_UNCERTAIN
+                                                     : IRR_OP_OUTCOME_CANCELLED,
+                             now, active_isolation_quality_);
+        phase_ = DeliveryPhase::Idle;
+        return WcCommand{};
+    }
     }
 
     return WcCommand{};

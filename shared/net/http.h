@@ -10,8 +10,11 @@
  * are either Content-Length or chunked (for SSE). The byte-stream transport
  * makes the same core portable to lwIP; the host uses a POSIX socket adapter.
  *
- * Every response carries permissive CORS headers, and OPTIONS preflight requests
- * are answered without routing, so the browser UIs can call the API cross-origin.
+ * Browser UIs must be served on the API's origin. Mutations reject foreign/null
+ * Origin and cross-site fetch metadata, and require non-simple media types for
+ * bodies. Origin-less JSON/binary and bodyless clients remain supported. Current
+ * adapters are plaintext HTTP, not TLS. This is containment, not
+ * authentication or the complete GP-26 trusted-Host/session-token policy.
  */
 
 #include <stdbool.h>
@@ -28,6 +31,12 @@ extern "C" {
 #define IRR_HTTP_MAX_HEADER_LINE 1024
 #define IRR_HTTP_MAX_BODY 4096
 #define IRR_HTTP_MAX_CONTENT_TYPE 64
+#define IRR_HTTP_MAX_HOST 256
+#define IRR_HTTP_MAX_ORIGIN 512
+#define IRR_HTTP_MAX_HEADERS 32u
+#define IRR_HTTP_MAX_HEADER_BYTES 8192u
+#define IRR_HTTP_MAX_SSE_EVENT 64u
+#define IRR_HTTP_MAX_SSE_DATA 4096u
 
 typedef struct {
     void *ctx;
@@ -43,6 +52,9 @@ typedef struct {
     char query[IRR_HTTP_MAX_QUERY];
     char content_type[IRR_HTTP_MAX_CONTENT_TYPE];
     char accept_encoding[IRR_HTTP_MAX_CONTENT_TYPE];
+    char host[IRR_HTTP_MAX_HOST];
+    char origin[IRR_HTTP_MAX_ORIGIN];
+    char fetch_site[16];
     uint8_t body[IRR_HTTP_MAX_BODY];
     size_t body_len;
     bool body_too_large;
@@ -88,6 +100,14 @@ void irr_http_respond_encoded(irr_http_response_t *resp, int status,
                               const char *content_type, const char *content_encoding,
                               const uint8_t *body, size_t body_len);
 
+/* Streamed Content-Length response: send headers with a known total length,
+ * then append the body with irr_http_respond_body in bounded chunks. Lets a
+ * large asset be served without a full in-memory buffer. */
+void irr_http_respond_begin(irr_http_response_t *resp, int status,
+                            const char *content_type, const char *content_encoding,
+                            size_t content_length);
+void irr_http_respond_body(irr_http_response_t *resp, const uint8_t *data, size_t len);
+
 /* Generic chunked response: begin (headers, chunked), send raw chunks, end.
  * Used by streaming exports so a long result never needs one buffer. */
 void irr_http_chunked_begin(irr_http_response_t *resp, int status,
@@ -97,7 +117,11 @@ void irr_http_chunked_end(irr_http_response_t *resp);
 
 /* SSE response: begin (headers, chunked), then send events, then end. */
 void irr_http_sse_begin(irr_http_response_t *resp);
-void irr_http_sse_send(irr_http_response_t *resp, const char *event, const char *data);
+/* Bounded borrowed spans; no NUL terminators required. Reject invalid lengths,
+ * NUL bytes and event-name line injection before writing. Data line endings
+ * are normalized into SSE data fields. False means invalid input/stream error. */
+bool irr_http_sse_send(irr_http_response_t *resp, const char *event, size_t event_len,
+                       const char *data, size_t data_len);
 void irr_http_sse_end(irr_http_response_t *resp);
 
 /* Convenience: send a fixed JSON body with the JSON content type. */

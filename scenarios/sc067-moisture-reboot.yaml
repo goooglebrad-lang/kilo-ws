@@ -1,5 +1,5 @@
-# SC67 — Reboot during a moisture campaign: the durable reservation and rolling
-# daily limit survive the reboot; no premature repeat.
+# SC67 — Aggregate recovery retains charges; a civil-clock advance does not
+# prove elapsed soak. This is a component restore, not durable media acceptance.
 schema: 1
 id: SC067
 config: default
@@ -28,9 +28,7 @@ actions:
   - at_ms: 20
     type: moist.restore
     reserved_ul: 5000
-    day_index: 0
     state: 1
-    soak_epoch: 0
     doses: 1
   - at_ms: 30
     type: clock.advance
@@ -43,4 +41,4 @@ assertions:
   - kind: finally
     observation: moist.dose_now
     op: eq
-    value: 1
+    value: 0

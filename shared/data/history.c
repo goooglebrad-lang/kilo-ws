@@ -89,6 +89,7 @@ void irr_history_init(irr_history_t *h, irr_media_t *media, uint32_t base_off,
     h->count = 0;
     h->evicted = 0;
     h->gaps = 0;
+    h->wrapped = false;
 }
 
 uint32_t irr_history_recover(irr_history_t *h)
@@ -140,6 +141,9 @@ uint32_t irr_history_recover(irr_history_t *h)
     /* Sequences below the oldest retained sample were evicted (or never
      * written); the lower bound of what remains is min_seq. */
     h->evicted = (min_seq == 0u) ? 0u : min_seq - 1u;
+    /* A wrapped ring is signalled by any eviction, not by count == slot_count:
+     * corruption can reduce the valid count below capacity (F18). */
+    h->wrapped = (h->evicted > 0u) || (max_seq > h->slot_count);
     return count;
 }
 
@@ -192,6 +196,7 @@ int irr_history_append(irr_history_t *h, uint8_t channel, uint8_t flags,
 
     if (evict) {
         h->evicted++;
+        h->wrapped = true;
     } else if (repair) {
         if (h->gaps > 0u) {
             h->gaps--;
@@ -211,7 +216,10 @@ uint32_t irr_history_oldest_slot(const irr_history_t *h)
     if (h->count == 0u) {
         return 0;
     }
-    return (h->count == h->slot_count) ? h->head : 0u;
+    /* A wrapped ring's oldest slot is the next-write head; a non-wrapped ring
+     * starts at slot 0. Do not infer wrap from count == slot_count, which is
+     * wrong after corruption (F18). */
+    return h->wrapped ? h->head : 0u;
 }
 
 int irr_history_read_physical(const irr_history_t *h, uint32_t slot,

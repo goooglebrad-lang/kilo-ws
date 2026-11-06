@@ -26,6 +26,14 @@ No driver stub returns a fabricated success value. Drivers that are not yet
 implemented either do not exist (feature not compiled) or return an explicit
 error; there are no fake-passing HAL calls in the skeletons.
 
+## GP-01 baseline exclusions
+
+| Item | Status | Note |
+| --- | --- | --- |
+| Multi-PC (>1 PC) configuration | REJECTED (baseline) | Simulator extension only; the baseline capability validator must refuse it explicitly, never silently expand scope. |
+| Automatic DST | NOT in first release | Baseline uses valid UTC + configured fixed offset, labelled in the UI (GR-15). |
+| Auto blank-node discovery | NOT REQUIRED | Offline identity programming is the complete path; discovery is bounded unicast over provisioned addresses. |
+
 ## Host toolchain note
 
 The Arm GNU toolchain (gcc-arm-none-eabi 14.2.rel1) was installed to a

@@ -66,17 +66,24 @@ public:
 
     /* WC -> PC delivery commands over the bus (full dose integration). */
     bool applyPcStart(uint32_t serial, uint8_t valve_index, uint64_t volume_ul,
-                      int64_t deadline_us, int64_t permit_us, int64_t now_us);
-    bool applyPcStop(uint32_t serial, int64_t now_us);
-    bool applyPcRenew(uint32_t serial, int64_t permit_us, int64_t now_us);
+                      int64_t deadline_us, int64_t permit_us, int64_t now_us,
+                      uint64_t operation_id);
+    bool applyPcStop(uint32_t serial, uint64_t operation_id, int64_t now_us);
+    bool applyPcRenew(uint32_t serial, uint64_t operation_id,
+                      uint32_t renewal_seq, uint32_t permit_ms,
+                      int64_t now_us);
 
     /* Read the PC's LEVEL sensor over the wire (TELEMETRY). Returns false when
      * the node is absent, the reading is invalid, or the exchange failed. */
     bool readPcLevel(uint32_t serial, int64_t now_us, int64_t *level_ml);
 
-    /* Read the PC core's delivery state for the coordinator feedback loop. */
-    bool pcFeedback(uint32_t serial, bool *terminal, bool *dose_complete,
-                    uint64_t *dose_ul);
+    /* Read the PC core's delivery state for the coordinator feedback loop.
+     * Returns false unless the core is bound to `operation_id`, so stale or
+     * unidentified state cannot advance a newer operation. The dose is usable
+     * only when dose_validity is IRR_VALIDITY_VALID. */
+    bool pcFeedback(uint32_t serial, uint64_t operation_id, bool *terminal,
+                    bool *fault, bool *dose_complete, uint64_t *dose_ul,
+                    irr_validity_t *dose_validity);
 
     /* Read a VC's observed soil moisture (percent) over the wire (TELEMETRY). */
     bool vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct);

@@ -96,9 +96,12 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
 | PC | STM32G030K8 | 46 KiB | 8 KiB | pump/valve arbiter, hydraulics protections |
 | VC | STM32G030F6 | 14 KiB | 8 KiB | valve lease, sensor diagnostics |
 
-`wc_ccu` is currently a non-FreeRTOS memory-region placeholder (Pico SDK boot
-stage 2 + lwIP are deferred to hardware bring-up); the other three link FreeRTOS
-(CM0 port) with the application core called from a task.
+`wc_ccu` links FreeRTOS (RP2350/SMP port), cyw43/lwIP and the real Pico UART
+driver and runs a four-task set (bus master + HTTP + PSU link + storage); the
+HTTP/SSE/PSU/storage tasks are explicit "not wired" placeholders until the
+confirmed pins, media and credentials are brought up (see `docs/blocked-features.md`).
+The other three roles link FreeRTOS (CM0 port) with the application core called
+from a task.
 
 ## 7. Build model
 

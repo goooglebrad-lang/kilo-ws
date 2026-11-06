@@ -11,7 +11,7 @@ actions:
     daily_cap_ul: 15000
     dry_threshold: 300
     wet_threshold: 600
-    soak_minutes: 30
+    soak_minutes: 0 # component target-state fixture; elapsed soak is unit-tested
   - at_ms: 0
     type: moist.window
     window: 1
@@ -27,7 +27,7 @@ actions:
   - at_ms: 100
     type: clock.set
     epoch: 1800
-  - at_ms: 100
+  - at_ms: 50
     type: moist.reading
     reading: 700
     quality: 2

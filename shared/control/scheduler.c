@@ -41,6 +41,48 @@ static int64_t floor_div(int64_t a, int64_t b)
     return q;
 }
 
+static int64_t add_sat(int64_t a, int64_t b)
+{
+    if (b > 0 && a > INT64_MAX - b) {
+        return INT64_MAX;
+    }
+    if (b < 0 && a < INT64_MIN - b) {
+        return INT64_MIN;
+    }
+    return a + b;
+}
+
+static int64_t mul_sat(int64_t a, int64_t b)
+{
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    if (a > 0) {
+        if (b > 0) {
+            return a > INT64_MAX / b ? INT64_MAX : a * b;
+        }
+        return b < INT64_MIN / a ? INT64_MIN : a * b;
+    }
+    if (b > 0) {
+        return a < INT64_MIN / b ? INT64_MIN : a * b;
+    }
+    return b < INT64_MAX / a ? INT64_MAX : a * b;
+}
+
+static int64_t occurrence_for_day(const irr_recurrence_t *r, int64_t day)
+{
+    if (day < 0) {
+        return -1; /* negative epochs are outside the supported domain */
+    }
+    int64_t epoch = mul_sat(day, IRR_SECONDS_PER_DAY);
+    if (!irr_recur_matches_day(r, epoch)) {
+        return -1;
+    }
+    int64_t occ = mul_sat(day, IRR_SECONDS_PER_DAY);
+    occ = add_sat(occ, (int64_t)r->hour * 3600);
+    return add_sat(occ, (int64_t)r->minute * 60);
+}
+
 int64_t irr_calendar_to_epoch(const irr_calendar_t *c)
 {
     int64_t days = days_from_civil((int64_t)c->year, c->month, c->day);
@@ -51,8 +93,16 @@ int64_t irr_calendar_to_epoch(const irr_calendar_t *c)
 
 void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c)
 {
+    if (epoch < 0) {
+        *c = (irr_calendar_t){0};
+        c->valid = false; /* negative epochs are outside the supported domain */
+        return;
+    }
     int64_t days = floor_div(epoch, IRR_SECONDS_PER_DAY);
-    int64_t secs = epoch - days * IRR_SECONDS_PER_DAY;
+    int64_t secs = epoch % IRR_SECONDS_PER_DAY;
+    if (secs < 0) {
+        secs += IRR_SECONDS_PER_DAY;
+    }
 
     int64_t y;
     unsigned m, d;
@@ -100,6 +150,9 @@ int irr_days_in_month(int year, int month)
 
 bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
 {
+    if (epoch < 0) {
+        return false; /* negative epochs are outside the supported domain */
+    }
     int64_t day = day_index(epoch);
     switch (r->kind) {
     case IRR_RECUR_DAILY:
@@ -133,78 +186,196 @@ bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
 
 int64_t irr_recur_occurrence_epoch(const irr_recurrence_t *r, int64_t epoch)
 {
-    if (!irr_recur_matches_day(r, epoch)) {
-        return -1;
-    }
-    return day_index(epoch) * IRR_SECONDS_PER_DAY + (int64_t)r->hour * 3600 +
-           (int64_t)r->minute * 60;
+    return occurrence_for_day(r, day_index(epoch));
 }
 
 void irr_scheduler_init(irr_scheduler_t *s, const irr_recurrence_t *rule)
 {
     s->rule = *rule;
     s->last_claimed_epoch = -1;
+    s->scanned_through_epoch = -1;
+    s->pending_claim_epoch = -1;
     s->missed_count = 0;
+    s->scan_incomplete = false;
+}
+
+static int64_t effective_claim_epoch(const irr_scheduler_t *s)
+{
+    return s->pending_claim_epoch > s->last_claimed_epoch
+               ? s->pending_claim_epoch
+               : s->last_claimed_epoch;
+}
+
+static void coalesce_pending_claim(irr_scheduler_t *s, int64_t scanned_to)
+{
+    if (s->pending_claim_epoch < 0) {
+        return;
+    }
+    int64_t pending_close = add_sat(
+        s->pending_claim_epoch, (int64_t)s->rule.window_minutes * 60);
+    if (pending_close > scanned_to) {
+        return;
+    }
+    if (s->pending_claim_epoch > s->last_claimed_epoch) {
+        s->last_claimed_epoch = s->pending_claim_epoch;
+    }
+    s->pending_claim_epoch = -1;
 }
 
 void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch)
 {
+    /* Restore is monotonic and must not move the scan watermark over an
+     * unscanned interval. A newer claim discovered mid-scan is deferred until
+     * the scan catches up, so misses before it are still counted. */
+    if (last_claimed_epoch < 0 ||
+        last_claimed_epoch <= effective_claim_epoch(s)) {
+        return;
+    }
+    if (s->scanned_through_epoch >= 0 &&
+        last_claimed_epoch > s->scanned_through_epoch) {
+        s->pending_claim_epoch = last_claimed_epoch;
+        return;
+    }
     s->last_claimed_epoch = last_claimed_epoch;
+    if (s->pending_claim_epoch >= 0 &&
+        s->pending_claim_epoch <= s->scanned_through_epoch) {
+        coalesce_pending_claim(s, s->scanned_through_epoch);
+    }
+    if (s->scanned_through_epoch < 0) {
+        s->scanned_through_epoch = last_claimed_epoch;
+        s->scan_incomplete = false;
+    }
 }
 
 void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch)
 {
-    /* Walk occurrences whose window has fully closed without a claim. Bounded
-     * scan so a huge forward jump cannot loop for an unbounded time. */
-    const int64_t kMaxScanDays = 3660;
-
-    int64_t start_epoch = s->last_claimed_epoch;
-    int64_t day = (start_epoch < 0) ? day_index(now_epoch) - kMaxScanDays
-                                    : day_index(start_epoch);
-    if (day < day_index(now_epoch) - kMaxScanDays) {
-        day = day_index(now_epoch) - kMaxScanDays;
+    if (now_epoch < 0) {
+        return; /* negative epochs are outside the supported domain */
+    }
+    /* Walk occurrences whose window has fully closed without a claim. The
+     * scanned-through watermark makes repeated calls at the same time
+     * idempotent (F29). A large forward jump is consumed in bounded slices;
+     * the watermark advances to the last fully covered occurrence close so the
+     * next control tick resumes without discarding or recounting intervals. */
+    int64_t scan_from = s->scanned_through_epoch;
+    if (scan_from < 0) {
+        if (s->last_claimed_epoch >= 0) {
+            scan_from = s->last_claimed_epoch; /* restore: resume from claim */
+        } else {
+            /* Fresh scheduler: establish the watermark at commissioning time
+             * and count nothing. Do not fabricate a decade of pre-commissioning
+             * missed occurrences (GP-07). */
+            s->scanned_through_epoch = now_epoch;
+            s->scan_incomplete = false;
+            return;
+        }
+    }
+    /* Never rewind the scan frontier on a repeated or backward clock step. */
+    if (now_epoch <= scan_from) {
+        return;
     }
 
-    for (int64_t d = day; d <= day_index(now_epoch); d++) {
-        int64_t e = d * IRR_SECONDS_PER_DAY;
-        int64_t occ = irr_recur_occurrence_epoch(&s->rule, e);
+    int64_t window_seconds = (int64_t)s->rule.window_minutes * 60;
+    int64_t lookback_days =
+        (window_seconds + IRR_SECONDS_PER_DAY - 1) / IRR_SECONDS_PER_DAY;
+
+    /* A window opened before midnight may close after the frontier. */
+    int64_t first_day = day_index(scan_from) - lookback_days;
+    int64_t now_day = day_index(now_epoch);
+    int64_t last_day = now_day;
+    int64_t budget = (int64_t)IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE;
+    if (budget < 3) {
+        budget = 3; /* guarantee forward progress for tiny overrides */
+    }
+    if (last_day - first_day >= budget) {
+        last_day = first_day + budget - 1;
+    }
+
+    for (int64_t d = first_day; d <= last_day; d++) {
+        int64_t occ = occurrence_for_day(&s->rule, d);
         if (occ < 0) {
             continue;
         }
-        int64_t close = occ + (int64_t)s->rule.window_minutes * 60;
-        if (occ <= s->last_claimed_epoch) {
-            continue; /* already claimed or before the marker */
+        int64_t close = add_sat(occ, window_seconds);
+        if (occ <= s->last_claimed_epoch ||
+            occ == s->pending_claim_epoch) {
+            continue; /* claimed, or the deferred restored claim */
         }
-        if (close <= now_epoch) {
-            s->missed_count++;
+        if (close > scan_from && close <= now_epoch) {
+            if (s->missed_count < UINT32_MAX) {
+                s->missed_count++;
+            }
         }
     }
+
+    if (last_day >= now_day) {
+        s->scanned_through_epoch = now_epoch;
+        coalesce_pending_claim(s, now_epoch);
+        s->scan_incomplete = false;
+        return;
+    }
+
+    /* All occurrence closes on the processed days are at or before this
+     * bound, and the next day's occurrence cannot close earlier. That keeps
+     * long windows from being counted twice on the resume tick. */
+    int64_t tod = (int64_t)s->rule.hour * 3600 + (int64_t)s->rule.minute * 60;
+    int64_t next_close = mul_sat(last_day + 1, IRR_SECONDS_PER_DAY);
+    next_close = add_sat(next_close, tod);
+    next_close = add_sat(next_close, window_seconds);
+    next_close = add_sat(next_close, -1);
+    if (next_close >= now_epoch) {
+        /* No unprocessed occurrence can have closed by now; the frontier is
+         * complete even if later windows are still open. */
+        s->scanned_through_epoch = now_epoch;
+        coalesce_pending_claim(s, now_epoch);
+        s->scan_incomplete = false;
+        return;
+    }
+    s->scanned_through_epoch = next_close;
+    coalesce_pending_claim(s, next_close);
+    s->scan_incomplete = true;
 }
 
 bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
                        int64_t *occurrence_epoch, int64_t *window_close)
 {
-    /* Check both today's occurrence and yesterday's (a night window may cross
-     * midnight, SC19). */
-    int64_t candidates[2];
-    candidates[0] = irr_recur_occurrence_epoch(&s->rule, now_epoch);
-    candidates[1] = irr_recur_occurrence_epoch(&s->rule,
-                                               now_epoch - IRR_SECONDS_PER_DAY);
+    if (now_epoch < 0) {
+        return false; /* negative epochs are outside the supported domain */
+    }
+    /* Do not claim ahead of a bounded catch-up; the unscanned closed windows
+     * would otherwise be silently skipped by the claim marker. A clock that is
+     * behind the frontier has no unscanned interval ahead of it, so its still
+     * open windows remain eligible. */
+    if (s->scan_incomplete && now_epoch > s->scanned_through_epoch) {
+        return false;
+    }
 
-    for (int i = 0; i < 2; i++) {
-        int64_t occ = candidates[i];
+    int64_t window_seconds = (int64_t)s->rule.window_minutes * 60;
+    int64_t lookback_days =
+        (window_seconds + IRR_SECONDS_PER_DAY - 1) / IRR_SECONDS_PER_DAY;
+    int64_t now_day = day_index(now_epoch);
+
+    /* Check the whole still-open window span oldest first. This covers a night
+     * window crossing midnight (SC19) and windows longer than one day. */
+    for (int64_t back = lookback_days; back >= 0; back--) {
+        int64_t occ = occurrence_for_day(&s->rule, now_day - back);
         if (occ < 0) {
             continue;
         }
-        int64_t close = occ + (int64_t)s->rule.window_minutes * 60;
+        int64_t close = add_sat(occ, window_seconds);
         if (now_epoch < occ) {
             continue; /* not yet due */
         }
         if (now_epoch >= close) {
             continue; /* window closed */
         }
-        if (occ <= s->last_claimed_epoch) {
+        if (occ <= s->last_claimed_epoch ||
+            occ == s->pending_claim_epoch) {
             continue; /* already claimed */
+        }
+        if (s->scanned_through_epoch >= 0 &&
+            close <= s->scanned_through_epoch) {
+            continue; /* already counted as missed before a backward jump */
         }
         if (occurrence_epoch != NULL) {
             *occurrence_epoch = occ;
@@ -219,9 +390,27 @@ bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
 
 bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch)
 {
-    if (occurrence_epoch <= s->last_claimed_epoch) {
+    if (occurrence_epoch < 0) {
+        return false; /* negative epochs are outside the supported domain */
+    }
+    if (occurrence_epoch <= s->last_claimed_epoch ||
+        occurrence_epoch == s->pending_claim_epoch) {
         return false; /* stale/duplicate claim */
     }
+
+    if (occurrence_epoch > s->pending_claim_epoch) {
+        if (s->scanned_through_epoch >= 0 &&
+            occurrence_epoch > s->scanned_through_epoch) {
+            s->pending_claim_epoch = occurrence_epoch;
+            return true; /* keep scanning misses that precede this claim */
+        }
+        s->last_claimed_epoch = occurrence_epoch;
+        s->pending_claim_epoch = -1; /* any older pending claim is superseded */
+        return true;
+    }
+
+    /* Claim older than a deferred newer claim: record it without moving the
+     * scan watermark or replacing the newer pending claim. */
     s->last_claimed_epoch = occurrence_epoch;
     return true;
 }

@@ -21,6 +21,10 @@ static uint32_t get_u32(const uint8_t *p)
 uint16_t irr_revision_blob_pack(uint8_t *out, uint32_t revision, uint8_t armed,
                                 const uint8_t *data, uint8_t len)
 {
+    if (out == NULL || len > IRR_REVISION_DATA_MAX || armed > 1u ||
+        (len != 0u && data == NULL)) {
+        return 0u; /* reject oversized payload instead of overflowing (F21) */
+    }
     put_u32(out, revision);
     out[4] = armed;
     if (len != 0u) {
@@ -33,13 +37,13 @@ bool irr_revision_blob_unpack(const uint8_t *in, uint16_t in_len,
                               uint32_t *revision, uint8_t *armed, uint8_t *data,
                               uint8_t *len)
 {
-    if (in_len < 5u) {
+    if (in == NULL || in_len < 5u || in_len > IRR_CONFIG_MAX_SIZE) {
+        return false;
+    }
+    if (in[4] > 1u) {
         return false;
     }
     uint8_t dlen = (uint8_t)(in_len - 5u);
-    if (dlen > IRR_REVISION_DATA_MAX) {
-        return false;
-    }
     if (revision != NULL) {
         *revision = get_u32(in);
     }
@@ -66,13 +70,19 @@ void irr_revision_init(irr_revision_t *r, irr_config_store_t *store)
     if (irr_config_store_load(store, &version, blob, sizeof(blob), &blen) != 0) {
         return; /* no valid config: unarmed */
     }
-    (void)version;
+    if (version != IRR_REVISION_CONFIG_VERSION) {
+        return; /* unsupported schema cannot establish an armed state */
+    }
     irr_revision_blob_unpack(blob, blen, &r->revision, &r->armed, r->data, &r->len);
 }
 
-void irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
+bool irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
                         const uint8_t *data, uint8_t len)
 {
+    if (r == NULL || len > IRR_REVISION_DATA_MAX || armed > 1u ||
+        (len != 0u && data == NULL)) {
+        return false;
+    }
     r->has_staged = true;
     r->staged_revision = revision;
     r->staged_armed = armed;
@@ -80,6 +90,7 @@ void irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
     if (len != 0u) {
         memcpy(r->staged_data, data, len);
     }
+    return true;
 }
 
 int irr_revision_commit(irr_revision_t *r)
@@ -90,8 +101,11 @@ int irr_revision_commit(irr_revision_t *r)
 
     uint8_t blob[IRR_CONFIG_MAX_SIZE];
     uint16_t blen = irr_revision_blob_pack(blob, r->staged_revision,
-                                           r->staged_armed, r->staged_data,
-                                           r->staged_len);
+                                            r->staged_armed, r->staged_data,
+                                            r->staged_len);
+    if (blen == 0u) {
+        return -1;
+    }
     if (irr_config_store_commit(r->store, IRR_REVISION_CONFIG_VERSION, blob,
                                 blen) != 0) {
         irr_revision_unarm(r);
@@ -122,7 +136,9 @@ bool irr_revision_reconcile(irr_revision_t *r)
     if (irr_config_store_load(r->store, &version, blob, sizeof(blob), &blen) != 0) {
         return false;
     }
-    (void)version;
+    if (version != IRR_REVISION_CONFIG_VERSION) {
+        return false;
+    }
 
     uint32_t revision = 0;
     uint8_t armed = 0;

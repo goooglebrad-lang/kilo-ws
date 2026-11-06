@@ -6,6 +6,16 @@ unless marked as a compile-time bound.
 
 ## Link buffers
 
+GP-05 HTTP increment (2026-11-05): `irr_http_request_t` is 5416 B on the host
+and 5408 B on Cortex-M0+ (compiler symbol-size probes), 784 B more for bounded
+Host/Origin/fetch-site fields. The parser limits headers to 32 / 8192 aggregate
+bytes and retains a 1024-byte line buffer and 4096-byte body bound. SSE validates
+at most 64 event bytes / 4096 data bytes and streams fields without its former
+1024-byte staging array. Current HTTP route handlers are host-only; the context
+must not be placed on the existing 1024-byte target application stack. Explicit
+target storage/stack sizing and nonblocking worker integration remain GP-26/GP-34
+qualification work, not implied by the unchanged firmware sizes.
+
 | Item | Bytes | Source |
 | --- | ---: | --- |
 | Link frame maximum | 41 | `IRR_LINK_FRAME_MAX` = 6 header + 32 codec + 3 CRC |
@@ -47,3 +57,128 @@ from the `pc` image (they were linked only for their self-check calls); that
 trim is the main flash reduction. `vc` keeps `record`/`config_store` because
 `irr_vc_selfcheck` exercises the identity commit path; this is a documented
 compile-level reservation, not an accidental dependency.
+
+## Storage budgets (GP-01, to be proven against CP-01/CP-16)
+
+GP-06 clock-context increment (2026-11-06): each version-1 clock checkpoint is
+76 explicitly encoded payload bytes plus 15 journal framing bytes (91 total).
+Capacity is `floor(region_bytes / 91)` records in an exclusively owned,
+byte-erasable, caller-supplied region. No product partition, write cadence,
+endurance budget, authenticated identity, compaction or rollover is selected.
+Recovery retains configuration/boot/error context but invalidates UTC authority.
+
+Compiler object-size probes measure authority/snapshot/store at 88/88/64 B on the
+host and 88/80/56 B on Cortex-M33 with short enums. `CcuRuntime` is 16928 B host
+and 16240 B Cortex-M33 (+80/+72 B relative to the prior run-guard increment).
+The linked CCU image is 323980 B text / 292660 B BSS (+24/+72 B), retaining 44%
+configured RAM headroom; all firmware gates pass. No heap was added. Target
+startup does not attach clock storage or real RTC/NTP, so dead-stripped ports
+and unexercised callback/stack/I/O paths are not a complete product budget or a
+bounded STOP-latency qualification. Those remain integration/measurement work.
+
+GP-11 run-guard increment (2026-11-06): an explicit first run adds one
+17-payload/32-framed-byte BOOT_RUN_GUARD after the 32-byte identity marker.
+ADMIT/intent/result transactions remain 203 bytes. There is no clean-close or
+generation-compaction path until complete essential state can be checkpointed.
+Guard ownership is RAM-only after durable publication and is never restored by
+cold replay or media-pointer matching.
+
+Native store probes are 1768 B host / 1696 B Cortex-M0+ (+16 each); runtime
+16848/16168 B (+16 each). No heap was added. CCU links at 323,956 B text (+192 B)
+/ 292,588 B BSS (+16 B), retaining 44% configured RAM headroom. All image gates
+pass; stack high-water, I/O/abort latency and physical isolation remain unqualified.
+Other authorities, rollback/high-water and actual authority storage remain open.
+
+GP-11 identity increment (2026-11-05): the first-record identity marker is
+17 payload / 32 framed bytes, paid once per explicitly provisioned journal.
+ADMIT/intent/terminal remain 110/33/60 framed bytes (203 per complete operation).
+No full-region RAM copy, heap allocation or automatic destructive format is added.
+The generic append can prepare its already-verified blank record range.
+
+Native store probes measure 1752 B host / 1680 B Cortex-M0+, +16 B each;
+CcuRuntime 16832/16152 B, +40 B each. CCU links at 323,764 B text (+216 B) /
+292,572 B BSS (+40 B), retaining 44% configured RAM headroom. All image gates
+pass. The independent authority's actual durable footprint/driver is not yet
+installed, and target stack high-water, recovery latency and real media geometry
+remain unqualified. An identifier is not a monotonic rollback barrier.
+
+GP-11/GP-18 boot-safety increment (2026-11-05): at most eight retained targets
+are snapshotted before classification writes. Native CcuRuntime is 16792 B host
+/ 16112 B Cortex-M0+, +568 B on each ABI; store remains 1736/1664 B. No heap or
+new media format was added. Snapshot/phase scans are bounded by eight targets;
+logical routing checks scan at most 40 inventory entries. Existing software
+stop/close bounds are reused, not claimed as measured hardware timings.
+
+CCU links at 323,548 B text / 292,532 B BSS, +1,568/+568 B over the prior
+increment, retaining 44% configured RAM headroom. All four image gates pass.
+Actual stack high-water, recovery I/O latency, driver submission/completion,
+session/ACK freshness and physical isolation remain unqualified. Attempt
+exhaustion does not release the persistent uncertainty latch.
+
+GP-11/GP-21 recovery increment (2026-11-05): terminal v3 uses 45 payload / 60 framed
+bytes, including the store-derived unclean-recovery marker. ADMIT/intent remain
+95/110 and 18/33, so complete transactions require 203 bytes. Legacy terminal
+history is retained conservatively. Compaction must preserve the full-journal
+latch; it is not enough to retain recent operation snapshots. Lost/erased media
+still needs an independent provisioned identity and cannot be treated as recovery.
+
+CCU links at 321,980 B text / 291,964 B BSS (44% configured RAM headroom).
+No new heap allocation; target stack depth, recovery latency, real media timing
+and physical isolation remain unqualified. Prior increment sizes below are
+historical observations, not the latest image footprint.
+
+GP-09/GP-11/GP-18 durable-binding increment (2026-11-05): ADMIT v2 uses a 95-byte
+payload / 110-byte framed journal record, versus the v1 62/77-byte format. Intent
+and terminal remain 33 and 59 framed bytes, so a complete three-record operation
+requires 202 bytes before any future checkpoint/compaction overhead. Positive
+reservation evidence is not a shared-budget barrier; runtime currently records
+zero. V1 recovery and legitimate mixed histories remain supported.
+
+Compiler probes report native admission context 96 B and zone binding 24 B on
+host and Cortex-M0+; store 1736/1664 B and CcuRuntime 16224/15544 B respectively.
+These are RAM sizes, not raw media formats. Commissioned binding lookup and
+replacement scan at most 36 zones; no heap was added. CCU links at 321,620 B text
+/ 291,964 B BSS, +2,168/+1,328 B from the previous moisture increment, with 44%
+configured RAM headroom. All four image gates pass; target stack high-water,
+full-tick latency, real durable media and commissioned timing remain unqualified.
+
+GP-08 timing-policy increment (2026-11-05): `irr_moisture_t` is 80 B on host and
+Cortex-M0+ (compiler probes), with one conservative aggregate bucket and no heap.
+Loop scans remain bounded by 36 entries. Pending tracking is an additional
+bounded scan; a recurrence gate uses the scheduler predicate's maximum 47 day
+slots for the uint16-minute window domain. Target full-tick latency is not yet
+measured. CCU links at 319,452 B text (+600 B) / 290,636 B BSS (unchanged), passing
+the configured RAM/flash gates. Durable policy encoding/storage and commissioned
+sample age/response limits remain unqualified; these RAM structs are not a
+persisted media format.
+
+GP-12 component sizing (2026-11-05): the new RAM-only `irr_budget_t` uses 824 B
+per context, measured by host and Cortex-M0+ compiler object-size probes. It has
+16 shared reservation/debit slots and no heap. Each API scans a fixed maximum
+of 16 slots; elapsed target execution time is not yet measured. CCU compiles
+the module but does not allocate or call a production context, so linker
+garbage collection leaves the image footprint unchanged. PC runtime integration,
+durable encoded records, campaign state and stack headroom remain unqualified;
+the struct size is not a storage-format size or evidence that GP-12 is complete.
+
+Initial software storage budgets, pending physical-layout assignment against
+CP-01/CP-16. Eight start slots is a declared product-capacity bound, not an
+irrigation safety value. Every encoder must define exact offsets/lengths and
+reject overflow.
+
+| Record | Max encoded size |
+| --- | ---: |
+| Zone record (incl. envelope) | 256 B |
+| Explicit start slots per zone | 8 |
+| Essential operation record | 256 B |
+| Redundant region manifest | 512 B |
+| WC zone bank (36 zones x 256 B) | 9,216 B + bank metadata |
+| Two generations of the zone bank | >= 18,432 B |
+
+`IRR_RECORD_MAX_PAYLOAD` (used by VC) is **not** enlarged to fit WC records;
+larger WC configuration/operation records use dedicated bounded encoders whose
+encoded sizes are derived from field budgets, not a nominal 128-byte struct.
+GP-09/GP-10 must produce an exact region ledger for both generations (journal,
+checkpoint, live debit, update staging, history). If actual media cannot fit the
+approved profile, the software limits are revised explicitly at the capacity
+gate rather than shrinking a safety record.

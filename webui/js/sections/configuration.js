@@ -94,15 +94,29 @@ function renderProvisioning(el, info) {
   passLabel.appendChild(pass);
   el.appendChild(passLabel);
 
+  const clearLabel = document.createElement("label");
+  const clear = document.createElement("input");
+  clear.type = "checkbox";
+  clearLabel.appendChild(clear);
+  clearLabel.appendChild(document.createTextNode(t("config_wifi_clear_pass")));
+  el.appendChild(clearLabel);
+  const warning = document.createElement("p");
+  warning.setAttribute("role", "alert");
+  el.appendChild(warning);
+
   const save = document.createElement("button");
   save.type = "button";
   save.textContent = t("config_wifi_save");
   save.addEventListener("click", async () => {
+    if (clear.checked && pass.value) {
+      warning.textContent = t("config_wifi_clear_conflict");
+      return;
+    }
+    warning.textContent = "";
     try {
-      await postJson("/config/network", {
-        ssid: ssid.value,
-        passphrase: pass.value,
-      });
+      const patch = { ssid: ssid.value };
+      if (clear.checked || pass.value) patch.passphrase = pass.value;
+      await postJson("/config/network", patch);
       await loadConfiguration();
     } catch (e) {
       report(e);

@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define IRR_DISCOVERY_MAX_DEVICES 32u
+#define IRR_DISCOVERY_MAX_DEVICES 33u /* 1 PC + 32 VCs (F34) */
 
 typedef enum {
     IRR_DISCOVERY_OK = 0,

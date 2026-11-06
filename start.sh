@@ -21,7 +21,9 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
-"$BIN" --wc-port "$WC_PORT" --sim-port "$SIM_PORT" > "$RUN_DIR/$NAME.log" 2>&1 &
+"$BIN" --wc-port "$WC_PORT" --sim-port "$SIM_PORT" \
+    --persist "$RUN_DIR/wc_state.json" \
+    > "$RUN_DIR/$NAME.log" 2>&1 &
 echo $! > "$RUN_DIR/$NAME.pid"
 sleep 0.4
 if ! kill -0 "$(cat "$RUN_DIR/$NAME.pid")" 2>/dev/null; then

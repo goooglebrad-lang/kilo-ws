@@ -26,7 +26,8 @@ port_signal() {
     fi
 }
 
-# 1) Graceful SIGTERM: tracked pid file first, then the port listeners.
+# 1) Graceful SIGTERM: tracked pid file first, then the port listeners. Give
+# the server time to flush its durable state (F44) before the hard kill.
 if [ -f "$RUN_DIR/$NAME.pid" ]; then
     pid="$(cat "$RUN_DIR/$NAME.pid" 2>/dev/null || true)"
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
@@ -34,7 +35,7 @@ fi
 port_signal TERM "$WC_PORT"
 port_signal TERM "$SIM_PORT"
 
-sleep 0.4
+sleep 2
 
 # 2) Hard SIGKILL for anything that survived.
 port_signal KILL "$WC_PORT"

@@ -75,8 +75,8 @@ and the owning PC's line outlet. The WC host model's physical/observed fields
 `VcOpen`/`VcClose`/`PcStart` over the bus; its run state is exposed via
 `/watering/status`. Watering is **autonomous**: the loop is driven by the tick
 (both on the CCU firmware and in the simulator), never by a web client — the web
-UI only configures and observes. Open `webui/index.html` in a browser (via
-`file://`), or query directly:
+UI only configures and observes. Open `http://127.0.0.1:8080/` in a browser,
+or query directly:
 
 ```sh
 curl http://127.0.0.1:8080/api/v1/status
@@ -140,13 +140,14 @@ All mutations are `POST` and identifiers ride in the JSON body or query string
 ```
 
 Serves the host-only simulator routes and the `testui/` page on port 8081 (the
-same process also serves the WC `webui/` on 8080). Open `testui/index.html` in a
-browser (via `file://`), or query directly:
+same process also serves the WC `webui/` on 8080). Open `http://127.0.0.1:8081/`
+in a browser, or query directly:
 
 ```sh
 curl http://127.0.0.1:8081/api/v1/world
 curl http://127.0.0.1:8081/api/v1/topology
-curl -X POST http://127.0.0.1:8081/api/v1/topology/pc -d '{"pc":1,"pump_on":true}'
+curl -X POST http://127.0.0.1:8081/api/v1/topology/pc \
+  -H 'Content-Type: application/json' -d '{"pc":1,"pump_on":true}'
 ```
 
 The two listeners (8080 vs 8081) share one process and one in-memory topology.
@@ -168,9 +169,13 @@ by the `POST /api/v1/topology/save` and `/load` routes. The legacy ground-truth
 (`/world`), numeric fault-injection (`/faults`), execution-control (`/control`),
 engine and scenario routes remain unchanged.
 
-Both listeners emit permissive CORS headers (`Access-Control-Allow-Origin: *`) and
-answer `OPTIONS` preflight, so the static `webui/` and `testui/` pages can be
-opened directly (via `file://`) and call the APIs cross-origin.
+Both UIs use relative API URLs and must be served from their own listener;
+`file://` and cross-origin mutation access are deliberately unsupported. The
+server rejects foreign/null origins, cross-site fetch metadata and browser-simple
+body media types before mutation routing. JSON and binary clients without Origin,
+and existing bodyless command clients, remain supported. Wildcard CORS has been
+removed. This is local containment, not authentication: trusted-Host/session-token
+policy and nonblocking I/O remain GP-26 work. Listeners remain loopback-only.
 
 ## Build instructions
 

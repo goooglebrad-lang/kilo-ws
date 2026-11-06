@@ -129,6 +129,41 @@ static void test_ccu_loss_grace_expiry(void)
     TEST_ASSERT_EQUAL_INT((int)Indicator::Off, (int)out.indicator);
     TEST_ASSERT_FALSE(out.ccu_boot_enable);
     TEST_ASSERT_FALSE(out.fault_latched); /* controlled, not latched */
+    /* F35: grace expiry must actually withdraw the gated rails. */
+    for (int i = 0; i < kRailCount; i++) {
+        TEST_ASSERT_FALSE(out.rail_enabled[i]);
+    }
+}
+
+static void test_ccu_loss_shutdown_does_not_cycle(void)
+{
+    /* F35: after grace expiry the PSU must not auto-cycle back through
+     * RailsUp on the next tick, even if the heartbeat recovers. */
+    PsuController c;
+    c.reset();
+    PsuInputs in = good_inputs();
+    PsuOutputs out;
+    c.step(in, out);
+    c.step(in, out); /* On */
+
+    in.ccu_heartbeat_ok = false;
+    in.now_us = 1000;
+    c.step(in, out); /* start grace */
+
+    in.now_us = PsuController::kCcuLossGraceUs + 1000;
+    c.step(in, out); /* grace expiry -> inhibited */
+    for (int i = 0; i < kRailCount; i++) {
+        TEST_ASSERT_FALSE(out.rail_enabled[i]);
+    }
+
+    /* A later tick with a restored heartbeat must not re-raise rails. */
+    in.ccu_heartbeat_ok = true;
+    in.now_us = PsuController::kCcuLossGraceUs + 1000000;
+    c.step(in, out);
+    for (int i = 0; i < kRailCount; i++) {
+        TEST_ASSERT_FALSE(out.rail_enabled[i]);
+    }
+    TEST_ASSERT_FALSE(out.ccu_boot_enable);
 }
 
 static void test_mains_to_battery(void)
@@ -229,6 +264,7 @@ int main(void)
     RUN_TEST(test_unavailable_feedback);
     RUN_TEST(test_ccu_reset_psu_alive);
     RUN_TEST(test_ccu_loss_grace_expiry);
+    RUN_TEST(test_ccu_loss_shutdown_does_not_cycle);
     RUN_TEST(test_mains_to_battery);
     RUN_TEST(test_critical_temperature);
     RUN_TEST(test_shutdown_preserves_external_pc);

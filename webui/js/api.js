@@ -1,6 +1,7 @@
-/* API base and fetch helpers (plain globals; loaded before sections). */
-
-const API = "http://127.0.0.1:8080/api/v1";
+/* API base and fetch helpers (plain globals; loaded before sections).
+ * Relative (same-origin) URL: the UI is served by the same WC listener as the
+ * API, so a phone/tablet reaching the host calls the host, not itself. */
+const API = "/api/v1";
 
 async function getJson(path) {
   const r = await fetch(API + path);

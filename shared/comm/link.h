@@ -31,7 +31,9 @@ extern "C" {
 #define IRR_LINK_ADDR_BROADCAST 0xFFu
 #define IRR_LINK_ADDR_MASTER 0x00u
 #define IRR_LINK_ADDR_MIN 1u
-#define IRR_LINK_ADDR_MAX 32u
+/* Downstream node addresses cover 1 PC + 32 VCs (33 nodes), excluding the
+ * master (0x00) and broadcast (0xFF) sentinels (F34). */
+#define IRR_LINK_ADDR_MAX 33u
 
 #define IRR_LINK_HEADER_SIZE 6u
 #define IRR_LINK_CRC_SIZE 3u

@@ -166,7 +166,7 @@ struct Action {
     int64_t permit_us = 0;   /* permit expiry */
 
     /* PcRenew */
-    int64_t renew_us = 0;    /* new permit expiry */
+    int64_t renew_us = 0;    /* relative permit duration from the action */
 
     /* VcCommand / VcReset */
     std::string vc;          /* device id (fixture) */
@@ -226,11 +226,9 @@ struct Action {
 
     /* Scheduler/moisture restore, calibration, local UI */
     std::string field;           /* CalSet / UiSet field name */
-    int64_t reserved_ul = 0;     /* MoistRestore: reserved today */
-    int64_t day_index = 0;       /* MoistRestore: reserved day index */
+    int64_t reserved_ul = 0;     /* MoistRestore: retained rolling charges */
     int64_t state = 0;           /* MoistRestore: moisture state */
-    int64_t soak_epoch = 0;      /* MoistRestore: soak start epoch */
-    int64_t doses = 0;           /* MoistRestore: doses today */
+    int64_t doses = 0;           /* MoistRestore: retained dose count */
 
     /* Boot integrity / check-run */
     int64_t id = 0;              /* check id */

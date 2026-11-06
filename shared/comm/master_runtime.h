@@ -39,6 +39,23 @@ typedef struct {
     uint32_t rx_messages;
 } irr_master_t;
 
+typedef enum {
+    IRR_MASTER_TX_OK = 0,
+    IRR_MASTER_TX_BUSY = 1,
+    IRR_MASTER_TX_PACK_FAILED = 2,
+    IRR_MASTER_TX_REJECTED = 3,
+    IRR_MASTER_TX_PARTIAL = 4
+} irr_master_tx_result_t;
+
+/* Receive metadata for exact request/response correlation. Nodes echo the
+ * request's session/sequence on their response frame (node_runtime.c). */
+typedef struct {
+    irr_link_addr_t dst;
+    irr_link_addr_t src;
+    uint16_t session;
+    uint16_t seq;
+} irr_master_rx_meta_t;
+
 void irr_master_init(irr_master_t *m, const irr_byte_link_t *link,
                      irr_link_addr_t addr);
 
@@ -49,6 +66,32 @@ bool irr_master_send(irr_master_t *m, irr_link_addr_t dst, irr_msg_type_t type);
 bool irr_master_send_msg(irr_master_t *m, irr_link_addr_t dst,
                          const irr_msg_t *msg);
 
+/* Send variants that report the exact frame token assigned on success. On
+ * failure no token is reported. */
+bool irr_master_send_msg_token(irr_master_t *m, irr_link_addr_t dst,
+                               const irr_msg_t *msg, uint16_t *session,
+                               uint16_t *seq);
+
+/* Retransmit with an existing session/sequence token. Does not advance the
+ * master's tx sequence, so a retry is byte-identical at the link header and
+ * the node can deduplicate it as the same transaction. */
+bool irr_master_send_msg_token_exact(irr_master_t *m, irr_link_addr_t dst,
+                                     const irr_msg_t *msg, uint16_t session,
+                                     uint16_t seq);
+
+/* Status-returning variants distinguish "wire busy" and "frame not accepted"
+ * from a partial write, where some bytes may already have reached the wire. */
+irr_master_tx_result_t irr_master_send_msg_token_status(
+    irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
+    uint16_t *session, uint16_t *seq);
+irr_master_tx_result_t irr_master_send_msg_token_exact_status(
+    irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
+    uint16_t session, uint16_t seq);
+
+bool irr_master_send_token(irr_master_t *m, irr_link_addr_t dst,
+                           irr_msg_type_t type, uint16_t *session,
+                           uint16_t *seq);
+
 /* Drain RX; when a complete frame arrives, unpack it into *out and return true. */
 bool irr_master_receive(irr_master_t *m, irr_msg_t *out);
 
@@ -56,6 +99,10 @@ bool irr_master_receive(irr_master_t *m, irr_msg_t *out);
  * discovery to learn a responder's bus address). `src` may be NULL. */
 bool irr_master_receive_from(irr_master_t *m, irr_msg_t *out,
                              irr_link_addr_t *src);
+
+/* Receive with source/session/sequence metadata. `meta` may be NULL. */
+bool irr_master_receive_meta(irr_master_t *m, irr_msg_t *out,
+                             irr_master_rx_meta_t *meta);
 
 #ifdef __cplusplus
 }

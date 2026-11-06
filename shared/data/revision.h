@@ -45,7 +45,8 @@ bool irr_revision_blob_unpack(const uint8_t *in, uint16_t in_len,
 /* Recover the store and load the active configuration; unarmed on failure. */
 void irr_revision_init(irr_revision_t *r, irr_config_store_t *store);
 
-void irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
+/* Reject invalid/oversized input without changing active or staged state. */
+bool irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
                         const uint8_t *data, uint8_t len);
 
 /* Commit the staged revision, then reconcile; unarm on failure. */

@@ -158,6 +158,90 @@ static void test_renewal_at_expiry_rejected(void)
     TEST_ASSERT_FALSE(out.pump_on);
 }
 
+static void test_relative_renewal_clamps_to_run_deadline(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 100000;
+    o.deadline = 30000000;    /* original local run deadline: 30 s */
+    o.permit_expiry = 5000000; /* initial permit: 5 s */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 42u, 0));
+
+    /* A relative renewal may not extend the run past its original deadline. */
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42u, 1u, 100000000, 1000000));
+    TEST_ASSERT_EQUAL_INT64(30000000, pc.order.permit_expiry);
+
+    /* A shorter fresh renewal cannot shorten an accepted expiry. */
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42u, 2u, 2000000, 2000000));
+    TEST_ASSERT_EQUAL_INT64(30000000, pc.order.permit_expiry);
+
+    /* Stale/mismatched operation IDs never touch the active permit. */
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 41u, 3u, 10000000, 3000000));
+    TEST_ASSERT_EQUAL_INT64(30000000, pc.order.permit_expiry);
+
+    /* Operation-scoped stop: a stale ID must not stop the newer operation. */
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 41u, 4000000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+    TEST_ASSERT_TRUE(irr_pc_stop_op(&pc, 42u, 4000000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, pc.state);
+}
+
+static void test_relative_renewal_from_unrelated_clock_origin(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    const irr_time_us origin = 7000000000000LL; /* unrelated node boot epoch */
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 100000;
+    o.deadline = origin + 30000000;
+    o.permit_expiry = origin + 5000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 7u, origin));
+
+    /* The duration is measured from this node's receipt time, not shared
+     * wall-clock microseconds from the master. */
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 7u, 1u, 10000000,
+                                     origin + 1000000));
+    TEST_ASSERT_EQUAL_INT64(origin + 11000000, pc.order.permit_expiry);
+}
+
+static void test_duplicate_and_stale_renewal_sequences_are_fenced(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 100000;
+    o.deadline = 30000000;    /* 30 s */
+    o.permit_expiry = 5000000; /* 5 s */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 42u, 0));
+
+    /* Fresh renewal: accepted relative to local receipt. */
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42u, 1u, 10000000, 1000000));
+    const irr_time_us accepted = 11000000;
+    TEST_ASSERT_EQUAL_INT64(accepted, pc.order.permit_expiry);
+
+    /* Delayed retransmission of the same transaction must not extend it. */
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42u, 1u, 10000000, 2000000));
+    TEST_ASSERT_EQUAL_INT64(accepted, pc.order.permit_expiry);
+
+    /* An older sequence is stale and cannot change the permit. */
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42u, 0u, 10000000, 3000000));
+    TEST_ASSERT_EQUAL_INT64(accepted, pc.order.permit_expiry);
+
+    /* A genuinely new transaction still extends the permit. */
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42u, 2u, 10000000, 3000000));
+    TEST_ASSERT_EQUAL_INT64(13000000, pc.order.permit_expiry);
+}
+
 static void test_reserve_pump_once_preserves_dose(void)
 {
     irr_pc_t pc;
@@ -619,12 +703,703 @@ static void test_normal_dose_closed_loop(void)
     TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, sys.mass_balance_residual());
 }
 
+static void test_valve_index_validated_and_reported(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    /* Out-of-range outlet must be rejected, never aliased to outlet 0 (F10). */
+    irr_pc_order_t o;
+    o.valve_index = IRR_PC_VALVE_COUNT; /* 4: invalid */
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_FALSE(irr_pc_start(&pc, &o, 0));
+
+    /* A valid outlet is reported back so the actuator drives it specifically. */
+    o.valve_index = 2;
+    TEST_ASSERT_TRUE(irr_pc_start(&pc, &o, 0));
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in = base(PRIME_US);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_UINT8(2, out.valve_index);
+}
+
+static void complete_clean_dose(irr_pc_t *pc, irr_pc_order_t *o,
+                                irr_operation_id_t id)
+{
+    const uint64_t base_pulses = pc->lifetime_pulses;
+
+    TEST_ASSERT_TRUE(irr_pc_start_op(pc, o, id, 0));
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in;
+    advance_prime(pc, &out);
+    for (int i = 0; i < 10; i++) {
+        in = base(PRIME_US + (i + 1) * 1000);
+        in.flow_pulses = base_pulses + (uint64_t)(i + 1);
+        irr_pc_step(pc, &in, &out);
+    }
+    in = base(PRIME_US + 10 * 1000 + COAST_US);
+    in.flow_pulses = base_pulses + 10u;
+    in.flow_lps = mk(0, -3, IRR_QUALITY_VALID);
+    irr_pc_step(pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc->state);
+    TEST_ASSERT_TRUE(pc->dose_complete);
+    TEST_ASSERT_TRUE(pc->stop_verified);
+}
+
+static void test_operation_id_idempotent_replay(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 1u, 0));
+    irr_pc_outputs_t out;
+    advance_prime(&pc, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_DELIVERING, out.state);
+
+    /* A replayed START of the active operation is idempotent: accepted without
+     * resetting the meter or expiry (F02). */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 1u, PRIME_US + 1000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_DELIVERING, pc.state);
+
+    /* A different operation while active is rejected (F02). */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 2u, PRIME_US + 1000));
+}
+
+static void test_operation_fencing_rearm(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+
+    complete_clean_dose(&pc, &o, 1u);
+
+    /* A replay of the completed operation stays fenced (F28). */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 1u, COAST_US + 1));
+
+    /* A distinct newer operation re-arms without a blanket reset (F28). */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 2u, COAST_US + 1));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+}
+
+static void test_prior_operation_replay_fenced_after_newer_admission(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+
+    const irr_time_us t = 5000000;
+    complete_clean_dose(&pc, &o, 1u);
+    complete_clean_dose(&pc, &o, 2u);
+
+    /* Operations 1 and 2 completed cleanly. A delayed replay of either is
+     * stale once the newer ID has been admitted (F28). */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 1u, t));
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 2u, t));
+
+    /* A strictly newer ID re-arms normally. */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 3u, t));
+    const irr_time_us accepted_permit = pc.order.permit_expiry;
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+
+    /* Its duplicate is idempotent and cannot reset the accepted expiry. */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 3u, t + 1000));
+    TEST_ASSERT_EQUAL_INT64(accepted_permit, pc.order.permit_expiry);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+
+    /* A newer ID cannot overlap the still-active operation. */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 4u, t + 1000));
+
+    /* A local re-arm cannot cancel live actuation. */
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, t + 2000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+
+    /* Stop cleanly (verified cessation of flow) so the terminal fence can be
+     * re-armed without inventing target completion. */
+    TEST_ASSERT_TRUE(irr_pc_stop_op(&pc, 3u, t + 2000));
+    irr_pc_inputs_t in = base(t + 2000 + COAST_US);
+    in.flow_pulses = pc.flow_pulses_prev;
+    in.flow_lps = mk(0, -3, IRR_QUALITY_VALID);
+    irr_pc_outputs_t out;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_TRUE(pc.stop_verified);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, t + 3000));
+
+    /* A local output re-arm is not a new power session: stale IDs remain
+     * fenced until a strictly newer ID is admitted. */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 1u, t + 3000));
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 2u, t + 3000));
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 3u, t + 3000));
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 4u, t + 3000));
+}
+
+static void test_operation_id_invalid_and_wrap_fenced(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+
+    const irr_time_us t = 5000000;
+    complete_clean_dose(&pc, &o, 1u);
+
+    /* The reserved ID 0 is not an identified operation and cannot revive a
+     * terminal operation. */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, IRR_OPERATION_ID_NONE, t));
+
+    irr_pc_reset(&pc, t + 1000);
+    /* After an identified admission, the legacy/unidentified path cannot be
+     * used to bypass the admission high-water mark. */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, IRR_OPERATION_ID_NONE, t + 2000));
+
+    /* Admit the highest 64-bit ID, then prove that a wrapped low ID is treated
+     * as non-increasing stale work, not as a fresh operation. An active
+     * operation cannot be re-armed away by reset. */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, UINT64_MAX, t + 2000));
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, t + 2500));
+    TEST_ASSERT_TRUE(irr_pc_stop_op(&pc, UINT64_MAX, t + 2500));
+    irr_pc_inputs_t in = base(t + 2500 + COAST_US);
+    in.flow_pulses = pc.flow_pulses_prev;
+    in.flow_lps = mk(0, -3, IRR_QUALITY_VALID);
+    irr_pc_outputs_t out;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_TRUE(pc.stop_verified);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, t + 3000));
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 1u, t + 4000));
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, UINT64_MAX, t + 4000));
+}
+
+
+static void test_measured_dose_reports_explicit_validity(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    uint64_t dose = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_UNKNOWN,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 7u, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in;
+    advance_prime(&pc, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(0u, dose);
+
+    in = base(PRIME_US + 1000);
+    in.flow_pulses = 4;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(2000u, dose);
+
+    /* The flow path is no longer qualified: never expose the partial total as
+     * a valid measurement, and use the unknown sentinel instead of zero. */
+    in = base(PRIME_US + 2000);
+    in.flow_pulses = 4;
+    in.flow_sensor_ok = false;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+
+    /* A later healthy sample cannot restore validity for the faulted
+     * operation once its result has been latched. */
+    in = base(PRIME_US + 3000);
+    in.flow_pulses = 4;
+    in.flow_sensor_ok = true;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+
+    /* A re-arm preserves the latched (invalid) terminal measurement as
+     * evidence instead of silently clearing it to a fresh unknown. */
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, PRIME_US + 4000));
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+
+    /* The next operation clears the terminal evidence. */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 8u, PRIME_US + 5000));
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_UNKNOWN,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+}
+
+static void test_measured_dose_retained_after_clean_terminal(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    irr_pc_reset(&pc, 0);
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    complete_clean_dose(&pc, &o, 9u);
+
+    uint64_t dose = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(5000u, dose);
+
+    /* Post-terminal flow samples cannot invalidate the latched result. */
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in = base(PRIME_US + 100 * 1000);
+    in.flow_pulses = 10;
+    in.flow_sensor_ok = false;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(5000u, dose);
+
+    /* A new operation starts with no carried validity. */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 10u, 5000000));
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_UNKNOWN,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+
+    in = base(5001000);
+    in.flow_pulses = 10;
+    in.flow_sensor_ok = true;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(0u, dose);
+
+    in = base(5002000);
+    in.flow_pulses = 10;
+    in.flow_sensor_ok = false;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+}
+
+static void test_idle_stop_does_not_fabricate_unverified_terminal(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    /* No active order: STOP is a no-op, not an unverified terminal state. */
+    irr_pc_stop(&pc, 0);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_IDLE, pc.state);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+}
+
+static void test_reset_refuses_active_watering(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 100000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 11u, 0));
+
+    irr_pc_outputs_t out;
+    advance_prime(&pc, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_DELIVERING, out.state);
+
+    /* A blanket re-arm must not cancel live watering. */
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, PRIME_US + 1000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_DELIVERING, pc.state);
+    TEST_ASSERT_TRUE(pc.order_active);
+    TEST_ASSERT_EQUAL_UINT64(11u, pc.active_operation_id);
+
+    /* Actuation continues; the rejected reset did not disturb any output. */
+    irr_pc_inputs_t in = base(PRIME_US + 2000);
+    in.flow_pulses = 1;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_DELIVERING, out.state);
+    TEST_ASSERT_TRUE(out.pump_on);
+    TEST_ASSERT_TRUE(out.valve_open);
+}
+
+static void test_reset_refuses_leak_resource_lockout(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 21u, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in;
+    advance_prime(&pc, &out);
+    for (int i = 0; i < 10; i++) {
+        in = base(PRIME_US + (i + 1) * 1000);
+        in.flow_pulses = (uint64_t)(i + 1);
+        irr_pc_step(&pc, &in, &out);
+    }
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, out.state);
+
+    /* Sustained post-stop flow latches LEAK + resource lockout. */
+    in = base(PRIME_US + 10 * 1000 + COAST_US);
+    in.flow_pulses = 10;
+    in.flow_lps = mk(500, -3, IRR_QUALITY_VALID);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_LEAK, out.fault);
+    TEST_ASSERT_TRUE(out.resource_locked);
+    TEST_ASSERT_TRUE(pc.resource_locked);
+
+    /* No hardware evidence reaches this API, so the lockout must survive. */
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, PRIME_US + 20000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_LEAK, pc.fault);
+    TEST_ASSERT_TRUE(pc.resource_locked);
+
+    /* A later unrelated fault must not launder the leak lockout into a
+     * clearable ordinary fault. */
+    in = base(PRIME_US + 20000);
+    in.flow_pulses = 10;
+    in.enclosure_wet = true;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_WET, out.fault);
+    TEST_ASSERT_TRUE(out.resource_locked);
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, PRIME_US + 25000));
+
+    /* It stays latched across later evaluations too. */
+    in = base(PRIME_US + 30000);
+    in.flow_pulses = 10;
+    in.flow_lps = mk(0, -3, IRR_QUALITY_VALID);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, out.state);
+    TEST_ASSERT_TRUE(out.resource_locked);
+}
+
+static void test_reset_refuses_isolation_manual_intervention(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 100000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 22u, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in = base(0);
+    in.standalone_mode = true;
+    in.isolation_available = false;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_ISOLATION, out.fault);
+    TEST_ASSERT_TRUE(out.needs_manual_intervention);
+    TEST_ASSERT_TRUE(pc.needs_manual_intervention);
+
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, 1000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_TRUE(pc.needs_manual_intervention);
+
+    /* Isolation becoming available again does not retroactively clear the
+     * lockout; that requires explicit service evidence/boot. */
+    in = base(2000);
+    in.isolation_available = true;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, out.state);
+    TEST_ASSERT_TRUE(out.needs_manual_intervention);
+}
+
+static void test_reset_refuses_unverified_stop(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 100000;
+    o.deadline = 100000000;
+    o.permit_expiry = 10000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 31u, 0));
+
+    /* Permit expiry stops the order without proof that flow ceased. */
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in = base(10000);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, out.state);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, 10001));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+
+    /* The terminal fence also rejects a newer operation until boot/recovery. */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 32u, 10002));
+}
+
+static void test_clean_reset_preserves_high_water_and_measurement(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    complete_clean_dose(&pc, &o, 41u);
+
+    uint64_t dose = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(5000u, dose);
+
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, PRIME_US + 20000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_IDLE, pc.state);
+    TEST_ASSERT_FALSE(pc.order_active);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_ID_NONE, pc.active_operation_id);
+    TEST_ASSERT_EQUAL_UINT64(41u, pc.last_operation_id);
+
+    /* Terminal measurement is retained until the next START. */
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(5000u, dose);
+
+    /* A replay of the completed operation remains fenced after re-arm. */
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 41u, PRIME_US + 21000));
+
+    /* The next distinct operation starts cleanly and replaces the evidence. */
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 42u, PRIME_US + 21000));
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_UNKNOWN,
+                          (int)irr_pc_measured_dose(&pc, &dose));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose);
+}
+
+static void test_coast_invalid_flow_never_verifies_stop(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 61u, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in;
+    advance_prime(&pc, &out);
+    for (int i = 0; i < 10; i++) {
+        in = base(PRIME_US + (i + 1) * 1000);
+        in.flow_pulses = (uint64_t)(i + 1);
+        irr_pc_step(&pc, &in, &out);
+    }
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, out.state);
+
+    /* Invalid flow telemetry cannot prove cessation: fail closed. */
+    in = base(PRIME_US + 10 * 1000 + COAST_US);
+    in.flow_pulses = 10;
+    in.flow_lps = mk(0, -3, IRR_QUALITY_INVALID);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, out.state);
+    TEST_ASSERT_FALSE(out.stop_verified);
+    TEST_ASSERT_FALSE(out.dose_complete);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+
+    /* The unverified terminal stop remains fenced. */
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, PRIME_US + 20000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 62u, PRIME_US + 20000));
+}
+
+static void test_coast_unsupported_flow_never_verifies_stop(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 63u, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in;
+    advance_prime(&pc, &out);
+    for (int i = 0; i < 10; i++) {
+        in = base(PRIME_US + (i + 1) * 1000);
+        in.flow_pulses = (uint64_t)(i + 1);
+        irr_pc_step(&pc, &in, &out);
+    }
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, out.state);
+
+    /* An unsupported flow channel also cannot prove cessation. */
+    in = base(PRIME_US + 10 * 1000 + COAST_US);
+    in.flow_pulses = 10;
+    in.flow_lps = mk(0, -3, IRR_QUALITY_UNSUPPORTED);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, out.state);
+    TEST_ASSERT_FALSE(out.stop_verified);
+    TEST_ASSERT_FALSE(out.dose_complete);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, PRIME_US + 20000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 64u, PRIME_US + 20000));
+}
+
+static void test_reset_refuses_wet_hazard(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in = base(0);
+    in.enclosure_wet = true;
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_WET, out.fault);
+    TEST_ASSERT_TRUE(pc.hazard_latched);
+
+    /* Wet enclosure is a physical hazard: no evidence reaches reset. */
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, 1000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_WET, pc.fault);
+
+    /* A later unrelated fault must not launder the sticky hazard. */
+    in = base(2000);
+    in.pressure_out_pa = mk(250000, 0, IRR_QUALITY_VALID);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_PRESSURE, out.fault);
+    TEST_ASSERT_TRUE(pc.hazard_latched);
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, 3000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+}
+
+static void test_reset_refuses_stuck_open_hazard(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 65u, 0));
+
+    irr_pc_outputs_t out;
+    irr_pc_inputs_t in;
+    advance_prime(&pc, &out);
+    for (int i = 0; i < 10; i++) {
+        in = base(PRIME_US + (i + 1) * 1000);
+        in.flow_pulses = (uint64_t)(i + 1);
+        irr_pc_step(&pc, &in, &out);
+    }
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, out.state);
+
+    in = base(PRIME_US + 10 * 1000 + 1000);
+    in.flow_pulses = 10;
+    in.vc_open = true;
+    in.flow_lps = mk(500, -3, IRR_QUALITY_VALID);
+    irr_pc_step(&pc, &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_STUCK_OPEN, out.fault);
+    TEST_ASSERT_TRUE(pc.hazard_latched);
+
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, PRIME_US + 20000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_STUCK_OPEN, pc.fault);
+}
+
+static void test_start_rejects_lockouts_in_any_state(void)
+{
+    irr_pc_t pc;
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+
+    irr_pc_order_t o;
+    o.valve_index = 0;
+    o.volume_ul = 5000;
+    o.deadline = 100000000;
+    o.permit_expiry = 100000000;
+
+    /* White-box: force each lockout while the visible state is IDLE. */
+    pc.resource_locked = true;
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 71u, 0));
+    pc.resource_locked = false;
+
+    pc.needs_manual_intervention = true;
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 71u, 0));
+    pc.needs_manual_intervention = false;
+
+    pc.hazard_latched = true;
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &o, 71u, 0));
+    pc.hazard_latched = false;
+
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 71u, 0));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_normal_bringup_completes);
     RUN_TEST(test_terminal_stop_fences_restart);
     RUN_TEST(test_renewal_at_expiry_rejected);
+    RUN_TEST(test_relative_renewal_clamps_to_run_deadline);
+    RUN_TEST(test_relative_renewal_from_unrelated_clock_origin);
+    RUN_TEST(test_duplicate_and_stale_renewal_sequences_are_fenced);
     RUN_TEST(test_reserve_pump_once_preserves_dose);
     RUN_TEST(test_both_pumps_failed_no_restart_loop);
     RUN_TEST(test_no_reserve_on_low_flow);
@@ -632,6 +1407,8 @@ int main(void)
     RUN_TEST(test_blockage);
     RUN_TEST(test_pressure_disagreement_and_exclusion);
     RUN_TEST(test_flow_sensor_fail_no_volume_claim);
+    RUN_TEST(test_measured_dose_reports_explicit_validity);
+    RUN_TEST(test_measured_dose_retained_after_clean_terminal);
     RUN_TEST(test_enclosure_wet);
     RUN_TEST(test_sustained_post_stop_flow_locks_out);
     RUN_TEST(test_stuck_open);
@@ -640,5 +1417,21 @@ int main(void)
     RUN_TEST(test_standalone_isolation_lockout);
     RUN_TEST(test_lifetime_meter_never_resets);
     RUN_TEST(test_normal_dose_closed_loop);
+    RUN_TEST(test_valve_index_validated_and_reported);
+    RUN_TEST(test_operation_id_idempotent_replay);
+    RUN_TEST(test_operation_fencing_rearm);
+    RUN_TEST(test_prior_operation_replay_fenced_after_newer_admission);
+    RUN_TEST(test_operation_id_invalid_and_wrap_fenced);
+    RUN_TEST(test_idle_stop_does_not_fabricate_unverified_terminal);
+    RUN_TEST(test_reset_refuses_active_watering);
+    RUN_TEST(test_reset_refuses_leak_resource_lockout);
+    RUN_TEST(test_reset_refuses_isolation_manual_intervention);
+    RUN_TEST(test_reset_refuses_unverified_stop);
+    RUN_TEST(test_clean_reset_preserves_high_water_and_measurement);
+    RUN_TEST(test_coast_invalid_flow_never_verifies_stop);
+    RUN_TEST(test_coast_unsupported_flow_never_verifies_stop);
+    RUN_TEST(test_reset_refuses_wet_hazard);
+    RUN_TEST(test_reset_refuses_stuck_open_hazard);
+    RUN_TEST(test_start_rejects_lockouts_in_any_state);
     return UNITY_END();
 }

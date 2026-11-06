@@ -184,6 +184,48 @@ static void test_pc_level_telemetry_roundtrip(void)
     TEST_ASSERT_FALSE(net.readPcLevel(1u, 4000, &level));
 }
 
+static void test_pc_feedback_requires_matching_operation(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+    net.step(t, 0);
+
+    TEST_ASSERT_TRUE(net.applyPcStart(1u, 0u, 5000u, 60000000, 30000000,
+                                      1000, 42u));
+    net.step(t, 2000);
+
+    bool terminal = true;
+    bool fault = true;
+    bool dose_complete = true;
+    uint64_t dose_ul = 99u;
+    irr_validity_t validity = IRR_VALIDITY_UNKNOWN;
+    TEST_ASSERT_TRUE(net.pcFeedback(1u, 42u, &terminal, &fault, &dose_complete,
+                                    &dose_ul, &validity));
+    TEST_ASSERT_FALSE(terminal);
+    TEST_ASSERT_FALSE(fault);
+    TEST_ASSERT_FALSE(dose_complete);
+    TEST_ASSERT_EQUAL_UINT64(0u, dose_ul);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID, (int)validity);
+
+    /* A previous or missing operation identity cannot describe this core. */
+    TEST_ASSERT_FALSE(net.pcFeedback(1u, 41u, &terminal, &fault,
+                                     &dose_complete, &dose_ul, &validity));
+    TEST_ASSERT_FALSE(net.pcFeedback(1u, IRR_OPERATION_ID_NONE, &terminal,
+                                     &fault, &dose_complete, &dose_ul,
+                                     &validity));
+
+    /* An unqualified flow path never produces a valid dose measurement. */
+    t.pcs[0].fault_water_meter = true;
+    net.step(t, 3000);
+    TEST_ASSERT_TRUE(net.pcFeedback(1u, 42u, &terminal, &fault, &dose_complete,
+                                    &dose_ul, &validity));
+    TEST_ASSERT_TRUE(terminal);
+    TEST_ASSERT_TRUE(fault);
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID, (int)validity);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, dose_ul);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -193,5 +235,6 @@ int main(void)
     RUN_TEST(test_command_over_bus);
     RUN_TEST(test_empty_network);
     RUN_TEST(test_pc_level_telemetry_roundtrip);
+    RUN_TEST(test_pc_feedback_requires_matching_operation);
     return UNITY_END();
 }

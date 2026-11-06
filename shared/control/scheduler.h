@@ -9,6 +9,11 @@
  * so a reboot at any claim/start/completion boundary never repeats a dose.
  * A backwards clock change cannot re-claim; a forwards jump skips (and counts)
  * missed occurrences rather than replaying them.
+ *
+ * Supported scheduler time domain: non-negative UTC epoch seconds (1970-01-01
+ * onward). Negative epochs have no calendar contract here and are rejected by
+ * the scheduler APIs; -1 is only an internal "not set" sentinel. The conversion
+ * helpers below remain arithmetic conversions for non-negative epochs.
  */
 
 #include <stdbool.h>
@@ -39,7 +44,8 @@ typedef struct {
     uint16_t window_minutes; /* delivery window starting at hour:minute */
 } irr_recurrence_t;
 
-/* Civil <-> epoch (UTC) conversions. */
+/* Civil <-> epoch (UTC) arithmetic. Only non-negative epoch seconds have a
+ * scheduler contract; years before 1970 produce negative epochs outside it. */
 int64_t irr_calendar_to_epoch(const irr_calendar_t *c);
 void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c);
 
@@ -55,15 +61,26 @@ bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch);
 /* Occurrence epoch (day at hour:minute UTC) for a matching day, or -1. */
 int64_t irr_recur_occurrence_epoch(const irr_recurrence_t *r, int64_t epoch);
 
+/* Day slots evaluated by one advance call (values below 3 are raised to 3 so
+ * resumable progress is always possible). Large forward jumps resume from
+ * scanned_through_epoch on later control ticks instead of being clamped. */
+#ifndef IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE
+#define IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE 64
+#endif
+
 typedef struct {
     irr_recurrence_t rule;
-    int64_t last_claimed_epoch; /* -1 = nothing claimed yet */
+    int64_t last_claimed_epoch;   /* -1 = nothing claimed yet */
+    int64_t scanned_through_epoch; /* -1 = nothing scanned yet (incremental watermark) */
+    int64_t pending_claim_epoch;  /* -1 = none; restored claim ahead of the scan */
     uint32_t missed_count;
+    bool scan_incomplete;          /* a bounded advance still has work pending */
 } irr_scheduler_t;
 
 void irr_scheduler_init(irr_scheduler_t *s, const irr_recurrence_t *rule);
 
-/* Restore a persisted claim (e.g. after reboot). */
+/* Restore a persisted claim (e.g. after reboot). Watermarks only move forward;
+ * repeated or stale restores never rewind counters. */
 void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch);
 
 /* Advance to now, counting occurrences whose window closed unclaimed. */

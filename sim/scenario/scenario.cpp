@@ -418,7 +418,7 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
                           "active", "cycles", "runtime", "stop", "flush",
                           "pump_cycles", "valve_cycles", "pump_runtime_s",
                           "lifetime_volume_ul", "field", "reserved_ul",
-                          "day_index", "state", "soak_epoch", "doses",
+                          "state", "doses",
                           "id", "dependency", "blocking", "pass", "skipped",
                           "supported", "plan", "session", "seq", "dst", "src",
                           "channel", "flags", "ts_epoch",
@@ -692,9 +692,7 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
         break;
     case ActionType::MoistRestore:
         if (!intField("reserved_ul", action.reserved_ul) ||
-            !intField("day_index", action.day_index) ||
             !intField("state", action.state) ||
-            !intField("soak_epoch", action.soak_epoch) ||
             !intField("doses", action.doses)) {
             return false;
         }

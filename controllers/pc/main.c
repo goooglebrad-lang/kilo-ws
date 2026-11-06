@@ -89,10 +89,10 @@ static void fill_inputs(irr_pc_inputs_t *in, irr_time_us now)
     in->pressure_out_pa.value = 0;
     in->pressure_out_pa.quality = IRR_QUALITY_VALID;
     in->flow_lps.value = 0;
-    in->flow_lps.quality = IRR_QUALITY_VALID;
+    in->flow_lps.quality = IRR_QUALITY_UNSUPPORTED;
     in->tank_level.value = 1000;
     in->tank_level.quality = IRR_QUALITY_VALID;
-    in->flow_sensor_ok = true;
+    in->flow_sensor_ok = false;
     in->isolation_available = true;
     in->isolation_verified = true;
     in->now_us = now;
@@ -119,7 +119,7 @@ static void vApplicationTask(void *pvParameters)
 
     irr_pc_config_default(&cfg);
     irr_pc_init(&g_pc, &cfg);
-    irr_pc_reset(&g_pc, 0);
+    (void)irr_pc_reset(&g_pc, 0); /* fresh OFF state: always permitted */
     g_pc_ctx.core = &g_pc;
     {
         uint32_t serial;

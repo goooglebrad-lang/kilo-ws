@@ -52,6 +52,7 @@ struct WateringRuntime {
     irr::wc::DeviceSupervisor sup{cc};
     irr::wc::WateringCoordinator wc{cc, sup};
     std::unique_ptr<irr::wc::WateringLoop> loop;
+    bool plan_overflow = false; /* some entries were rejected (plan full) */
 };
 std::unique_ptr<WateringRuntime> g_watering;
 uint64_t g_watering_fingerprint = 0;
@@ -354,17 +355,17 @@ void syncWatering()
     };
 
     auto apply_zone = [&](irr::wc::WateringEntry &e, const irr_wc_zone_cfg_t *z) {
-        if (z == nullptr || !z->explicit_schedule) {
-            return; /* no zone-authored schedule: keep the global fallback */
+        if (z == nullptr) {
+            return;
         }
+        /* Dose and moisture policy are per-zone and apply regardless of
+         * schedule authorship (F33). */
         if (z->volume_ml > 0) {
             e.volume_ul = (uint64_t)(uint32_t)z->volume_ml * 1000u;
         }
         if (z->max_duration_s > 0) {
             e.deadline_us = (irr_time_us)z->max_duration_s * 1000000u;
         }
-        e.schedule = zone_recurrence(*z);
-        e.schedule_enabled = true;
         const bool moisture = z->irrigation_mode == IRR_WC_ZONE_MOISTURE;
         e.moisture_enabled = moisture;
         if (moisture) {
@@ -378,6 +379,12 @@ void syncWatering()
             e.moisture.dry_threshold_permille = dry * 10;
             e.moisture.wet_threshold_permille = target * 10;
             e.moisture.soak_minutes = 30;
+        }
+        /* Schedule authorship: only an explicitly-authored zone schedule
+         * replaces the global fallback schedule. */
+        if (z->explicit_schedule) {
+            e.schedule = zone_recurrence(*z);
+            e.schedule_enabled = true;
         }
     };
 
@@ -399,7 +406,9 @@ void syncWatering()
         e.pc_serial = pc_serial;
         fill_entry(e, cfg.moisture_enabled);
         apply_zone(e, find_vc_zone(zones, zone_count, vc.serial));
-        (void)rt->loop->addEntry(e);
+        if (!rt->loop->addEntry(e)) {
+            rt->plan_overflow = true; /* reject, do not silently drop (F33) */
+        }
     }
 
     /* One line-only entry per (PC, line) that has no VC (D10): the PC's own
@@ -425,11 +434,30 @@ void syncWatering()
             e.valve_index = (uint8_t)(line - 1);
             fill_entry(e, false);
             apply_zone(e, find_line_zone(zones, zone_count, topo.pcs[p].id, line));
-            (void)rt->loop->addEntry(e);
+            if (!rt->loop->addEntry(e)) {
+                rt->plan_overflow = true; /* reject, do not silently drop (F33) */
+            }
         }
     }
 
     g_watering = std::move(rt);
+}
+
+/* Per-zone soil-moisture source: each moisture entry samples its own VC, never
+ * a shared reading (F07). */
+static void sample_zone_moisture(void *ctx, uint32_t vc_serial,
+                                 irr_time_us now_us, irr_telemetry_t *out)
+{
+    (void)ctx;
+    std::memset(out, 0, sizeof(*out));
+    out->quality = IRR_QUALITY_UNSUPPORTED;
+    out->timestamp_us = now_us;
+    int64_t pct = 0;
+    if (vc_serial != 0 && g_network.vcMoisturePct(vc_serial, now_us, &pct)) {
+        out->value = pct * 10; /* percent -> permille */
+        out->scale = 0;
+        out->quality = IRR_QUALITY_VALID;
+    }
 }
 
 void stepWatering(int64_t now_us)
@@ -457,42 +485,25 @@ void stepWatering(int64_t now_us)
     /* PC delivery state -> coordinator feedback (dose complete / terminal). */
     if (r.pc_serial != 0) {
         bool terminal = false;
+        bool fault = false;
         bool dose_complete = false;
         uint64_t dose_ul = 0;
-        if (g_network.pcFeedback(r.pc_serial, &terminal, &dose_complete,
-                                 &dose_ul)) {
+        irr_validity_t dose_validity = IRR_VALIDITY_UNKNOWN;
+        if (g_network.pcFeedback(r.pc_serial, (uint64_t)r.operation_id,
+                                 &terminal, &fault, &dose_complete, &dose_ul,
+                                 &dose_validity)) {
             fb.pc_terminal = terminal;
+            fb.pc_fault = fault;
             fb.pc_dose_complete = dose_complete;
             fb.pc_dose_ul = dose_ul;
+            fb.pc_dose_validity = dose_validity;
         }
     }
 
-    /* Soil-moisture telemetry for the moisture campaign. When a delivery is
-     * active, use its destination VC; otherwise fall back to the first
-     * discovered VC so the campaign can still trigger a dose while idle. The
-     * loop API takes a single reading, so multi-VC campaigns share it (a
-     * documented simplification). */
-    irr_telemetry_t moisture;
-    const irr_telemetry_t *moisture_ptr = nullptr;
-    uint32_t moisture_serial = r.vc_serial;
-    if (moisture_serial == 0 && have_topo && topo.net_vc_count > 0) {
-        moisture_serial = net_serial(topo.net_vcs[0].serial);
-    }
-    int64_t pct = 0;
-    if (moisture_serial != 0 &&
-        g_network.vcMoisturePct(moisture_serial, now_us, &pct)) {
-        std::memset(&moisture, 0, sizeof(moisture));
-        moisture.value = pct * 10; /* percent -> permille */
-        moisture.scale = 0;
-        moisture.timestamp_us = now_us;
-        moisture.quality = IRR_QUALITY_VALID;
-        moisture_ptr = &moisture;
-    }
-
-    int32_t day_index = (int32_t)(epoch_s / 86400);
-
-    irr::wc::WcCommand cmd = g_watering->loop->step((irr_time_us)now_us, epoch_s,
-                                                     fb, moisture_ptr, day_index);
+    /* Per-zone soil moisture is sampled through the callback; each entry
+     * evaluates its own VC's soil state (F07). */
+    irr::wc::WcCommand cmd = g_watering->loop->step(
+        (irr_time_us)now_us, epoch_s, fb, sample_zone_moisture, nullptr);
 
     /* D11 moisture-timeout: a delivery exceeding max_duration_s marks the
      * destination VC timed out (surfaced as fault_moisture_timeout). */
@@ -525,14 +536,17 @@ void stepWatering(int64_t now_us)
     case irr::wc::WcCmdKind::PcStart: {
         (void)g_network.applyPcStart(cmd.serial, r.valve_index, r.volume_ul,
                                      r.deadline, now_us + r.pc_permit_us,
-                                     now_us);
+                                     now_us, (uint64_t)r.operation_id);
         break;
     }
     case irr::wc::WcCmdKind::PcStop:
-        (void)g_network.applyPcStop(cmd.serial, now_us);
+        (void)g_network.applyPcStop(cmd.serial, (uint64_t)cmd.operation_id,
+                                    now_us);
         break;
     case irr::wc::WcCmdKind::PcRenew:
-        (void)g_network.applyPcRenew(cmd.serial, now_us + r.pc_permit_us,
+        (void)g_network.applyPcRenew(cmd.serial, (uint64_t)cmd.operation_id,
+                                     cmd.renewal_seq,
+                                     (uint32_t)(r.pc_permit_us / 1000),
                                      now_us);
         break;
     default:
@@ -1865,6 +1879,7 @@ void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out)
     out->entries = (uint32_t)g_watering->loop->entryCount();
     out->schedules_claimed = g_watering->loop->schedulesClaimed();
     out->doses_released = g_watering->loop->dosesReleased();
+    out->plan_overflow = g_watering->plan_overflow;
     for (size_t i = 0; i < g_watering->loop->entryCount(); i++) {
         const irr::wc::WateringEntry &e = g_watering->loop->entry(i);
         out->accounted_ul += g_watering->loop->accounted(e.destination);
@@ -1979,7 +1994,8 @@ bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume
     }
     uint64_t vol = volume_ul > 0 ? volume_ul : 50000u;
     return g_watering->loop->manualDeliver(dest, serial, pc_serial, valve_index,
-                                           vol, 60000000, 30000000);
+                                           vol, 60000000, 30000000,
+                                           (irr_time_us)g_sim.now_us);
 }
 
 bool irr_sim_api_world_zone_cmd(const irr_wc_zone_cmd_t *cmd)

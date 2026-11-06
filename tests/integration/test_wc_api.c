@@ -4,6 +4,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -11,6 +12,8 @@
 #include "controllers/wc/api/wc_api.h"
 #include "hal/host/socket.h"
 #include "shared/comm/hash.h"
+#include "shared/data/config_store.h"
+#include "shared/data/history.h"
 #include "shared/net/http.h"
 
 void setUp(void) {}
@@ -88,6 +91,33 @@ static void test_status(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"state\":\"ready\""));
+}
+
+static void test_mutation_origin_boundary_over_socket(void)
+{
+    uint8_t out[1024];
+    char original[sizeof(out)];
+    (void)request("GET /api/v1/control HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                   out, sizeof(out));
+    char *body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(body);
+    strcpy(original, body + 4);
+    size_t n = request("POST /api/v1/control/mode HTTP/1.1\r\nHost: localhost\r\n"
+        "Origin: http://evil.example\r\nContent-Type: application/json\r\n"
+        "Content-Length: 15\r\n\r\n{\"mode\":\"test\"}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0u);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "403 Forbidden"));
+    TEST_ASSERT_NULL(strstr((char *)out, "Access-Control-Allow-Origin:"));
+    (void)request("GET /api/v1/control HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                   out, sizeof(out));
+    body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_EQUAL_STRING(original, body + 4);
+    n = request("POST /api/v1/control/mode HTTP/1.1\r\nHost: localhost\r\n"
+        "Content-Type: text/plain\r\nContent-Length: 15\r\n\r\n{\"mode\":\"test\"}",
+        out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0u);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "415 Unsupported Media Type"));
 }
 
 static void test_checkrun_lifecycle(void)
@@ -430,6 +460,8 @@ static void test_telemetry_devices_stub(void)
 static void test_history_logs_pagination(void)
 {
     uint8_t out[4096];
+    /* First page (limit 2): next_cursor must point at the first unconsumed
+     * record (index 2), not skip it (F18). */
     size_t n = request("GET /api/v1/history/logs?channel=telemetry&limit=2 HTTP/1.1\r\n"
                        "Host: x\r\n\r\n",
                        out, sizeof(out));
@@ -437,8 +469,15 @@ static void test_history_logs_pagination(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":["));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"channel\":\"telemetry\""));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"next_cursor\":3"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"next_cursor\":2"));
     TEST_ASSERT_NULL(strstr((char *)out, "\"next_cursor\":null"));
+
+    /* Resume at cursor 2: the remaining records are still covered. */
+    n = request("GET /api/v1/history/logs?channel=telemetry&limit=2&cursor=2 HTTP/1.1\r\n"
+                "Host: x\r\n\r\n",
+                out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"next_cursor\":4"));
 }
 
 static void test_history_logs_limit_zero(void)
@@ -589,6 +628,7 @@ static void test_config_network_provisioning(void)
     size_t n = post_json("/api/v1/config/network",
                          "{\"ssid\":\"GardenNet\",\"passphrase\":\"correct-horse\"}",
                          out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"GardenNet\""));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
@@ -599,10 +639,95 @@ static void test_config_network_provisioning(void)
 
     n = request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n",
                 out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "GardenNet"));
 
     n = post_json("/api/v1/config/network", "{\"ssid\":\"\"}", out, sizeof(out));
+    TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+}
+
+static void assert_persisted_passphrase(const char *expected)
+{
+    const char *tmpdir = getenv("TMPDIR");
+    char path[1024];
+    int path_len = snprintf(path, sizeof(path), "%s/irr-wifi-XXXXXX",
+                            tmpdir != NULL && *tmpdir != '\0' ? tmpdir : "/tmp");
+    TEST_ASSERT_TRUE(path_len > 0 && (size_t)path_len < sizeof(path));
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    int save_result = irr_wc_api_persist_save(path);
+    FILE *f = fopen(path, "rb");
+    uint8_t slots[2][IRR_WC_API_NET_SLOT_SIZE];
+    int seek_result = -1;
+    size_t n = 0;
+    if (f != NULL) {
+        seek_result = fseek(f, IRR_WC_API_NET_OFF, SEEK_SET);
+        if (seek_result == 0) n = fread(slots, 1, sizeof(slots), f);
+        fclose(f);
+    }
+    /* persist_save also creates an SD companion; clean both before assertions. */
+    char sdpath[sizeof(path) + 3u];
+    snprintf(sdpath, sizeof(sdpath), "%s.sd", path);
+    int remove_result = unlink(path);
+    int remove_sd_result = unlink(sdpath);
+    TEST_ASSERT_EQUAL_INT(0, save_result);
+    TEST_ASSERT_EQUAL_INT(0, seek_result);
+    TEST_ASSERT_EQUAL_INT(0, remove_result);
+    TEST_ASSERT_EQUAL_INT(0, remove_sd_result);
+    TEST_ASSERT_EQUAL_size_t(sizeof(slots), n);
+    uint32_t generation[2];
+    for (size_t i = 0; i < 2; ++i) {
+        generation[i] = ((uint32_t)slots[i][0] << 24) |
+                        ((uint32_t)slots[i][1] << 16) |
+                        ((uint32_t)slots[i][2] << 8) | slots[i][3];
+    }
+    size_t newest = generation[1] > generation[0] ? 1u : 0u;
+    uint8_t secret[64] = {0};
+    TEST_ASSERT_TRUE(strlen(expected) <= sizeof(secret));
+    memcpy(secret, expected, strlen(expected));
+    TEST_ASSERT_EQUAL_MEMORY(secret, &slots[newest][37], sizeof(secret));
+}
+
+static void test_network_passphrase_preservation(void)
+{
+    uint8_t out[2048];
+    (void)post_json("/api/v1/config/network",
+                    "{\"ssid\":\"GardenNet\",\"passphrase\":\"correct-horse\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    (void)post_json("/api/v1/config/network", "{\"ssid\":\"RenamedNet\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"RenamedNet\""));
+    TEST_ASSERT_NULL(strstr((char *)out, "correct-horse"));
+    assert_persisted_passphrase("correct-horse");
+
+    const char *invalid[] = {
+        "{\"ssid\":\"Rejected\",\"passphrase\":\"short\"}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":null}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":12345678}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":\"\",\"passphrase\":\"replacement\"}",
+        "{\"ssid\":\"Rejected\",\"ssid\":\"Other\"}",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        (void)post_json("/api/v1/config/network", invalid[i], out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+        (void)request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"RenamedNet\""));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
+    }
+    assert_persisted_passphrase("correct-horse");
+    (void)post_json("/api/v1/config/network",
+                    "{\"ssid\":\"RenamedNet\",\"passphrase\":\"replacement\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NULL(strstr((char *)out, "replacement"));
+    assert_persisted_passphrase("replacement");
+    (void)post_json("/api/v1/config/network",
+                    "{\"ssid\":\"RenamedNet\",\"passphrase\":\"\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":false"));
+    assert_persisted_passphrase("");
 }
 
 static void test_watering_no_source(void)
@@ -654,6 +779,7 @@ int main(void)
     usleep(200000); /* let the listener bind */
 
     RUN_TEST(test_status);
+    RUN_TEST(test_mutation_origin_boundary_over_socket);
     RUN_TEST(test_checkrun_lifecycle);
     RUN_TEST(test_comm_load_check);
     RUN_TEST(test_bad_checkrun_rejected);
@@ -680,6 +806,7 @@ int main(void)
     RUN_TEST(test_config_settings_roundtrip);
     RUN_TEST(test_config_zones_watering);
     RUN_TEST(test_config_network_provisioning);
+    RUN_TEST(test_network_passphrase_preservation);
     RUN_TEST(test_watering_no_source);
     RUN_TEST(test_power_no_source);
     RUN_TEST(test_network_stub);

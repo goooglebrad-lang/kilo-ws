@@ -22,6 +22,7 @@
  *   [21..23] reserved (0xFF)
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "shared/data/media.h"
@@ -62,6 +63,7 @@ typedef struct {
     uint32_t count;      /* valid samples present */
     uint32_t evicted;    /* valid samples discarded by ring wrap */
     uint32_t gaps;       /* corrupted/unreadable slots or lost appends */
+    bool wrapped;        /* ring has wrapped at least once (F18) */
 } irr_history_t;
 
 void irr_history_init(irr_history_t *h, irr_media_t *media, uint32_t base_off,

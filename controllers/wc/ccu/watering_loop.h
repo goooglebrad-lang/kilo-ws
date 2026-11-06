@@ -6,8 +6,9 @@
  *
  * Ties the decision primitives (recurrence scheduler, moisture campaign) and
  * the manual one-shot request path to the WateringCoordinator delivery
- * sequencer. Each plan entry is either schedule-driven, moisture-driven or
- * both: the loop evaluates due occurrences and dry-soil doses on every step,
+ * sequencer. Each plan entry is OFF, schedule-driven or moisture-driven. A
+ * recurrence in moisture mode gates eligibility only, never a second dose.
+ * The loop evaluates due occurrences or dry-soil doses on every step,
  * claims/records them only once the corresponding delivery has actually been
  * enqueued, and then advances the coordinator so the real PC/VC cores execute
  * the ordered dose.
@@ -26,6 +27,12 @@
 namespace irr {
 namespace wc {
 
+/* Per-zone soil-moisture source: fills `out` for the given VC serial, with
+ * IRR_QUALITY_UNSUPPORTED when that VC has no soil sensor. Each moisture entry
+ * is evaluated against its own zone's sample, never a shared one (F07). */
+typedef void (*MoistureSampleFn)(void *ctx, uint32_t vc_serial,
+                                 irr_time_us now_us, irr_telemetry_t *out);
+
 struct WateringEntry {
     int destination = -1;
     uint32_t vc_serial = 0;
@@ -35,11 +42,11 @@ struct WateringEntry {
     irr_time_us deadline_us = 0; /* per-delivery absolute deadline (delta) */
     irr_time_us permit_us = 0;   /* PC permit (delta) */
 
-    irr_recurrence_t schedule;
-    bool schedule_enabled = false;
+    irr_recurrence_t schedule{};
+    bool schedule_enabled = false; /* moisture mode: eligibility gate only */
 
-    irr_moisture_config_t moisture;
-    bool moisture_enabled = false;
+    irr_moisture_config_t moisture{};
+    bool moisture_enabled = false; /* selects moisture instead of schedule */
 };
 
 class WateringLoop {
@@ -52,21 +59,27 @@ public:
                  WateringCoordinator &wc);
 
     /* Add a plan entry. Returns false when full or the destination collides
-     * with an existing entry. */
+     * with an existing entry, or the selected moisture config is invalid. */
     bool addEntry(const WateringEntry &e);
+
+    /* Maintain admitted moisture work independently of calendar eligibility.
+     * Call before advancing the coordinator on paths that bypass policy step.
+     * Only the admitted operation's Done can release pending, at a valid time. */
+    void trackPending(irr_time_us now_us);
 
     /* Advance one step: evaluate due schedule occurrences and dry-soil doses,
      * enqueue their deliveries, then step the coordinator and return the
-     * command to apply to the actuator cores. `moisture` may be null when no
-     * entry is moisture-driven. */
+     * command to apply to the actuator cores. `moisture_fn` may be null when
+     * no entry is moisture-driven. */
     WcCommand step(irr_time_us now_us, int64_t epoch_s,
                    const WateringCoordinator::Feedback &fb,
-                   const irr_telemetry_t *moisture, int32_t day_index);
+                    MoistureSampleFn moisture_fn, void *moisture_ctx);
 
     /* Manual one-shot delivery (bypasses schedule/moisture). */
     bool manualDeliver(int destination, uint32_t vc_serial, uint32_t pc_serial,
                        uint8_t valve_index, uint64_t volume_ul,
-                       irr_time_us deadline_us, irr_time_us permit_us);
+                       irr_time_us deadline_us, irr_time_us permit_us,
+                       irr_time_us now_us);
 
     size_t entryCount() const { return count_; }
     const WateringEntry &entry(size_t i) const { return entries_[i]; }
@@ -82,12 +95,14 @@ private:
     struct EntryState {
         irr_scheduler_t scheduler;
         irr_moisture_t moisture;
-        bool scheduler_initialized = false;
-        bool moisture_initialized = false;
+        irr_operation_id_t moisture_pending = IRR_OPERATION_ID_NONE;
     };
 
     bool enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
-                      irr_time_us now_us);
+                      irr_operation_trigger_t trigger, irr_time_us now_us,
+                      irr_operation_id_t *admitted_id = nullptr,
+                      irr_time_us window_close_us = IRR_TIME_NEVER,
+                      int64_t civil_open_epoch_s = 0, int64_t civil_close_epoch_s = 0);
 
     CommissioningCoordinator &cc_;
     DeviceSupervisor &sup_;

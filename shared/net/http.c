@@ -30,15 +30,15 @@ static bool stream_write_u(irr_http_stream_t *s, size_t v)
     return true;
 }
 
-static bool stream_write_hex(irr_http_stream_t *s, unsigned long v)
+static bool stream_write_hex(irr_http_stream_t *s, size_t v)
 {
     static const char digits[] = "0123456789abcdef";
-    char tmp[2 * sizeof(unsigned long)];
+    char tmp[2 * sizeof(size_t)];
     int i = 0;
     do {
         tmp[i++] = digits[v & 0xFu];
         v >>= 4;
-    } while (v != 0ul);
+    } while (v != 0u);
     while (i > 0) {
         if (!stream_write(s, &tmp[--i], 1)) {
             return false;
@@ -78,6 +78,8 @@ const char *irr_http_reason(int status)
         return "No Content";
     case 400:
         return "Bad Request";
+    case 403:
+        return "Forbidden";
     case 404:
         return "Not Found";
     case 405:
@@ -88,6 +90,8 @@ const char *irr_http_reason(int status)
         return "Payload Too Large";
     case 415:
         return "Unsupported Media Type";
+    case 431:
+        return "Request Header Fields Too Large";
     case 500:
         return "Internal Server Error";
     default:
@@ -120,31 +124,35 @@ static void end_headers(irr_http_response_t *resp)
     resp->headers_sent = true;
 }
 
-static void send_cors_headers(irr_http_response_t *resp)
-{
-    send_header(resp, "Access-Control-Allow-Origin", "*");
-    send_header(resp, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    send_header(resp, "Access-Control-Allow-Headers", "Content-Type");
-}
-
 void irr_http_respond_encoded(irr_http_response_t *resp, int status,
                               const char *content_type, const char *content_encoding,
                               const uint8_t *body, size_t body_len)
 {
+    irr_http_respond_begin(resp, status, content_type, content_encoding, body_len);
+    irr_http_respond_body(resp, body, body_len);
+}
+
+void irr_http_respond_begin(irr_http_response_t *resp, int status,
+                            const char *content_type, const char *content_encoding,
+                            size_t content_length)
+{
     irr_http_stream_t *s = resp->stream;
     send_status(resp, status);
-    send_cors_headers(resp);
     send_header(resp, "Content-Type", content_type);
     if (content_encoding != NULL) {
         send_header(resp, "Content-Encoding", content_encoding);
     }
     stream_write_str(s, "Content-Length: ");
-    stream_write_u(s, body_len);
+    stream_write_u(s, content_length);
     stream_write_str(s, "\r\n");
     send_header(resp, "Connection", "close");
     end_headers(resp);
-    if (body_len != 0u) {
-        stream_write(s, body, body_len);
+}
+
+void irr_http_respond_body(irr_http_response_t *resp, const uint8_t *data, size_t len)
+{
+    if (len != 0u) {
+        stream_write(resp->stream, data, len);
     }
 }
 
@@ -164,7 +172,6 @@ void irr_http_respond_json(irr_http_response_t *resp, int status, const char *js
 void irr_http_sse_begin(irr_http_response_t *resp)
 {
     send_status(resp, 200);
-    send_cors_headers(resp);
     send_header(resp, "Content-Type", "text/event-stream");
     send_header(resp, "Cache-Control", "no-cache");
     send_header(resp, "Connection", "keep-alive");
@@ -173,43 +180,54 @@ void irr_http_sse_begin(irr_http_response_t *resp)
     resp->chunked = true;
 }
 
-void irr_http_sse_send(irr_http_response_t *resp, const char *event, const char *data)
+static bool write_chunk(irr_http_response_t *resp, const void *data, size_t len)
 {
-    irr_http_stream_t *s = resp->stream;
-    /* Build the event payload, then emit as one chunk. */
-    char buf[1024];
-    size_t n = 0;
-    if (event != NULL) {
-        size_t el = strlen(event);
-        if (el + n + 8 < sizeof(buf)) {
-            memcpy(&buf[n], "event: ", 7);
-            n += 7;
-            memcpy(&buf[n], event, el);
-            n += el;
-            buf[n++] = '\n';
-        }
-    }
-    size_t dl = strlen(data);
-    if (dl + n + 8 < sizeof(buf)) {
-        memcpy(&buf[n], "data: ", 6);
-        n += 6;
-        memcpy(&buf[n], data, dl);
-        n += dl;
-        buf[n++] = '\n';
-    }
-    buf[n++] = '\n';
+    if (len == 0u) return true;
+    return stream_write_hex(resp->stream, len) &&
+        stream_write_str(resp->stream, "\r\n") &&
+        stream_write(resp->stream, data, len) &&
+        stream_write_str(resp->stream, "\r\n");
+}
 
-    stream_write_u(s, n);
-    stream_write_str(s, "\r\n");
-    stream_write(s, buf, n);
-    stream_write_str(s, "\r\n");
+static bool write_sse_field(irr_http_response_t *resp, const char *prefix,
+                            size_t prefix_len, const char *data, size_t len)
+{
+    return stream_write_hex(resp->stream, prefix_len + len + 1u) &&
+        stream_write_str(resp->stream, "\r\n") &&
+        stream_write(resp->stream, prefix, prefix_len) &&
+        (len == 0u || stream_write(resp->stream, data, len)) &&
+        stream_write_str(resp->stream, "\n\r\n");
+}
+
+bool irr_http_sse_send(irr_http_response_t *resp, const char *event, size_t event_len,
+                       const char *data, size_t data_len)
+{
+    if (resp == NULL || resp->stream == NULL || !resp->chunked ||
+        event_len > IRR_HTTP_MAX_SSE_EVENT || data_len > IRR_HTTP_MAX_SSE_DATA ||
+        (event == NULL && event_len != 0u) || (data == NULL && data_len != 0u))
+        return false;
+    for (size_t i = 0; i < event_len; ++i)
+        if (event[i] == '\r' || event[i] == '\n' || event[i] == '\0') return false;
+    for (size_t i = 0; i < data_len; ++i)
+        if (data[i] == '\0') return false;
+    if (event_len != 0u && !write_sse_field(resp, "event: ", 7u, event, event_len))
+        return false;
+    size_t start = 0;
+    for (size_t i = 0; i <= data_len; ++i) {
+        if (i != data_len && data[i] != '\n' && data[i] != '\r') continue;
+        if (!write_sse_field(resp, "data: ", 6u,
+                             data == NULL ? "" : data + start, i - start)) return false;
+        if (i < data_len && data[i] == '\r' && i + 1u < data_len && data[i + 1u] == '\n')
+            ++i;
+        start = i + 1u;
+    }
+    return write_chunk(resp, "\n", 1u);
 }
 
 void irr_http_chunked_begin(irr_http_response_t *resp, int status,
                             const char *content_type)
 {
     send_status(resp, status);
-    send_cors_headers(resp);
     send_header(resp, "Content-Type", content_type);
     send_header(resp, "Cache-Control", "no-store");
     send_header(resp, "Connection", "close");
@@ -223,10 +241,7 @@ void irr_http_send_chunk(irr_http_response_t *resp, const uint8_t *data, size_t 
     if (len == 0u) {
         return;
     }
-    stream_write_hex(resp->stream, (unsigned long)len);
-    stream_write_str(resp->stream, "\r\n");
-    stream_write(resp->stream, data, len);
-    stream_write_str(resp->stream, "\r\n");
+    (void)write_chunk(resp, data, len);
 }
 
 void irr_http_chunked_end(irr_http_response_t *resp)
@@ -264,42 +279,86 @@ static long read_line(irr_http_stream_t *stream, char *buf, size_t cap)
                 buf[n - 1] = '\0';
                 return (long)(n - 1);
             }
-            return (long)n;
+            return -1;
         }
+        if (c == 0u || c == 127u || (c < 32u && c != '\r' && c != '\t') ||
+            (n > 0u && buf[n - 1u] == '\r')) return -1;
         buf[n++] = (char)c;
     }
     return -1; /* line too long */
 }
 
-static void parse_request_line(irr_http_request_t *req, char *line)
+static bool parse_request_line(irr_http_request_t *req, char *line)
 {
     /* "METHOD SP TARGET SP HTTP/x.y" */
     char *sp1 = strchr(line, ' ');
     if (sp1 == NULL) {
-        req->method[0] = '\0';
-        return;
+        return false;
     }
     *sp1 = '\0';
-    strncpy(req->method, line, IRR_HTTP_MAX_METHOD - 1u);
-    req->method[IRR_HTTP_MAX_METHOD - 1u] = '\0';
+    size_t method_len = strlen(line);
+    if (method_len == 0u || method_len >= sizeof(req->method)) return false;
+    for (size_t i = 0; i < method_len; ++i)
+        if (line[i] < 'A' || line[i] > 'Z') return false;
+    memcpy(req->method, line, method_len + 1u);
 
     char *target = sp1 + 1;
     char *sp2 = strchr(target, ' ');
-    if (sp2 != NULL) {
-        *sp2 = '\0';
-    }
+    if (sp2 == NULL || (strcmp(sp2 + 1, "HTTP/1.1") != 0 &&
+                       strcmp(sp2 + 1, "HTTP/1.0") != 0)) return false;
+    *sp2 = '\0';
+    if (target[0] != '/') return false;
+    for (char *p = target; *p != '\0'; ++p)
+        if ((unsigned char)*p <= 32u || *p == '#') return false;
 
     /* Split path and query. */
     char *q = strchr(target, '?');
     if (q != NULL) {
         *q = '\0';
-        strncpy(req->query, q + 1, IRR_HTTP_MAX_QUERY - 1u);
-        req->query[IRR_HTTP_MAX_QUERY - 1u] = '\0';
+        if (strlen(q + 1) >= sizeof(req->query)) return false;
+        memcpy(req->query, q + 1, strlen(q + 1) + 1u);
     } else {
         req->query[0] = '\0';
     }
-    strncpy(req->path, target, IRR_HTTP_MAX_PATH - 1u);
-    req->path[IRR_HTTP_MAX_PATH - 1u] = '\0';
+    if (strlen(target) >= sizeof(req->path)) return false;
+    memcpy(req->path, target, strlen(target) + 1u);
+    return true;
+}
+
+static int reject_request(irr_http_response_t *resp, int status)
+{
+    const char *reason = irr_http_reason(status);
+    irr_http_respond(resp, status, "text/plain", (const uint8_t *)reason, strlen(reason));
+    return 1;
+}
+
+/* The origin authority must be a single exact Host value, not a URL prefix.
+ * This does not replace the listener's future trusted-Host/rebinding policy. */
+static bool mutation_origin_allowed(const irr_http_request_t *req)
+{
+    if (ci_equal(req->fetch_site, "cross-site")) return false;
+    if (req->origin[0] == '\0') return true; /* non-browser client */
+    const char *authority;
+    /* Current adapters are plaintext HTTP. A future TLS adapter must explicitly
+     * supply its scheme instead of treating HTTP and HTTPS as one origin. */
+    if (strncmp(req->origin, "http://", 7u) != 0) return false;
+    authority = req->origin + 7u;
+    if (req->host[0] == '\0' || authority[0] == '\0') return false;
+    for (const char *p = authority; *p != '\0'; ++p)
+        if (*p == '/' || *p == '?' || *p == '#' || *p == '@' || *p == ',' ||
+            *p == '\\' || (unsigned char)*p <= 32u) return false;
+    return ci_equal(authority, req->host);
+}
+
+static bool mutation_type_allowed(const char *value)
+{
+    char media[IRR_HTTP_MAX_CONTENT_TYPE];
+    size_t n = 0;
+    while (value[n] != '\0' && value[n] != ';') ++n;
+    while (n > 0u && (value[n - 1u] == ' ' || value[n - 1u] == '\t')) --n;
+    memcpy(media, value, n);
+    media[n] = '\0';
+    return ci_equal(media, "application/json") || ci_equal(media, "application/octet-stream");
 }
 
 int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
@@ -318,8 +377,7 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
     if (read_line(stream, line, sizeof(line)) < 0) {
         return -1;
     }
-    parse_request_line(req, line);
-    if (req->method[0] == '\0' || req->path[0] == '\0') {
+    if (!parse_request_line(req, line)) {
         irr_http_respond(&resp, 400, "text/plain", (const uint8_t *)"bad request\r\n",
                          sizeof("bad request\r\n") - 1u);
         return 1;
@@ -328,7 +386,9 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
     /* Headers. */
     size_t content_length = 0;
     bool have_length = false;
-    for (;;) {
+    bool have_type = false, have_host = false, have_origin = false, have_site = false;
+    size_t header_bytes = 0;
+    for (unsigned count = 0; ; ++count) {
         long n = read_line(stream, line, sizeof(line));
         if (n < 0) {
             irr_http_respond(&resp, 400, "text/plain", (const uint8_t *)"bad request\r\n",
@@ -338,6 +398,9 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
         if (n == 0) {
             break; /* empty line = end of headers */
         }
+        header_bytes += (size_t)n + 2u;
+        if (count >= IRR_HTTP_MAX_HEADERS || header_bytes > IRR_HTTP_MAX_HEADER_BYTES)
+            return reject_request(&resp, 431);
         char *colon = strchr(line, ':');
         if (colon == NULL) {
             irr_http_respond(&resp, 400, "text/plain", (const uint8_t *)"bad request\r\n",
@@ -345,34 +408,71 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
             return 1;
         }
         *colon = '\0';
+        if (line[0] == '\0') return reject_request(&resp, 400);
+        for (char *p = line; *p != '\0'; ++p) {
+            if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                (*p >= '0' && *p <= '9') || strchr("!#$%&'*+-.^_`|~", *p) != NULL)
+                continue;
+            return reject_request(&resp, 400);
+        }
         char *value = colon + 1;
         while (*value == ' ' || *value == '\t') {
             value++;
         }
+        size_t value_len = strlen(value);
+        while (value_len > 0u && (value[value_len - 1u] == ' ' || value[value_len - 1u] == '\t'))
+            value[--value_len] = '\0';
         if (ci_equal(line, "Content-Length")) {
+            if (have_length || value[0] == '\0') return reject_request(&resp, 400);
             content_length = 0;
-            for (char *p = value; *p >= '0' && *p <= '9'; p++) {
+            for (char *p = value; *p != '\0'; p++) {
+                if (*p < '0' || *p > '9' ||
+                    content_length > (SIZE_MAX - (size_t)(*p - '0')) / 10u)
+                    return reject_request(&resp, 400);
                 content_length = content_length * 10u + (size_t)(*p - '0');
             }
             have_length = true;
         } else if (ci_equal(line, "Content-Type")) {
-            strncpy(req->content_type, value, IRR_HTTP_MAX_CONTENT_TYPE - 1u);
-            req->content_type[IRR_HTTP_MAX_CONTENT_TYPE - 1u] = '\0';
+            if (have_type || value_len >= sizeof(req->content_type))
+                return reject_request(&resp, 400);
+            have_type = true;
+            memcpy(req->content_type, value, value_len + 1u);
         } else if (ci_equal(line, "Accept-Encoding")) {
-            strncpy(req->accept_encoding, value, IRR_HTTP_MAX_CONTENT_TYPE - 1u);
-            req->accept_encoding[IRR_HTTP_MAX_CONTENT_TYPE - 1u] = '\0';
+            if (value_len >= sizeof(req->accept_encoding)) return reject_request(&resp, 400);
+            memcpy(req->accept_encoding, value, value_len + 1u);
+        } else if (ci_equal(line, "Host")) {
+            if (have_host || value_len == 0u || value_len >= sizeof(req->host))
+                return reject_request(&resp, 400);
+            have_host = true;
+            memcpy(req->host, value, value_len + 1u);
+        } else if (ci_equal(line, "Origin")) {
+            if (have_origin || value_len == 0u || value_len >= sizeof(req->origin))
+                return reject_request(&resp, 400);
+            have_origin = true;
+            memcpy(req->origin, value, value_len + 1u);
+        } else if (ci_equal(line, "Sec-Fetch-Site")) {
+            if (have_site || value_len == 0u || value_len >= sizeof(req->fetch_site))
+                return reject_request(&resp, 400);
+            have_site = true;
+            memcpy(req->fetch_site, value, value_len + 1u);
+        } else if (ci_equal(line, "Transfer-Encoding")) {
+            return reject_request(&resp, 400); /* request chunking is unsupported */
         }
     }
 
+    if (strcmp(req->method, "POST") == 0 || strcmp(req->method, "OPTIONS") == 0) {
+        if (!mutation_origin_allowed(req)) return reject_request(&resp, 403);
+    }
+    if (have_length && content_length > IRR_HTTP_MAX_BODY) {
+        req->body_too_large = true;
+        return reject_request(&resp, 413);
+    }
+    if (strcmp(req->method, "POST") == 0 && (content_length != 0u || have_type) &&
+        !mutation_type_allowed(req->content_type))
+        return reject_request(&resp, 415);
+
     /* Body. */
     if (have_length) {
-        if (content_length > IRR_HTTP_MAX_BODY) {
-            req->body_too_large = true;
-            irr_http_respond(&resp, 413, "text/plain",
-                             (const uint8_t *)"payload too large\r\n",
-                             sizeof("payload too large\r\n") - 1u);
-            return 1;
-        }
         size_t got = 0;
         while (got < content_length) {
             size_t chunk = 0;
@@ -385,12 +485,13 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
         req->body_len = content_length;
     }
 
-    /* CORS preflight: answer OPTIONS without routing. The request is fully
-     * consumed above so the connection closes cleanly. */
+    /* Same-origin OPTIONS never grants cross-origin access. */
     if (strcmp(req->method, "OPTIONS") == 0) {
         irr_http_respond(&resp, 204, "text/plain", NULL, 0);
         return 0;
     }
+    if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "POST") != 0)
+        return reject_request(&resp, 405);
 
     /* Dispatch. */
     for (size_t i = 0; i < route_count; i++) {

@@ -50,6 +50,10 @@ function renderSettings(el, settings, onSave) {
     span.textContent = label;
     const input = document.createElement("input");
     input.type = "number";
+    input.required = true;
+    input.min = "0";
+    input.max = key.endsWith("_pct") ? "100" : "2147483647";
+    input.step = "1";
     input.value = settings[key] != null ? settings[key] : "";
     row.appendChild(span);
     row.appendChild(input);
@@ -65,7 +69,13 @@ function renderSettings(el, settings, onSave) {
   save.addEventListener("click", () => {
     const patch = { diagnostic_mode: diagInput.checked };
     for (const [key] of fields) {
-      patch[key] = parseInt(inputs[key].value, 10) || 0;
+      const input = inputs[key];
+      const value = Number(input.value);
+      if (!input.value.trim() || !Number.isSafeInteger(value) || !input.checkValidity()) {
+        input.reportValidity();
+        return;
+      }
+      patch[key] = value;
     }
     onSave(patch);
   });

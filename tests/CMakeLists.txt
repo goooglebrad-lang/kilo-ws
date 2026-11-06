@@ -84,6 +84,8 @@ irr_add_unit_test(test_history unit/test_history.c)
 irr_add_unit_test(test_sd_history unit/test_sd_history.c)
 target_link_libraries(test_sd_history PRIVATE irr_hal_host_io)
 irr_add_unit_test(test_node_identity unit/test_node_identity.c)
+irr_add_unit_test(test_bus_service unit/test_bus_service.c)
+irr_add_unit_test(test_pc_status_poll unit/test_pc_status_poll.c)
 irr_add_unit_test(test_query unit/test_query.c)
 irr_add_unit_test(test_persist unit/test_persist.c)
 irr_add_unit_test(test_hash unit/test_hash.c)
@@ -92,7 +94,26 @@ irr_add_unit_test(test_json unit/test_json.c)
 irr_add_unit_test(test_http unit/test_http.c)
 irr_add_unit_test(test_wc_api_json unit/test_wc_api_json.c)
 irr_add_unit_test(test_scheduler unit/test_scheduler.c)
+
+# Compile the scheduler alone with a tiny scan budget to guard resumable
+# forward progress even when the per-call override is below the safe minimum.
+add_executable(test_scheduler_budget
+    unit/test_scheduler_budget.c
+    "${CMAKE_SOURCE_DIR}/shared/control/scheduler.c")
+target_include_directories(test_scheduler_budget PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_definitions(test_scheduler_budget
+    PRIVATE IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE=1)
+target_link_libraries(test_scheduler_budget PRIVATE unity)
+irr_set_project_warnings(test_scheduler_budget)
+add_test(NAME test_scheduler_budget COMMAND test_scheduler_budget)
+set_tests_properties(test_scheduler_budget PROPERTIES LABELS "unit")
 irr_add_unit_test(test_moisture unit/test_moisture.c)
+irr_add_unit_test(test_operation unit/test_operation.c)
+irr_add_unit_test(test_budget unit/test_budget.c)
+irr_add_unit_test(test_clock_authority unit/test_clock_authority.c)
+irr_add_unit_test(test_clock_store unit/test_clock_store.c)
+irr_add_unit_test(test_journal unit/test_journal.c)
+irr_add_unit_test(test_operation_store unit/test_operation_store.c)
 irr_add_unit_test(test_standalone unit/test_standalone.c)
 irr_add_unit_test(test_maintenance unit/test_maintenance.c)
 irr_add_unit_test(test_calibration unit/test_calibration.c)
@@ -127,6 +148,13 @@ target_link_libraries(test_file_media PRIVATE irr_hal_host_io irr_shared_c unity
 irr_set_project_warnings(test_file_media)
 add_test(NAME test_file_media COMMAND test_file_media)
 set_tests_properties(test_file_media PROPERTIES LABELS "unit")
+
+# Bounded-memory paged file media backend (GP-10 host).
+add_executable(test_paged_file_media unit/test_paged_file_media.c)
+target_link_libraries(test_paged_file_media PRIVATE irr_hal_host_io irr_shared_c unity)
+irr_set_project_warnings(test_paged_file_media)
+add_test(NAME test_paged_file_media COMMAND test_paged_file_media)
+set_tests_properties(test_paged_file_media PROPERTIES LABELS "unit")
 
 # WC durable backing persistence (files instead of flash), S32.
 add_executable(test_wc_persist unit/test_wc_persist.c)
@@ -176,25 +204,32 @@ target_link_libraries(test_webui_serve PRIVATE irr_host_static irr_host_net unit
 set_target_properties(test_webui_serve PROPERTIES LINKER_LANGUAGE CXX)
 irr_set_project_warnings(test_webui_serve)
 target_compile_definitions(test_webui_serve PRIVATE
-    IRR_TEST_WEBUI_SRC="${CMAKE_SOURCE_DIR}/webui")
+    IRR_TEST_WEBUI_SRC="${CMAKE_SOURCE_DIR}/webui"
+    IRR_TEST_TESTUI_SRC="${CMAKE_SOURCE_DIR}/testui")
 if(Python3_Interpreter_FOUND)
     set(IRR_TEST_WEBUI_DIST_DIR "${CMAKE_BINARY_DIR}/webui_test_dist")
+    set(IRR_TEST_TESTUI_DIST_DIR "${CMAKE_BINARY_DIR}/testui_test_dist")
+    file(GLOB_RECURSE IRR_TEST_UI_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/webui/*.html" "${CMAKE_SOURCE_DIR}/webui/*.css"
+        "${CMAKE_SOURCE_DIR}/webui/*.js" "${CMAKE_SOURCE_DIR}/testui/*.html"
+        "${CMAKE_SOURCE_DIR}/testui/*.css" "${CMAKE_SOURCE_DIR}/testui/*.js")
     add_custom_command(
-        OUTPUT "${IRR_TEST_WEBUI_DIST_DIR}/index.html"
+        OUTPUT "${IRR_TEST_WEBUI_DIST_DIR}/index.html" "${IRR_TEST_TESTUI_DIST_DIR}/index.html"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${IRR_TEST_WEBUI_DIST_DIR}"
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/minify.py"
                 --in "${CMAKE_SOURCE_DIR}/webui" --out "${IRR_TEST_WEBUI_DIST_DIR}" --gzip
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/minify.py"
+                --in "${CMAKE_SOURCE_DIR}/testui" --out "${IRR_TEST_TESTUI_DIST_DIR}" --gzip
         DEPENDS "${CMAKE_SOURCE_DIR}/tools/minify.py"
-                "${CMAKE_SOURCE_DIR}/webui/index.html"
-                "${CMAKE_SOURCE_DIR}/webui/style.css"
-                "${CMAKE_SOURCE_DIR}/webui/js/app.js"
+                ${IRR_TEST_UI_ASSETS}
         COMMENT "Building WebUI test dist tree"
         VERBATIM)
     add_custom_target(webui_test_dist ALL
-        DEPENDS "${IRR_TEST_WEBUI_DIST_DIR}/index.html")
+        DEPENDS "${IRR_TEST_WEBUI_DIST_DIR}/index.html" "${IRR_TEST_TESTUI_DIST_DIR}/index.html")
     add_dependencies(test_webui_serve webui_test_dist)
     target_compile_definitions(test_webui_serve PRIVATE
-        IRR_TEST_WEBUI_DIST="${IRR_TEST_WEBUI_DIST_DIR}")
+        IRR_TEST_WEBUI_DIST="${IRR_TEST_WEBUI_DIST_DIR}"
+        IRR_TEST_TESTUI_DIST="${IRR_TEST_TESTUI_DIST_DIR}")
 endif()
 add_test(NAME test_webui_serve COMMAND test_webui_serve)
 set_tests_properties(test_webui_serve PROPERTIES LABELS "integration")
@@ -243,4 +278,3 @@ foreach(scenario_file ${IRR_SCENARIOS})
     )
     set_tests_properties(scenario_${scenario_name} PROPERTIES LABELS "scenario")
 endforeach()
-

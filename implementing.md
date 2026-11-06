@@ -1,6 +1,675 @@
 # Implementing Log
 
-Each step records its goal and results as it is completed.
+Record progress here as work proceeds, distinguishing in-progress changes from
+verified results. After verification, remove implemented substeps from
+`plans/gpt_remaining.md`; keep only outstanding implementation, integration and
+qualification there. Historical entries below describe the state at their date.
+
+## 2026-11-06 GP-06 Clock Evidence and Durable Context
+
+- Added a non-wrapping change generation for accepted UTC samples, actual fixed
+  offset/limit edits and reset reports. Identical configuration is idempotent;
+  rejected edits leave the authority unchanged. Generation exhaustion cannot
+  authorize scheduling or prevent reset invalidation. Unknown reset reasons are
+  normalized, and reset clears the old monotonic anchor.
+- Reproduced a stale-sample defect before the fix: an older monotonic sync sample
+  replaced a newer one (20 clock tests, 1 failure). Backdated monotonic evidence
+  is now rejected within one boot, while forward/backward civil corrections and
+  new monotonic anchors after reset remain supported.
+- Added owner-thread clock snapshots containing derived UTC/local time, source,
+  holdover/error, generation and boot/reset context. Invalid calendars are not
+  substituted with last-known wall time. Expiry is observable without inventing
+  a time-change event or mutating the authority. Added C reset/status/store ports;
+  the bridge validates source and monotonic domains before narrowing values.
+- Added `shared/data/clock_store.{h,c}` using existing journal sync/readback and
+  corruption fences. The explicit versioned little-endian payload is 76 bytes,
+  91 with framing; no raw struct serialization. Recovery validates the complete
+  ordered history, never silently substitutes an older malformed-latest record,
+  and restores boot/config/error/generation context with UTC/source invalidated.
+  The region is borrowed, stable, exclusively owned and byte-erasable. Linear
+  full/corrupt/unavailable storage does not trigger formatting or evidence erasure.
+- `CcuRuntime` can attach this separate region once before clock edits/live work.
+  Attached clock edits commit before publication. Persistence failures, including
+  full storage, disable calendar evaluation without disabling active monotonic
+  STOP/isolation. Reset invalidation is immediate even if its checkpoint fails.
+  Failed initial attachment cannot fall back to volatile calendar authority.
+  Same-media clock/operation overlap is rejected in either attachment order; a failed idle
+  operation reconfiguration also revokes the prior run without modifying media.
+  The overlap re-verification case was found in an independent review and covered
+  by a regression. Distinct wrapper aliases remain a caller layout invariant.
+- Tests cover consistent/invalid/expired snapshots, generation idempotency and
+  exhaustion, stale evidence, forward/backward corrections within a scheduled
+  window without extending deadlines, cold restart invalidity, persisted restart
+  context, failed reset/update, full storage and STOP after persistence failure.
+  Store tests cover all 91 torn-write positions, malformed shape/version/kind,
+  sequence/generation order, CRC, media errors and geometry. A paged-file close/
+  reopen test confirms synced context survives while current time does not.
+  That fixture now honors `TMPDIR` and cleans its files/directory.
+- Verification: full host build and cross-compiled firmware gates pass; final
+  CTest run passes 180/180 (66 unit, 8 integration, 102 scenario, 4 RTOS entries).
+  Native/Cortex-M33 probes measure clock authority 88/88 B, snapshot 88/80 B,
+  store 64/56 B and runtime 16928/16240 B. CCU text/BSS is 323980/292660 B,
+  retaining 44% configured RAM headroom. No heap, downloads or new build trees
+  were added. Builds used workspace temporary storage; `/tmp` remained at
+  559 MiB used / 396 MiB free (59%). `git diff --check` passes.
+- GP-06 remains open: product startup has no real RTC/NTP/reset binding, qualified
+  region allocation or asynchronous/bounded checkpoint I/O. The host simulator
+  still bypasses this owner in places and the WC host model still has independent
+  uptime/fabricated-validity paths. Service/history publication, authenticated
+  rollback/high-water protection, rollover/recovery, stack/STOP latency and
+  physical clock/error qualification are not claimed by these portable ports.
+
+## 2026-11-06 GP-05 Asset and UI Boundaries
+
+- Extended loopback static-serving tests to read every local script/stylesheet
+  reference from both UI entry pages and compare complete response bodies against
+  the source and generated dist files. Dist files are checked in both plain and
+  gzip modes, including Content-Length, Content-Type and Content-Encoding. Source
+  gzip fallback and the existing large-i18n/traversal checks remain covered.
+- Reproduced gzip negotiation failure before the fix: `gzip;q=0` incorrectly
+  selected compressed content. Negotiation now matches whole, case-insensitive
+  coding tokens and validates bounded qvalues, explicit refusals and wildcard
+  fallback. An explicit gzip refusal overrides the wildcard. Conflicting duplicate
+  gzip entries cannot override a refusal.
+- Replaced detached fixed-port test listeners/startup sleeps with joined,
+  ephemeral-port one-request servers and socket timeouts. Added both UI trees to
+  test dist generation and all HTML/CSS/JS source dependencies so script edits
+  invalidate the test dist rather than testing stale output.
+- UI edits omit an untouched WiFi passphrase, expose explicit clearing, reject
+  simultaneous replacement/clear, and validate blank, fractional, nonfinite and
+  out-of-range settings/zone values before mutation callbacks. Retained the existing
+  monthly schedule basis. These checks are API/UI bounds, not commissioned limits.
+  The working tree already contained the service-side omission-preserves-secret
+  behavior; this increment does not introduce another credential owner.
+- Verification: the expanded asset executable failed before negotiation changes
+  (8 passing cases, 1 failure), then passed all 9 cases. Rebuilt targeted host
+  executables; CTest passed `test_http`, `test_wc_api` and `test_webui_serve` (3/3).
+  Node syntax checks passed for all six changed/new UI scripts/configs, and
+  Playwright discovery found four isolated UI boundary tests. Browser execution
+  remains unverified because no Chromium runtime is installed. No full-suite,
+  sanitizer or physical qualification is claimed.
+- Two later immediate post-build runs reported zero-filled expected-file bytes
+  versus normal served bytes in different generated files. Subsequent inspection
+  showed normal bytes, and five reruns without generation passed. Changed
+  `tools/minify.py` to publish each asset using a same-directory temporary file,
+  flush/fsync and atomic rename rather than in-place truncation. After that
+  change, three repeated runs of all three focused CTest executables passed,
+  followed by another fresh normal build and immediately passing asset run.
+  Added expected-file gzip magic checks for clearer diagnostics. No retry masks
+  failures. This evidence supports the publication fix, but does not establish
+  the exact filesystem-level cause or qualify arbitrary concurrent readers/builds.
+- Resource correction following user feedback: delegated test setup placed Node
+  tooling and a Chromium download in the 955 MiB `/tmp` tmpfs. Stopped the download,
+  relocated task-created payloads into ignored `build/tool-cache`, verified copied
+  tooling before removing temporary copies, and restored free space from about
+  70 MiB to 396 MiB (93% to 59% used). Existing ARM
+  tooling/unrelated files were preserved. The workspace mount does not support
+  the tooling symlinks or Make jobserver FIFOs; subsequent checks used explicit
+  Node entry points, workspace
+  `TMPDIR=build/tmp` and Make's pipe jobserver. No further downloads were made.
+- Repeated API runs exposed another resource leak in the existing credential
+  persistence helper: it hardcoded `/tmp` and removed the config fixture but not
+  its 3.3 MiB SD companion. The helper now honors `TMPDIR` and cleans both files
+  before checking persistence/read assertions. Removed the 24 companions produced
+  during this session. The latest focused 3/3 run left `/tmp` unchanged at 559 MiB
+  used / 396 MiB available. One intervening API run failed its existing socket
+  `415 Unsupported Media Type` assertion while the credential case passed; a
+  subsequent complete focused run passed. That intermittent rejection-response
+  failure remains unqualified rather than being reported as a stable suite pass.
+- GP-05 remains open for complete boundary/service coverage and execution of the
+  new browser cases. The rest of the modernization program, including hardware
+  commissioning and qualification, is not completed by this increment.
+
+## 2026-11-06 Remaining-Work Tracking Cleanup
+
+- Replaced the completion-audit matrix and repeated increment reports in
+  `plans/gpt_remaining.md` with a remaining-work-only checklist grouped by area.
+  Removed completed-feature evidence, historical task counts, duplicate execution
+  summaries and build/sanitizer history from that file, reducing it from 371 to
+  132 lines.
+- Retained GP identifiers only for their still-open substeps and acceptance work;
+  an entry no longer implies that none of that task has been implemented. In
+  particular, existing identity checking, CCU run-guard publication/revocation,
+  bounded recovery attempts, HTTP containment and monotonic moisture logic are
+  not listed again as work to implement.
+- The latest verified run-guard implementation and test/resource results are
+  recorded in the next entry. Complete checkpoint/clean-close/audited re-enable,
+  real authority loading, rollback protection, ledger/service integration and
+  hardware qualification remain open rather than being silently declared done.
+- This update changes tracking documentation only. No implementation files,
+  test expectations, original plan requirements, commits or pushes were changed.
+  Checked coverage of all 40 GP identifiers and passed `git diff --check`; no
+  application tests were rerun for this documentation-only change.
+
+## 2026-11-06 GP-11 Boot Run Guard and Suspension
+
+- Reproduced two missing barriers before implementation: a cold owner after a
+  fully completed operation regained admission, and empty ABORT_ALL allowed a
+  later request. Added a durable BOOT_RUN_GUARD before ordinary CCU admission,
+  including manual work, and immediate RAM revocation on operator abort. The
+  already-open guard preserves cold suspension without a new abort-time guard
+  write. Existing cancellation I/O/worker latency still needs qualification.
+- First-run claim is explicit, not startup recovery. It is allowed only on a
+  matching provisioned identity-only journal, after sync/readback; it does not
+  bypass hardware/boot checks. Guard payload/framed size is 17/32 bytes; guard
+  sequence and operation IDs are distinct. Recovered guards never become owned
+  merely by replay, PASS, reconfiguration or a matching media-object address.
+- Added derived RUN_GUARD check 6 and C bridge begin/suspended ports. Readable
+  storage and known terminal outcomes are not control authority. Safety finish,
+  queued cancellation and retained-target STOP/CLOSE remain available while
+  suspended. No water is credited by a guard or recovery command.
+- Store recovery preserves explicit preclaim revocation. Direct coordinator
+  ABORT_ALL revokes too; internal boot/safety quiescence is separate so initial
+  unavailable services do not poison clean commissioning. Initial platform reset
+  reports on an unclaimed factory asset remain usable; resets after a claim or
+  existing open guard suspend it.
+- Independent review found unsafe live-token restoration through mutable media
+  objects and failed verification. Removed that restoration entirely. Any idle
+  re-verification after a claim restores readable facts only, not authority,
+  even for identical handles or repaired I/O. Tests cover same pointer with new
+  backing, backend context, size and read/sync failures. Busy rejection remains
+  non-destructive to current safety work.
+- Added strict guard version/order/sequence/time checks, 35 publication fault
+  cases (32 byte cuts, erase, sync, readback), abort with failed persistence,
+  preclaim abort/recovery, successful-but-unclean restart, C bridge gates and file
+  close/reopen. File closure alone is not a clean essential-state checkpoint.
+  Synthetic fixture authorization/reset is explicit, never a product recovery
+  endpoint or an invented site enable/identity.
+- Verification: full host/firmware build and CTest pass 179/179 (65 unit /
+  8 integration / 4 RTOS / 102 scenario). Fully instrumented C ASan+UBSan passes
+  45 store / 12 file-media cases; instrumented C++ runtime / coordinator / loop
+  sources pass 58 / 57 / 15 cases with prebuilt C dependencies. This is not a
+  full-project sanitizer or hardware qualification run. All four image gates pass.
+  CCU is 323,956 B text (+192 B) / 292,588 B BSS (+16 B), with 44% configured
+  RAM headroom. Native store is 1768/1696 B, runtime 16848/16168 B
+  (host/Cortex-M0+). No heap allocation was added.
+- Remaining: complete checkpoint, clean-close and audited re-enable, actual
+  ledger/claim durability, other-authority/standalone guards, real external
+  authority loader, rollback/high-water, async storage/transport and UI policy.
+  No close/resume endpoint is provided without that evidence. Physical timing,
+  stack and isolation remain unqualified. No GP task is fully closed or committed.
+
+## 2026-11-05 GP-11 Provisioned Journal Identity
+
+- Added a mandatory product-runtime identity boundary: an expected opaque 16-byte
+  identifier must be supplied from trusted durable authority outside the journal.
+  There is no default or extraction from replaceable journal bytes. The matching
+  IDENTITY marker must be first (17 payload / 32 framed bytes), or startup remains
+  unavailable. Erased, foreign and unprovisioned media cannot become fresh ready
+  state merely through ordinary configuration/recovery.
+- Added explicit `provision_empty` for an entirely erased, independently authorized
+  fresh/quiescent region. It scans without destroying existing evidence, refuses
+  populated/torn regions and never migrates or clears faults. Generic journal
+  append can prepare bytes already verified blank. Sync/readback ambiguity may
+  have persisted the marker: verification, not reformat, determines the result.
+  No production endpoint or startup path automatically provisions missing data.
+- Required-mode scan rejects malformed/versioned/duplicate/late markers and wrong
+  identities before admitting work. Generic bare store recovery remains for offline
+  diagnostic/codec compatibility, not product ownership. The marker does not
+  consume an operation ID; v2 admissions/v3 terminals remain otherwise unchanged.
+- Independent review identified and closed a legal API bypass: coordinator store
+  attachment is now permanent and cannot switch the runtime into volatile/bare
+  mode. CcuRuntime and WateringCoordinator copy/move are deleted to keep borrowed
+  references and ownership stable. Invalid C-bridge attachment timestamps now
+  follow the existing idle fence, while busy rejection preserves owned work.
+- Added identity/loss/provisioning regressions, including marker shape/order,
+  foreign and erased media, bounded C spans, identity replacement, subregion
+  overflow/bounds and unchanged evidence. Thirty-four provision fault combinations
+  cover 32 byte tear points, second-sync failure and readback failure. File tests
+  verify independent identity across close/reopen and simulated external erasure.
+  Fixtures explicitly provision a separate synthetic authority; this is not an
+  installed hardware identity, entropy source, factory reset or recovery-clear.
+- Verification: full host/firmware build and CTest pass 179/179 (65 unit /
+  8 integration / 4 RTOS / 102 scenario). Fully instrumented C ASan+UBSan passes
+  39 store / 11 file-media cases. Instrumented C++ runtime / coordinator sources
+  pass 50 / 57 cases with prebuilt C dependencies; not full-project sanitizers.
+  All four image/resource gates pass. CCU is 323,764 B text (+216 B) /
+  292,572 B BSS (+40 B), with 44% configured RAM headroom. Native store is
+  1752 B host / 1680 B Cortex-M0+; CcuRuntime 16832/16152 B. No new heap allocation.
+- Still open: actual independently durable authority provisioning/loading,
+  monotonic high-water and same-identity rollback/cloning protection,
+  BOOT_RUN_GUARD, non-destructive legacy migration, real geometry/stack/timing
+  qualification and actual ledger/owner integration. Identifier matching is not
+  cryptographic authentication or physical recovery proof. No site value or
+  hardware measurement was invented; no GP task is fully qualified or committed.
+
+## 2026-11-05 GP-11/GP-18 Active Boot Safety Attempts
+
+- Reproduced the missing recovery action before production edits: a retained
+  interrupted operation kept readiness false but returned no PC STOP. Boot now
+  snapshots known immutable targets before classification writes and schedules
+  safety attempts even if those writes fail. Per-entry unresolved-terminal
+  projection also captures v3 marked FAILED/CANCELLED records after replay.
+- Added bounded recovery state for at most eight retained targets. STOP intents
+  to routable PCs precede valve waits; CLOSE follows terminal evidence or the
+  existing software stop timeout. Route availability and acknowledgement waits
+  are bounded. Missing/retired/wrong-role/colliding nodes do not create guessed
+  addresses. Missing PC routing still permits CLOSE to a known VC; missing VC
+  routing exhausts an attempt without clearing recovery-required.
+- Late routes do not restart expired waits. Safety commands may still be emitted
+  at the boundary, but no fresh full wait is granted. Existing prototype stop /
+  close bounds are reused; no hardware or site timing was fabricated. Invalid
+  recovery timestamps are held at the prior valid recovery instant, and finite
+  clock-horizon exhaustion never creates a new permit.
+- Added command context independent of the empty post-reboot live queue. The C
+  bridge serializes original operation IDs/outlets with zero new permission,
+  never operation zero from the empty coordinator. Permit arithmetic is checked.
+  Reconfiguration is rejected while live, queued or recovery work is pending,
+  preserving the old journal and safety context instead of replacing them.
+- Added owner-thread recovery status events for every pending target. Replies for
+  an earlier STOP are not lost after a later STOP changes the command context.
+  Identity-less live Feedback cannot act as recovery acknowledgement.
+  Target VC messages use this port. Target PC status remains deliberately disabled
+  until transaction arbitration/freshness qualification; this increment does not
+  bypass that gate or treat unsolicited PC messages as proof.
+- Independent review drove fixes for unroutable-node hangs, missing-PC suppression
+  of known VC closure, multi-target reply correlation and late-route wait resets.
+  Tests cover unarmed/missing/retired/wrong-role/colliding inventory, exact timeout
+  boundaries, late discovery, classification write and second-sync failure,
+  VC-less targets, two-target C-bridge IDs/events, marked terminals, legacy binding
+  refusal, busy reconfiguration and the finite clock horizon.
+- Verification: complete host/firmware build and CTest pass 179/179 (65 unit /
+  8 integration / 4 RTOS / 102 scenario). Instrumented C++ runtime/boot sources
+  pass 47 ASan+UBSan cases with prebuilt C dependencies; fully instrumented C
+  operation-store cases pass 33/33. No full-project sanitizer or new browser run.
+  All four configured firmware/resource gates pass. CCU is 323,548 B text
+  (+1,568 B) / 292,532 B BSS (+568 B), retaining 44% configured RAM headroom.
+  Native CcuRuntime is 16792 B host / 16112 B Cortex-M0+; store remains
+  1736/1664 B. No new heap allocation or journal-format change.
+- These are bounded command intents, not confirmed physical recovery. No water
+  is credited and no fault latch is cleared, including after ACK or timeout.
+  Old unbound/evicted targets, independent lost-media identity, BOOT_RUN_GUARD,
+  async storage/send completion, actual hardware/session/ACK freshness and full
+  ledger reconciliation remain open. Physical measurements and target readiness
+  are not fabricated. No GP task is fully qualified; no commit/push was made.
+
+## 2026-11-05 GP-11/GP-18/GP-21 Persistent Recovery Increment
+
+- Added full-journal uncertainty inhibition, completing the pending work after
+  durable binding. Recording an UNCERTAIN terminal or rebooting again no longer
+  grants admission. Readable storage is separate from actuation readiness; the
+  derived RECOVERY boot check 5 cannot be cleared by a reported PASS. Safety
+  results/history remain available while admission and repeat intents are blocked.
+- Terminal v3 persists a store-derived unclean-recovery bit. FAILED/CANCELLED
+  records after a recovered dispatch cannot substitute for audited recovery.
+  Older v1/v2 history is retained conservatively. Terminal payload/framed size
+  is 45/60 bytes; complete ADMIT/intent/result transactions use 203 bytes.
+- Queue cancellation now runs on unready idle steps as well as active steps.
+  PC stop and VC isolation remain live, including cancellation-write failure.
+  Returning readiness does not revive cancelled work. Initial missing media does
+  not permanently inhibit later clean commissioning.
+- Preserved measured operation-scoped cancellation without globally poisoning
+  unrelated work. Late STOP cannot reclassify an already ambiguous terminal;
+  intermediate readings remain lower bounds with unknown tail rather than final
+  totals. SUCCESS requires valid terminal target-volume evidence. A confirmed
+  VC-less stop reports electrical evidence only, never hydraulic qualification.
+- Expanded review-driven regression coverage: v3 marked FAILED/CANCELLED survives
+  result eviction just like UNCERTAIN; v1/v2 histories are tested too. Each is
+  replayed twice after eviction. Added 124 marked/unmarked terminal failure
+  combinations (60 tear cuts, sync failure and readback failure each); failed
+  writes cannot publish a result, and replay retains evidence or fails closed.
+- Validation: complete host/firmware build and CTest pass 179/179 (65 unit,
+  8 integration, 4 RTOS, 102 scenario). Fully instrumented C ASan+UBSan passes
+  33 operation-store cases and 10 file-media cases. Instrumented C++ coordinator
+  and runtime pass 56/37 cases with prebuilt C dependencies; not a full-project
+  sanitizer run. CCU is 321,980 B text / 291,964 B BSS, with configured gates
+  passing. No new heap allocation; target stack/media timing is not qualified.
+- Important open findings from independent review: an erased/substituted journal
+  is still indistinguishable from fresh empty storage without an independent
+  provisioned identity; current boot reconciliation records uncertainty but does
+  not actively STOP/CLOSE remote targets. Both remain explicit release blockers,
+  along with boot guard, actual ledger settlement, audited recovery-clear,
+  latch-aware compaction and full service/owner integration. No media erase is
+  authorized as recovery. Target hardware remains unavailable/unarmed where
+  required evidence is missing. No full GP-task closure, commit or push is claimed.
+
+## 2026-11-05 GP-09/GP-11/GP-18 Durable Binding Increment
+
+- Added explicit commissioned stable-zone bindings to the coordinator: zone ID,
+  destination, PC serial, optional VC serial and physical outlet. Discovery and
+  arming alone do not authorize a durable operation. Bindings are immutable
+  (identical publication is idempotent); replacements preserve the zone ID while
+  retiring old devices. Old identities cannot be re-armed, rebound or made live
+  by reconnect/lease/ack metadata. Invalid zero device/replacement identities are
+  rejected, preventing accidental VC-to-VC-less conversion.
+- Durable enqueue validates the caller tuple against this commissioned map and
+  current roles/arming/reachability, snapshots the stable zone rather than
+  deriving it from a destination index, and freezes the physical tuple. Dispatch
+  revalidates it; queued work is not redirected to replacement hardware. The map
+  is RAM-only and still needs the GP-09 durable effective-config owner. Target
+  discovery does not fabricate these bindings or commissioning measurements.
+- Added `irr_operation_admission_t` and explicit schema v2 ADMIT encoding: 95-byte
+  payload / 110-byte framed record, including immutable targets, reservation
+  evidence and local-civil eligibility bounds alongside the original request
+  and accepted monotonic instant. Sync/readback remains the publication barrier.
+  Positive reservation evidence must cover the request and cannot be UNKNOWN.
+  Runtime currently records zero because no shared budget authority is connected;
+  codec tests with positive evidence do not prove tank admission.
+- Reproduced the inclusive-close admission defect before the fix. New admission
+  and first intent use half-open monotonic windows and expiry checks. Policy
+  enqueues now retain their window rather than replacing it with NEVER. Latest
+  civil eligibility is revalidated before VC/PC start as well: forward/backward
+  corrections or lost clock authority cannot bypass the original monotonic bound.
+  Whole-second input trims one second conservatively; it does not invent a
+  subsecond phase. Already-delivering work retains bounded stop/isolation paths.
+- Preserved actual v1 writer semantics in recovery, including admission at close
+  and old intents written after expiry. Such history cannot redispatch and has
+  unknown binding/zero reservation evidence, not inferred targets. V1 histories
+  can receive v2 recovery terminals; v1 intent cannot downgrade a v2 admission.
+  Mixed-history golden fixtures and CRC-valid malformed metadata are covered.
+- Hardened unknown/zero requested-volume and negative-time shape checks, removed
+  target short-enum comparison warnings, rejected permit/margin overflow and used
+  checked absolute lease expiry for initial open/renew. A lease that cannot be
+  represented finitely cannot authorize a new actuator command.
+- Independent reviews drove fixes for caller-trusted targets/index-derived IDs,
+  discarded schedule windows, logical retirement, historical v1 rules, schema
+  downgrade and clock/lease arithmetic. Tests cover exact binding snapshots,
+  stable IDs beyond JavaScript's safe integer, replacement without retargeting,
+  queued/partly prepared expiry, civil corrections, logical retired identities,
+  file close/reopen, ambiguous sync and every torn-ADMIT cut point (0..109).
+- Verification: full host/firmware build and CTest pass 179/179 (65 unit /
+  8 integration / 4 RTOS / 102 scenario). Standalone fully instrumented C
+  ASan+UBSan passes 27 operation-store and 10 file-media cases. Instrumented C++
+  coordinator / loop / runtime sources pass 52 / 15 / 34 cases with prebuilt C
+  dependencies; not a full-project sanitizer run. All configured target gates
+  pass. CCU is 321,620 B text (+2,168 B from prior increment), 291,964 B BSS
+  (+1,328 B), retaining 44% configured RAM headroom. Compiler probes: admission
+  context 96 B; zone binding 24 B; operation store 1736 B host / 1664 B Cortex-M0+;
+  CcuRuntime 16224 B host / 15544 B Cortex-M0+. No heap was added to these cores.
+- Remaining gates: actual atomic ledger reservation/settlement, occurrence/client
+  idempotency keys, durable config/CAS publication, persistent terminal-uncertain
+  inhibition and explicit audited recovery, boot guard/compaction, async target
+  media, on-wire retirement/session authority and physical qualification. The C
+  admission/entry ABI changed; all in-tree consumers were rebuilt, but no external
+  binary compatibility is claimed. No commit/push or full GP-task closure.
+
+## 2026-11-05 GP-08 Exclusive Policy and Monotonic Moisture
+
+- Reproduced three failures before editing production code: wet moisture-mode
+  zones admitted a scheduled dose, a one-second monotonic tick plus civil-day
+  jump admitted a second dose during soak, and civil rollover reset reserved
+  water. Regressions now pass. Per-entry moisture mode is exclusive; its optional
+  schedule only gates eligibility, using the scheduler's full multi-day window
+  predicate rather than a separate today/yesterday approximation.
+- Removed civil epoch/day input from `shared/control/moisture.*`. Soak uses
+  local monotonic microseconds. A fixed-size conservative cap bucket retains all
+  charges until 24h after the latest dose, so civil changes cannot replenish it.
+  This may over-retain water relative to exact rolling debits. It is policy
+  state, not the GP-12 shared tank ledger or measured delivery attribution.
+- Invalid configs/restore evidence inhibit admission. Scale/range and future
+  sensor timestamps are rejected; channel freshness still requires commissioned
+  producer/binding limits. Recording rejects duplicate-in-soak, over-cap/oversize,
+  zero-volume, counter-wrap and invalid-time mutations. Aggregate restore retains
+  charges and rebases soak/24h aging to this boot instant; unknown downtime never
+  earns permission. Impossible retained count/volume combinations are rejected.
+- Added optional admitted-ID output to coordinator enqueue; failed admission
+  clears it. Loop pending state stores that exact ID, not destination/trigger.
+  Admitted moisture work defers soak and cap aging while queued/active. Matching
+  Done releases pending only after a valid monotonic hold. Soak therefore starts
+  conservatively at terminal observation, not while work waits in the queue.
+  Missing/cancelled/aborted completion evidence remains held pending recovery.
+  CcuRuntime tracks pending even when clock authority/boot readiness is lost,
+  before paths that advance safety work without evaluating calendar policy.
+- Independent review identified and corrected destination-only completion
+  matching, ignored failed holds, bypassed tracking under unavailable authority,
+  impossible aggregate restores and truncated multi-day eligibility. Removed
+  unused initialization flags to accommodate the operation ID without new heap
+  state. Entry members are now value-initialized; delivery deadline addition uses
+  the existing saturating monotonic helper.
+- Updated scenario/core/runtime callers and removed obsolete civil-day/soak
+  restore keys. SC017/SC018 now explicitly use zero-soak *component* fixtures for
+  target/cap transitions; they do not claim physical soak qualification. SC067
+  now expects civil-clock advancement not to complete a restored soak. Nonzero
+  soak boundaries, terminal-relative waiting, queued cancellation, unrelated
+  Done, invalid completion time and long windows have dedicated unit harnesses.
+- Verification: full host/firmware build and CTest pass 179/179 (65 unit /
+  8 integration / 4 RTOS / 102 scenario). Moisture core passes 14/14 under
+  standalone ASan+UBSan. Instrumented C++ loop/coordinator passes 13/13 and
+  runtime/boot passes 34/34, linked with prebuilt C dependencies; this is not a
+  full-project sanitizer build. All configured firmware/resource gates pass.
+  CCU text is 319,452 B (+600 B), BSS unchanged at 290,636 B; compiler probes show
+  80 B per moisture context on host/Cortex-M0+. Nested-make jobserver warnings
+  remain; the intermediate short-enum comparison warning was corrected.
+- Still open: atomic durable admission/soak/hold records, actual tank settlement,
+  campaign rearm/limits, calibrated fresh sensor binding/nonresponse logic,
+  operator recovery and effective config owner. Host fingerprint reconstruction
+  still discards RAM contexts, so restart/edit safety and GP-08 acceptance are
+  not complete. Hardware/timing commissioning remains unqualified. No commit or
+  push was made.
+
+## 2026-11-05 GP-05 HTTP Boundary and SSE Increment
+
+- Added red-before/green-after regressions for foreign-origin mutation, ambiguous
+  body framing and browser-simple POST: all three originally reached a mutation
+  handler and returned 200. They now fail before routing. This is GP-05 /
+  GR-31 / GR-37 / GR-39 containment, not completion of GP-26 security.
+- `shared/net/http.{h,c}` now rejects foreign/null/scheme-mismatched Origin and
+  cross-site fetch metadata on POST/OPTIONS. Current adapters are plaintext HTTP;
+  HTTPS is not treated as the same origin. Origin-less JSON/binary clients and
+  shipped bodyless cancel/activate/scenario commands remain supported. Nonempty
+  bodies require JSON or octet-stream; simple browser media types are refused.
+  Wildcard CORS was removed; `testui/js/api.js` now uses relative URLs, as webui
+  already did. README/API contract describe same-listener serving instead of
+  direct `file://` access.
+- Request parsing rejects truncated method/path/query values, malformed request
+  lines, embedded header controls, duplicate framing/security headers, numeric
+  Content-Length overflow/junk and unsupported request Transfer-Encoding. Header
+  work is bounded to 32 headers / 8192 aggregate header bytes, separately from
+  the existing 1024-byte line and 4096-byte body limits. No transport timeout or
+  nonblocking owner-loop claim is made.
+- SSE now accepts explicit bounded event/data spans, rejects NUL/event-line
+  injection/oversize before writing, prefixes multiline data, reports stream
+  failure and emits correct hexadecimal HTTP chunk lengths. The previous sender
+  used decimal chunk lengths and could silently omit large data. No 1024-byte
+  SSE staging array or strlen requirement remains. Product `handle_events` checks
+  JSON writer overflow before headers and passes its exact length.
+- `tests/unit/test_http.c`: 21 passing cases, including actual chunk decoding,
+  non-NUL spans, 4096-byte data, framing limits and partial-chunk failure budgets.
+  `tests/integration/test_wc_api.c` verifies a foreign JSON POST over a socket
+  returns 403 without changing control state; invalid body media returns 415.
+  Existing bodyless-command integration regressions remain green. Review caught
+  and corrected initial scheme comparison and bodyless-client compatibility gaps.
+- Verification: `cmake --build build/host -j 2` and complete CTest pass 179/179
+  (65 unit / 8 integration / 4 RTOS / 102 scenario); standalone HTTP ASan+UBSan
+  passes 21/21. All four firmware build/resource gates pass, CCU unchanged at
+  318,852 B text / 290,636 B BSS. HTTP route handlers remain host-only. Compiler
+  probes measure request context at 5416 B host / 5408 B Cortex-M0+, an increase
+  of 784 B; target HTTP storage/stack allocation is not qualified. Nested-make
+  jobserver warnings remain; full-project sanitizer/browser runs are not claimed.
+- Changed API contracts and FILE-INDEX accordingly. Remaining GP-05 work includes
+  complete asset and numeric/credential/browser validation. GP-26 still needs
+  trusted-Host/rebinding policy, session tokens, bounded nonblocking I/O,
+  timeout/backpressure and SSE sequence/backlog handling. No hardware readiness,
+  full task completion, commit or push is claimed.
+
+## 2026-11-05 Plan Recheck and GP-12 Budget Foundation
+
+- Rechecked `plans/gpt_plan.md`, `plans/gpt_remaining.md` and this log against
+  source, test registration, host/firmware builds and targeted independent code
+  inspection. The full modernization is not complete. The previous 32/6/2
+  summary disagreed with its table (34/4/2). After recognizing existing GP-19
+  ownership and adding the GP-12 component, the current table has 36 partial,
+  2 missing planned subsystems (GP-25/GP-38), and 2 missing optional tasks.
+  None has full source-plan acceptance evidence.
+- Corrected stale GP-11/GP-13/GP-14 descriptions: bounded durable operation IDs,
+  admission/dispatch/terminal records and identified PC STOP/RENEW/meter status
+  already exist. They do not provide boot/session fencing, command ACK/NACK,
+  atomic budget/occurrence admission, compaction or hardware qualification.
+- Added C11 `shared/control/budget.{h,c}` for GP-12 / GR-13 / GR-21 / GR-32
+  component work: unknown initial inventory, unusable reserve, shared live water
+  reservations, per-zone rolling-24h charges, minimum intervals up to 24h,
+  maintenance draw accounting without plant attribution, and refund fencing
+  after dispatch intent. Bounded measured uncertainty and excess draw are charged
+  rather than clamped to the requested dose. Unknown/unbounded accounting fences
+  future admission, even after refill/time advancement; conservative charges
+  must not be displayed as measured delivery.
+- All ledger work scans at most 16 slots. Full storage rejects admission rather
+  than evicting live reservations/unexpired debits. ID high-water survives slot
+  expiry/cancellation within this context; it is not itself durable. No UTC input
+  can expire charges. Rebase for unknown reboot downtime retains restrictions
+  for another 24h; an external validated encoder/owner is still required.
+- Added `tests/unit/test_budget.c`, source/test CMake entries and FILE-INDEX entry.
+  Review identified undercharging when known volume addition overflowed; the
+  implementation now saturates the accounting charge and fences admission.
+  Seventeen cases cover unknown inventory/volume, shared reservations, caps,
+  interval/24h boundaries, no post-dispatch refund, exact-once settlement,
+  excess draw, refill preservation, reboot rebase, capacity and overflow.
+- Verification at base revision `0c44345` plus existing uncommitted work:
+  pre-change host suite 178/178; post-change host suite 179/179 (65 unit,
+  8 integration, 4 RTOS, 102 scenario), using Debug/warnings-as-errors. Standalone
+  budget ASan+UBSan and UBSan executions pass 17/17 cases. Full project sanitizer
+  and browser acceptance were not run. `git diff --check` passed.
+- All four configured firmware build/resource gates pass. The new C source
+  compiles for CCU; unused sections are discarded because no product owner uses
+  it yet. CCU remains 318,852 B text / 290,636 B BSS. A dedicated size probe
+  measured 824 B/context on host and Cortex-M0+. No new target context is
+  allocated, and target stack/timing evidence is not claimed. Nested make still
+  emits a jobserver warning; historical clock-synchronization issues remain open.
+- **Not completed:** atomic budget/journal transactions, campaign caps, LEVEL
+  calibration/refill history, replacement of separate maintenance accounting,
+  safe dispatch revalidation, audited uncertainty recovery, shared host/target
+  owner, product API/UI integration and crash/hardware acceptance. This increment
+  is deliberately a component, not an alternative production admission path.
+  See `plans/gpt_remaining.md` for the remaining dependency gates. No commit or
+  push was made.
+
+## GP-07 Bounded Scheduler Catch-Up
+
+- Replaced the silent large-jump lookback clamp with bounded, resumable day-slot
+  scanning. Completion, backward corrections, multi-day windows and deferred
+  restored claims are covered by regressions; repeated restores do not recount
+  misses. Negative scheduler epochs are explicitly rejected, and boundary
+  arithmetic saturates without signed overflow.
+- Full host CTest passed 178/178; scheduler tests also passed with UBSan. The
+  host/firmware build recompiled the scheduler and linked CCU firmware within its
+  size gate. No clock-skew warning appeared, but generated object timestamps were
+  behind source timestamps and the system clock remained unsynchronized.
+- The work limit counts day slots, not measured target execution time. Durable
+  production claim/watermark recovery and full-loop latency qualification remain
+  open; GP-07 is not complete.
+
+## GP-18 Operation Store Increment
+
+- Added a host-only bounded bus-service prototype for single outstanding
+  transactions, safety-priority cancellation, exact response correlation,
+  bounded waits and explicit uncertain-send/bus-fault outcomes. Reviews led to
+  removal of protocol retransmission without node replay protection and to
+  reserving the old response window before a preempting safety transmission.
+  The prototype is not wired into target firmware: remote UART idle detection,
+  framing, session authority and saturated safety-queue handling remain open.
+  Full host CTest passed 177/177; firmware cross-build passed size gates.
+- Build clock-skew diagnosis: the VM clock is approximately two hours behind
+  the CIFS server which timestamps build outputs. Build-only future timestamps
+  were normalized without changing source files. This is temporary: new builds
+  can recreate future timestamps. `timedatectl set-ntp true` reports NTP is not
+  supported, and noninteractive sudo requires a password, so system clock
+  synchronization could not be performed in this environment.
+- Added host-tested PC polling primitives with operation and exact link
+  session/sequence matching, bounded timeout and send-failure backoff. Target
+  polling is deliberately disabled: review found the UART can transmit only
+  one frame at a time, and the candidate scheduler could preempt STOP or collide
+  with a response. Unsolicited target PC status is ignored until a verified
+  single-master arbiter and turnaround policy exist. All 176 registered host
+  tests and the target cross-build pass; bus timing remains unqualified.
+- PC reset now rejects active work, unverified stops and latched physical
+  hazards; it preserves the operation-ID fence and terminal meter evidence on
+  accepted resets. Stop verification requires valid no-flow telemetry, and new
+  starts reject lockout flags even if the state is otherwise idle. The complete
+  175-test host suite and PC firmware size gate pass. These protections are RAM
+  only: boot currently clears hazard evidence, and no evidence-bearing recovery
+  or reboot-safe lockout mechanism exists. Do not treat reboot as safe recovery.
+- The PC now rejects non-increasing identified START IDs within its current
+  power session while retaining idempotence for the active ID. Its in-memory
+  high-water mark survives `irr_pc_reset`, but not initialization or power loss;
+  durable session/epoch fencing remains required before claiming reboot replay
+  protection. Legacy ID-zero starts are refused after an identified operation.
+  PC/node tests and the complete 175-test host suite pass; firmware size gates
+  pass. Controller/PC allocator synchronization remains an open integration risk.
+- PC status now carries operation-correlated meter volume and explicit validity.
+  Quality is accumulated per operation and latched at terminal: a sensor fault
+  cannot later become a valid dose merely because a subsequent sample recovers.
+  PC faults propagate to the CCU and prevent success; matched PC status is also
+  accepted while isolating. Target flow hardware remains unqualified and fails
+  closed. Clean host and target builds and 175/175 CTest tests passed. This
+  changes the protocol-v2 status payload length; mixed earlier v2 peers reject
+  it rather than interoperate. Target status polling, hardware qualification,
+  freshness and reboot-persistent replay fencing remain open.
+- Durable terminal accounting now distinguishes unknown water volumes using
+  `IRR_OPERATION_VOLUME_UNKNOWN`, which survives journal recovery. The common
+  meter latches the maximum observed positive reading; no observed reading after
+  dispatch remains unknown. Destination attribution is unknown without evidence,
+  and uncertain stop/isolation is not assigned a fabricated numeric bound. The
+  coordinator, store and runtime tests pass, as do all 175 registered CTest tests;
+  the CCU cross-build passes its size gate. Target meter reporting, explicit
+  measurement quality, sentinel-aware budget/history/UI consumers and physical
+  reconciliation remain open. Zero meter feedback cannot yet prove a valid zero.
+- Exposed operation-scoped stop and abort-all through `CcuRuntime` and its C
+  bridge. Results distinguish accepted asynchronous active stops from durably
+  cancelled queued work. Invalid stop timestamps are rejected; abort-all remains
+  available even with an invalid timestamp. Status filtering now accepts
+  appropriately correlated PC and VC acknowledgements during `Aborted`.
+  Runtime tests and all 175 registered CTest tests pass; the CCU cross-build
+  passes its size gate with the existing clock-skew caveat. External API routing,
+  terminal-completion reporting and hardware qualification remain open.
+- Added coordinator-level operation-ID-scoped stop and explicit `abortAll`.
+  Queued stops preserve FIFO order and durably record cancellation when storage
+  is attached; a failed or unavailable store fences admission. Active stops use
+  the bounded isolation path and return request acceptance, not proof of a
+  durable terminal. Coordinator tests pass (43 cases), the complete host suite
+  passes 175/175, and clean firmware cross-builds pass size gates. External API
+  routing, resume and hardware qualification remain open.
+- GP-04 containment: coordinator `Aborted` now attempts bounded PC stop and VC
+  closure before recording a terminal result. An unconfirmed stop inhibits its
+  known shared-PC scope (all destinations if unknown), and an unconfirmed closure
+  inhibits the affected scope. Close acknowledgement requires a close request;
+  VC-open waits honor the operation deadline. Abort accounting preserves observed
+  meter feedback. The coordinator's 37 cases and all 175 registered CTest tests
+  pass; `wc_ccu` cross-builds within its size gate. Fixed timeouts, feedback
+  correlation, persistent inhibition and hardware qualification remain open.
+- Journal replay now rejects terminal records inconsistent with dispatch intent
+  and successful outcomes carrying a rejection. Recovered post-dispatch work
+  blocks new store admissions until resolved, and cannot be finished as success
+  without post-restart evidence. Four regression cases were added; physical
+  reconciliation remains outside this primitive.
+- PC STOP and RENEW now carry an operation ID; RENEW uses a relative permit
+  duration and a per-operation sequence. The PC rejects mismatched operations
+  and stale sequences, retains the original expiry for duplicate renewals, and
+  caps fresh renewals at its local run deadline. Mixed older protocol-v2 peers
+  require coordinated upgrade: old STOP/RENEW frame lengths are rejected.
+  Automatic renewal scheduling and a recovery STOP_ALL remain open. Full host
+  CTest passed 175/175 and all target images cross-built; hardware is untested.
+- PC status ACKs now carry the operation ID; the CCU and simulator reject PC
+  feedback for a different or unidentified operation. A scenario regression
+  covers stale terminal feedback. The target still lacks status polling and
+  metered-volume reporting, and session/sequence correlation remains open.
+  Full host CTest: 175/175 passed; target firmware build passed with the
+  existing clock-skew caveat.
+- Added a bounded journal-backed operation store with durable admission,
+  dispatch-intent and terminal records. Recovery classifies admitted work
+  without dispatch intent separately from potentially dispatched work.
+- Added 13 unit cases; the host build and all 174 registered CTest tests pass.
+  The build continues to report filesystem clock skew.
+- The CCU runtime now attaches the store and requires recovery before admission;
+  the coordinator records dispatch intent before actuation and terminal outcomes.
+  Queued dispatch rechecks inhibition, terminal-write failure fences admission,
+  and ambiguous completion is recorded as uncertain. Uncertain recovery inhibits
+  all destinations because shared-PC scope is not yet available at recovery.
+- Production storage configuration and physical STOP/CLOSE reconciliation are
+  not implemented, so the target runtime remains fail-closed. Direct coordinator
+  and simulator users without a store still use volatile behavior. Scheduling,
+  resource reservations and journal compaction remain open.
+- Added a blocking boot check derived from live operation-store readiness, with
+  a C bridge for target diagnostics. An unconfigured or failed store now revokes
+  readiness; this does not add or qualify a target storage backend. The CCU
+  target compiled and linked, and 174/174 host CTest tests passed.
+- PC stop waits in normal stopping and abort are bounded to two seconds, or end
+  immediately on link loss, so valve closure can proceed. An unconfirmed stop is
+  classified uncertain. Regression tests cover timeout and link-loss paths;
+  the full host suite passed 174/174 with the existing clock-skew build caveat.
+- Valve-close confirmation waits in isolation and abort are bounded to one second.
+  Link loss or timeout inhibits the affected scope and records uncertain isolation
+  rather than success. The fixed budget is not yet based on configured valve
+  travel time; command retries and physical recovery remain separate work.
 
 ---
 
@@ -1959,3 +2628,181 @@ in `docs/blocked-features.md`.
   needs a block-aware history layer.
 - `irr_wc_api` remains host-only (file media + 3.4 MiB SD backing), so the CCU
   does not link the product HTTP route table yet.
+
+---
+
+## Modernization Progress Audit (2026-11-04, In Progress)
+
+### Scope and completion criteria
+
+This entry concerns `plans/gpt_plan.md` (GP-01 through GP-40), not the earlier
+S01-S39 milestones. The modernization plan is **not complete**. Earlier session
+messages overstated task completion by equating new modules or individual fixes
+with all of a GP task's integration and acceptance obligations. Those messages
+are not release evidence.
+
+The task-by-task audit and dependency-ordered execution plan are recorded in
+`plans/gpt_remaining.md`. The originally reported 32/6/2 counts were inconsistent
+with the table; the current counts and corrections are recorded in the
+2026-11-05 entry above. No GP task is fully qualified against all acceptance
+obligations.
+
+At the initial audit, clock-authority and journal modules had unit coverage but
+neither was integrated into the runtime. Subsequent increments integrated clock
+authority and bounded journal-backed operation-ID allocation into the CCU path.
+Direct coordinator/simulator paths without a store remain volatile. PC_START,
+STOP, RENEW and status carry operation identity, but session fencing and observable
+command results remain open. Firmware linking and resource checks are not
+hardware qualification.
+
+### Verified implementation increments
+
+- Added portable operation/zone/measurement contracts and initial clock/journal
+  modules, with unit tests. Their remaining integration work is explicitly open.
+- Added a manual-abort stop/close progression and queue cancellation, boot-check
+  readiness gating, PSU heartbeat-loss rail withdrawal, per-VC moisture lookup,
+  terminal measured-dose retention and measured coordinator accounting. These
+  fixes are not a complete arbiter or safety qualification.
+- Added operation-aware PC START replay handling and clean-completion re-arm;
+  carried the ID through the coordinator, codec, simulated bus and node binding.
+  Codec version 2 explicitly rejects CRC-valid version-1 actuation frames because
+  PC_START field meanings changed. Byte-exact codec and node-clock replay tests
+  cover this boundary. All peers must use compatible firmware.
+- Fixed recurrence closed-window recounting, backward-clock watermark rewind,
+  overnight-window missed counting, fresh-init fabricated misses and counter
+  overflow. Large-jump accounting and the full bounded-work contract remain open.
+- Fixed static-asset truncation, history lookahead record loss, corrupt wrapped
+  history ordering, JavaScript helper collisions, monthly-basis preservation and
+  several API narrowing/SSE bounds. Full history snapshots, typed retention,
+  browser acceptance and HTTP origin protection remain open.
+- Added host file replacement using temporary files, file sync and rename, plus
+  a default launch persistence path and periodic save. This is not proof that
+  every acknowledged mutation survives a crash or that target media is wired.
+- Expanded discovery capacity to 33 nodes and unbound/disarmed replaced device
+  records. Full collision-safe replacement/provisioning remains open.
+- Added initial shared-PC inhibition and plan-overflow reporting. Dependency
+  scope, proof-before-clear and complete-plan admission remain open.
+
+### Configuration-validation corrections from the audit
+
+- `irr_revision_stage` now returns a boolean and rejects oversized, missing-data
+  and invalid-arming input without mutating active or previously staged state.
+  The previous truncation behaviour could commit a configuration different from
+  the one supplied by the caller.
+- Blob decoding validates its full input length before narrowing it to eight
+  bits; a 261-byte input can no longer wrap its payload length to zero.
+- Recovery and reconciliation reject unsupported configuration schema versions;
+  an unknown schema cannot establish an armed state.
+- Added regression tests for rejected-stage state preservation, no-commit after
+  an invalid initial stage, length-wrap rejection and unsupported-schema recovery.
+  The truncation, length-wrap and unknown-schema tests failed before their fixes.
+
+### Commissioning and runtime containment corrections
+
+- Target discovery no longer calls the arming API for HELLO responders. Inventory
+  discovery and communication reachability are not authority to actuate.
+- The C commissioning bridge rejects zero serials, unknown roles, master/broadcast
+  addresses and addresses outside the declared 33-node downstream profile.
+- Target receive handling now retains each frame's source address and applies a
+  CcuRuntime source/role/phase filter before feeding status to the active delivery.
+  Tests cover an unrelated VC, wrong device role, idle/wrong phase and reserved
+  addresses. This is containment only: session, transaction and operation-tagged
+  status correlation are still required by GP-13/GP-14/GP-16.
+- Readiness failure during an active delivery now enters abort and continues to
+  emit PC STOP and VC CLOSE until the available feedback confirms termination,
+  while new loop admission stays gated. Previously the readiness gate swallowed
+  all commands, including the stop/isolation progression. Its regression failed
+  before the fix and passes afterward. Full bounded isolation remains open.
+
+### Current verification
+
+- `cmake --build build/host -j 2`: passes, including all four cross-compiled
+  firmware images and their configured RAM/Flash gates.
+- `ctest --test-dir build/host --output-on-failure --no-tests=error`: **174/174**
+  registered tests pass (61 unit, 8 integration, 4 RTOS, 101 scenario). Individual
+  Unity cases inside an executable are not additional CTest registrations.
+- `git diff --check`: passes.
+- No hardware qualification, complete modernization acceptance, commit or push
+  is claimed. Subsequent increments must record their own evidence and preserve
+  the distinction between implemented primitives and integrated product behaviour.
+
+### Clock Authority Integration Increment
+
+- CcuRuntime now owns the clock authority. Its step and C tick bridge no longer
+  accept a caller-supplied calendar epoch/day index. Scheduled evaluation uses
+  validated UTC plus the configured fixed offset; an unknown/expired clock does
+  not evaluate calendar policy. Manual operations and active abort/stop/isolation
+  still run with monotonic deadlines when calendar time is unavailable.
+- Added explicit finite holdover/error limits. A clock without configured limits
+  is unusable. Samples reject unknown sources, invalid Gregorian dates/times,
+  non-UTC input offsets, invalid monotonic instants and excessive initial error,
+  without mutating prior state. Fixed offsets are validated; updates through the
+  runtime apply limits/offset atomically.
+- Clock uncertainty now grows with overflow-safe, ceiling-rounded arithmetic,
+  including fractional microseconds and extreme drift inputs. Local calendar
+  conversion preserves milliseconds and rejects unrepresentable dates. Restart
+  count saturates rather than wrapping.
+- RP2350 uptime now comes from the Pico SDK's 64-bit monotonic hardware timer,
+  not a raw 32-bit FreeRTOS tick count. Target code no longer divides uptime into
+  a pretend calendar epoch. Clock/time/units sources are linked into the CCU image.
+- Added C++ owner APIs and C bridge configuration/sync seams. No real RTC/NTP
+  source or commissioned limits are fabricated: until those are supplied, target
+  automatic calendar admission remains unavailable.
+- Verification: 19 clock primitive cases and 11 CcuRuntime cases pass; the full
+  172/172 registered CTest suite passes. All four firmware images/resource gates
+  pass. CCU image: 313,044 B text and 288,852 B BSS; configured RAM gate reports
+  44% headroom.
+- Still open: durable boot/clock storage, real time-source binding, time-change
+  event/history/UI integration, already-queued automatic-operation revalidation,
+  monotonic/persistent moisture soak and consolidation of the separate host
+  WateringRuntime. GP-06 and GP-19 are not declared complete.
+
+### Media and Journal Durability Increment
+
+- Added borrowed media backend callbacks for read/write/erase/sync, with bounds,
+  alignment, argument validation and backend-error propagation. Existing array
+  media remain explicit synchronous simulation models, not a physical durability
+  guarantee. A missing backend sync operation returns unavailable, not success.
+- Added one-shot sync fault injection alongside the existing offset and torn-write
+  injection. Unconfigured or missing-backing media cannot claim a successful sync.
+- Journal initialization no longer authorizes writing at offset zero. Clean
+  recovery is required first, including ordered record sequences and validation
+  of the complete erased tail. Recovery exposes ready/status separately from its
+  valid-prefix count, so zero records cannot be mistaken for a successful empty
+  recovery after an I/O failure.
+- Append publishes a record sequence only after write, sync and byte-exact
+  readback. Ambiguous I/O/readback failure fences that instance; recovery retains
+  a complete unacknowledged record if it survived. Failed sync is tested both
+  when bytes persisted and when they did not.
+- Corrupt/torn records no longer authorize overwriting the tail or reusing its
+  sequence. A corrupt prefix or sparse non-erased tail remains fenced for explicit
+  repair/generation handling. Byte-erasable geometry is required; the primitive
+  refuses page/block erase geometry rather than erasing adjacent records.
+- Added regression coverage for initialization overwrite, every torn-record byte
+  boundary, failed sync/readback/recovery, duplicate sequences, sparse corruption,
+  sequence exhaustion, missing sync and a backend that falsely acknowledges
+  discarded writes. Record codec validation leaves output fields unchanged on
+  failure. The original overwrite and torn-tail sequence-reuse regressions failed
+  before their fixes.
+- Added `hal/host/paged_file_media.*`: descriptor-backed logical byte media with
+  no capacity-sized RAM mirror. Explicit creation uses exclusive create, bounded
+  512-byte erased-fill chunks, file sync and parent-directory sync; existing
+  images are never truncated on create collision. Reopen requires an exact-size
+  regular file; close invalidates the embedded borrowed media context.
+- Backend pread/pwrite/fsync retry interrupted system calls and reject short I/O.
+  Journal append/close/reopen/recover is tested against actual temporary files,
+  not just the array model. The existing WC history still uses its old RAM mirror;
+  switching that owner and adding manifests remain separate integration work.
+- Verification: 15 media cases, 15 journal cases (including a per-byte tear loop),
+  and 9 paged-file cases pass. A clean cross-target rebuild followed by a clean
+  host rebuild and the complete **173/173** CTest suite passed. All four firmware
+  resource gates pass: PSU RAM headroom 65%, PC 58%, VC 59%, CCU 44%.
+- Build caveat: generated dependencies and some SDK artifacts reported filesystem
+  clock skew (up to about 84 seconds) even during clean rebuilding; an existing
+  Pico SDK unused-parameter warning was also emitted. Sources were explicitly
+  rebuilt and tests passed, but warning-free reproducible qualification is not
+  claimed. No system clock or source timestamps were modified to hide this.
+- These are storage primitives and barriers, not a completed operation store.
+  Durable operation IDs/admission, ADMIT/DISPATCH_INTENT/result projection,
+  manifests/generations/compaction, product storage routing and target media
+  drivers remain open. GP-10, GP-11 and GP-18 are not declared complete.

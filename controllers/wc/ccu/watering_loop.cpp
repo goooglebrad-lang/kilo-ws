@@ -37,7 +37,9 @@ WateringLoop::WateringLoop(CommissioningCoordinator &cc, DeviceSupervisor &sup,
 bool WateringLoop::addEntry(const WateringEntry &e)
 {
     if (count_ >= kMaxEntries ||
-        (e.moisture_enabled && !irr_moisture_config_valid(&e.moisture))) {
+        (e.schedule_enabled && !irr_recurrence_valid(&e.schedule)) ||
+        (e.moisture_enabled && (e.moisture_sensor_serial == 0u ||
+                              !irr_moisture_config_valid(&e.moisture)))) {
         return false;
     }
     for (size_t i = 0; i < count_; i++) {
@@ -53,6 +55,43 @@ bool WateringLoop::addEntry(const WateringEntry &e)
         irr_moisture_init(&states_[count_].moisture, &entries_[count_].moisture);
     }
     count_++;
+    return true;
+}
+
+bool WateringLoop::nextScheduledOccurrence(size_t index, int64_t from_epoch,
+                                            int64_t *occurrence_epoch,
+                                            int64_t *window_close) const
+{
+    return index < count_ && entries_[index].schedule_enabled &&
+        !entries_[index].moisture_enabled &&
+        irr_scheduler_next(&states_[index].scheduler, from_epoch,
+                             occurrence_epoch, window_close);
+}
+
+bool WateringLoop::reconfigureMoisture(size_t index, const irr_moisture_config_t &cfg,
+                                       irr_time_us now_us)
+{
+    if (index >= count_ || !entries_[index].moisture_enabled ||
+        states_[index].moisture_pending != IRR_OPERATION_ID_NONE) return false;
+    irr_moisture_t candidate = states_[index].moisture;
+    if (!irr_moisture_reconfigure(&candidate, &cfg, now_us)) return false;
+    states_[index].moisture = candidate;
+    entries_[index].moisture = cfg;
+    return true;
+}
+
+bool WateringLoop::rearmMoisture(size_t index, irr_time_us now_us)
+{
+    return index < count_ && entries_[index].moisture_enabled &&
+        states_[index].moisture_pending == IRR_OPERATION_ID_NONE &&
+        !wc_.active() && !wc_.hasQueuedWork() &&
+        irr_moisture_rearm(&states_[index].moisture, now_us);
+}
+
+bool WateringLoop::moistureState(size_t index, irr_moisture_t &out) const
+{
+    if (index >= count_ || !entries_[index].moisture_enabled) return false;
+    out = states_[index].moisture;
     return true;
 }
 
@@ -100,10 +139,14 @@ void WateringLoop::trackPending(irr_time_us now_us)
     for (size_t i = 0; i < count_; ++i) {
         EntryState &st = states_[i];
         if (st.moisture_pending == IRR_OPERATION_ID_NONE) continue;
-        if (!irr_moisture_hold(&st.moisture, now_us)) continue;
         if (wc_.phase() == DeliveryPhase::Done &&
             wc_.current().operation_id == st.moisture_pending)
+            st.moisture_terminal_observed = true;
+        if (!irr_moisture_hold(&st.moisture, now_us)) continue;
+        if (st.moisture_terminal_observed) {
             st.moisture_pending = IRR_OPERATION_ID_NONE;
+            st.moisture_terminal_observed = false;
+        }
     }
 }
 
@@ -112,6 +155,7 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
                              MoistureSampleFn moisture_fn, void *moisture_ctx)
 {
     trackPending(now_us);
+    if (!automatic_admission_enabled_) return wc_.step(now_us, fb, epoch_s);
     for (size_t i = 0; i < count_; i++) {
         WateringEntry &e = entries_[i];
         EntryState &st = states_[i];
@@ -138,7 +182,7 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
             moisture_fn != nullptr) {
             irr_telemetry_t m{};
             m.quality = IRR_QUALITY_UNSUPPORTED;
-            moisture_fn(moisture_ctx, e.vc_serial, now_us, &m);
+            moisture_fn(moisture_ctx, e.moisture_sensor_serial, now_us, &m);
             irr_moisture_inputs_t in;
             in.moisture = m;
             in.now_us = now_us;

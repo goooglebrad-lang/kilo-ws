@@ -53,10 +53,22 @@ struct WateringRuntime {
     irr::wc::WateringCoordinator wc{cc, sup};
     std::unique_ptr<irr::wc::WateringLoop> loop;
     bool plan_overflow = false; /* some entries were rejected (plan full) */
+    bool config_pending = false;
+    bool config_unsupported = false;
 };
 std::unique_ptr<WateringRuntime> g_watering;
 uint64_t g_watering_fingerprint = 0;
 irr_sim_watering_cfg_fn g_watering_cfg_fn = nullptr;
+
+bool wateringOwnerMustBePreserved()
+{
+    if (g_watering == nullptr || g_watering->loop == nullptr) return false;
+    if (g_watering->wc.active() || g_watering->wc.hasQueuedWork()) return true;
+    for (size_t i = 0; i < g_watering->loop->entryCount(); i++) {
+        if (g_watering->loop->entry(i).moisture_enabled) return true;
+    }
+    return false;
+}
 
 /* D11 moisture-timeout: track the active delivery's duration. */
 int64_t g_active_since_us = 0;
@@ -122,14 +134,54 @@ static void sample_sensors()
 
 uint32_t net_serial(const char *s)
 {
-    unsigned int v = 0;
-    if (std::sscanf(s, "VC-%u", &v) == 1) {
-        return (uint32_t)v;
+    if (s == nullptr) return 0;
+    bool pc = std::strncmp(s, "PC-", 3) == 0;
+    if (!pc && std::strncmp(s, "VC-", 3) != 0) return 0;
+    const char *p = s + 3;
+    if (*p == '\0') return 0;
+    uint32_t value = 0;
+    for (; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return 0;
+        uint32_t digit = static_cast<uint32_t>(*p - '0');
+        if (value > (UINT32_C(0x7fffffff) - digit) / 10u) return 0;
+        value = value * 10u + digit;
     }
-    if (std::sscanf(s, "PC-%u", &v) == 1) {
-        return (uint32_t)v | 0x80000000u; /* role-qualified, no PC/VC collision */
+    return value == 0 ? 0 : value | (pc ? UINT32_C(0x80000000) : 0u);
+}
+
+/* The current supervisor/feedback owner supports one PC, not a partial
+ * multi-PC plan. A displayable inventory is not actuation permission. */
+bool supportedWateringTopology(const irr_wc_topology_t &topo)
+{
+    size_t inventory_vcs = 0;
+    for (const irr::PcState &pc : g_topo.pcs) {
+        if ((net_serial(pc.serial) & UINT32_C(0x80000000)) == 0) return false;
+        for (const irr::LineState &line : pc.lines) {
+            inventory_vcs += line.vcs.size();
+            for (const irr::VcState &vc : line.vcs) {
+                uint32_t serial = net_serial(vc.serial);
+                if (serial == 0 || (serial & UINT32_C(0x80000000)) != 0) return false;
+            }
+        }
     }
-    return 0;
+    if (g_topo.pcs.size() != 1 || inventory_vcs != topo.net_vc_count ||
+        inventory_vcs > IRR_WC_MAX_VCS || topo.pc_count != 1 ||
+        topo.pcs[0].id == 0 || topo.pcs[0].address == 0 ||
+        topo.pcs[0].address > 254 || (net_serial(topo.pcs[0].serial) & 0x80000000u) == 0)
+        return false;
+    for (uint8_t i = 0; i < topo.net_vc_count; ++i) {
+        const irr_wc_net_vc_t &vc = topo.net_vcs[i];
+        uint32_t serial = net_serial(vc.serial);
+        if (serial == 0 || (serial & 0x80000000u) != 0 ||
+            vc.pc_id != topo.pcs[0].id || vc.line_id < 1 || vc.line_id > IRR_WC_MAX_LINES ||
+            vc.address == 0 || vc.address > 254 || vc.address == topo.pcs[0].address)
+            return false;
+        for (uint8_t j = 0; j < i; ++j) {
+            if (serial == net_serial(topo.net_vcs[j].serial) ||
+                vc.address == topo.net_vcs[j].address) return false;
+        }
+    }
+    return true;
 }
 
 /* Per-zone schedule -> shared recurrence (D12). Weekly + interval_days > 1 is
@@ -262,19 +314,28 @@ void syncWatering()
     } else {
         std::memset(&cfg, 0, sizeof(cfg));
     }
-    g_max_duration_s = cfg.max_duration_s > 0 ? cfg.max_duration_s : 600;
-
     uint64_t fp = (uint64_t)topo.net_vc_count * 1000003u + (uint64_t)topo.pc_count * 10007u;
+    for (uint8_t i = 0; i < topo.pc_count; i++) {
+        fp = fp * 31u + net_serial(topo.pcs[i].serial);
+        fp = fp * 31u + topo.pcs[i].id;
+        fp = fp * 31u + topo.pcs[i].address;
+    }
     for (uint8_t i = 0; i < topo.net_vc_count; i++) {
         fp = fp * 31u + (uint64_t)net_serial(topo.net_vcs[i].serial);
+        fp = fp * 31u + topo.net_vcs[i].pc_id;
+        fp = fp * 31u + topo.net_vcs[i].line_id;
+        fp = fp * 31u + topo.net_vcs[i].address;
     }
     fp = fp * 33u + (uint64_t)cfg.period;
-    fp = fp * 33u + (uint64_t)cfg.start_time[0] + ((uint64_t)cfg.start_time[1] << 8);
+    for (size_t i = 0; i < sizeof(cfg.start_time); i++) {
+        fp = fp * 33u + (unsigned char)cfg.start_time[i];
+    }
     fp = fp * 33u + (uint64_t)cfg.freq_times;
     fp = fp * 33u + (uint64_t)cfg.freq_per_days;
     fp = fp * 33u + (uint64_t)(uint32_t)cfg.portion_ml;
     fp = fp * 33u + (cfg.moisture_enabled ? 1u : 0u);
     fp = fp * 33u + (uint64_t)(uint32_t)cfg.humidity_target_pct;
+    fp = fp * 33u + (uint64_t)(uint32_t)cfg.max_duration_s;
 
     irr_wc_zone_cfg_t zones[IRR_WC_MAX_ZONES];
     const size_t zone_count = irr_wc_api_get_zones(zones, IRR_WC_MAX_ZONES);
@@ -300,36 +361,47 @@ void syncWatering()
         fp = fp * 31u + (z.explicit_schedule ? 1u : 0u);
     }
 
+    const bool supported = supportedWateringTopology(topo);
     if (fp == g_watering_fingerprint && g_watering != nullptr) {
+        g_watering->config_pending = false;
+        g_watering->config_unsupported = g_watering->config_unsupported || !supported;
+        return;
+    }
+    if (wateringOwnerMustBePreserved()) {
+        g_watering->config_pending = true;
+        g_watering->config_unsupported = g_watering->config_unsupported || !supported;
         return;
     }
     g_watering_fingerprint = fp;
+    g_max_duration_s = cfg.max_duration_s > 0 ? cfg.max_duration_s : 600;
 
     auto rt = std::make_unique<WateringRuntime>();
+    rt->loop = std::make_unique<irr::wc::WateringLoop>(rt->cc, rt->sup, rt->wc);
+    rt->config_unsupported = !supported;
+    if (!supported) {
+        rt->loop->setAutomaticAdmissionEnabled(false);
+        g_watering = std::move(rt);
+        return;
+    }
 
     /* One RS-485 inventory: commission every discovered PC and VC. */
     for (uint8_t i = 0; i < topo.pc_count; i++) {
-        (void)rt->cc.addDevice(net_serial(topo.pcs[i].serial),
-                               irr::wc::DeviceRole::Pc, topo.pcs[i].address);
+        if (!rt->cc.addDevice(net_serial(topo.pcs[i].serial),
+                              irr::wc::DeviceRole::Pc, topo.pcs[i].address))
+            rt->config_unsupported = true;
     }
     for (uint8_t i = 0; i < topo.net_vc_count; i++) {
-        (void)rt->cc.addDevice(net_serial(topo.net_vcs[i].serial),
-                               irr::wc::DeviceRole::Vc, topo.net_vcs[i].address);
+        if (!rt->cc.addDevice(net_serial(topo.net_vcs[i].serial),
+                              irr::wc::DeviceRole::Vc, topo.net_vcs[i].address))
+            rt->config_unsupported = true;
     }
 
     /* Each VC is a flower-watering valve on its own line, so each gets its own
      * destination (0..N-1, same order as net_vcs). */
     for (uint8_t i = 0; i < topo.net_vc_count; i++) {
-        (void)rt->cc.bindDestination(net_serial(topo.net_vcs[i].serial),
-                                     (int)i);
+        if (!rt->cc.bindDestination(net_serial(topo.net_vcs[i].serial), (int)i))
+            rt->config_unsupported = true;
     }
-    for (size_t i = 0; i < rt->cc.count(); i++) {
-        irr::wc::DeviceRecord *d = rt->cc.at(i);
-        (void)rt->cc.arm(d->serial);
-        rt->sup.noteLink(d->serial, true, 0);
-    }
-
-    rt->loop = std::make_unique<irr::wc::WateringLoop>(rt->cc, rt->sup, rt->wc);
 
     irr_recurrence_t sched = translate_schedule(cfg);
 
@@ -343,6 +415,11 @@ void syncWatering()
         if (moisture) {
             e.moisture.dose_ul = (uint64_t)(uint32_t)cfg.portion_ml * 1000u;
             e.moisture.daily_cap_ul = e.moisture.dose_ul * 4u;
+            /* Explicit synchronous simulator profile, not hardware defaults. */
+            e.moisture.max_sample_age_us = 1000000;
+            e.moisture.sensor_warmup_us = 0;
+            e.moisture.campaign_cap_ul = e.moisture.daily_cap_ul;
+            e.moisture.max_campaign_doses = 4;
             int32_t target = cfg.humidity_target_pct;
             if (target < 0) target = 0;
             if (target > 100) target = 100;
@@ -371,6 +448,10 @@ void syncWatering()
         if (moisture) {
             e.moisture.dose_ul = e.volume_ul;
             e.moisture.daily_cap_ul = e.moisture.dose_ul * 4u;
+            e.moisture.max_sample_age_us = 1000000;
+            e.moisture.sensor_warmup_us = 0;
+            e.moisture.campaign_cap_ul = e.moisture.daily_cap_ul;
+            e.moisture.max_campaign_doses = 4;
             int32_t target = z->target_moisture_pct;
             if (target < 0) target = 0;
             if (target > 100) target = 100;
@@ -406,6 +487,7 @@ void syncWatering()
         e.pc_serial = pc_serial;
         fill_entry(e, cfg.moisture_enabled);
         apply_zone(e, find_vc_zone(zones, zone_count, vc.serial));
+        e.moisture_sensor_serial = e.vc_serial;
         if (!rt->loop->addEntry(e)) {
             rt->plan_overflow = true; /* reject, do not silently drop (F33) */
         }
@@ -440,6 +522,16 @@ void syncWatering()
         }
     }
 
+    if (!rt->plan_overflow && !rt->config_unsupported) {
+        for (size_t i = 0; i < rt->cc.count(); ++i) {
+            irr::wc::DeviceRecord *d = rt->cc.at(i);
+            if (!rt->cc.arm(d->serial)) rt->config_unsupported = true;
+            rt->sup.noteLink(d->serial, true, 0);
+        }
+    }
+    if (rt->plan_overflow || rt->config_unsupported)
+        for (size_t i = 0; i < rt->cc.count(); ++i) (void)rt->cc.disarm(rt->cc.at(i)->serial);
+    g_max_duration_s = cfg.max_duration_s > 0 ? cfg.max_duration_s : 600;
     g_watering = std::move(rt);
 }
 
@@ -451,13 +543,7 @@ static void sample_zone_moisture(void *ctx, uint32_t vc_serial,
     (void)ctx;
     std::memset(out, 0, sizeof(*out));
     out->quality = IRR_QUALITY_UNSUPPORTED;
-    out->timestamp_us = now_us;
-    int64_t pct = 0;
-    if (vc_serial != 0 && g_network.vcMoisturePct(vc_serial, now_us, &pct)) {
-        out->value = pct * 10; /* percent -> permille */
-        out->scale = 0;
-        out->quality = IRR_QUALITY_VALID;
-    }
+    if (vc_serial != 0) (void)g_network.vcMoistureTelemetry(vc_serial, now_us, out);
 }
 
 void stepWatering(int64_t now_us)
@@ -502,6 +588,8 @@ void stepWatering(int64_t now_us)
 
     /* Per-zone soil moisture is sampled through the callback; each entry
      * evaluates its own VC's soil state (F07). */
+    g_watering->loop->setAutomaticAdmissionEnabled(!g_watering->config_pending &&
+        !g_watering->config_unsupported && !g_watering->plan_overflow);
     irr::wc::WcCommand cmd = g_watering->loop->step(
         (irr_time_us)now_us, epoch_s, fb, sample_zone_moisture, nullptr);
 
@@ -1321,6 +1409,10 @@ void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp
 void handle_topology_vc_add(const irr_http_request_t *req,
                             irr_http_response_t *resp)
 {
+    if (wateringOwnerMustBePreserved()) {
+        irr_http_respond_json(resp, 409, "{\"error\":\"watering_busy\"}", sizeof("{\"error\":\"watering_busy\"}") - 1u);
+        return;
+    }
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     if (!irr_json_begin_object(&r)) {
@@ -1386,6 +1478,10 @@ void handle_topology_vc_add(const irr_http_request_t *req,
 void handle_topology_vc_remove(const irr_http_request_t *req,
                                irr_http_response_t *resp)
 {
+    if (wateringOwnerMustBePreserved()) {
+        irr_http_respond_json(resp, 409, "{\"error\":\"watering_busy\"}", sizeof("{\"error\":\"watering_busy\"}") - 1u);
+        return;
+    }
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     if (!irr_json_begin_object(&r)) {
@@ -1456,6 +1552,10 @@ void handle_topology_load(const irr_http_request_t *req,
                           irr_http_response_t *resp)
 {
     (void)req;
+    if (wateringOwnerMustBePreserved()) {
+        irr_http_respond_json(resp, 409, "{\"error\":\"watering_busy\"}", sizeof("{\"error\":\"watering_busy\"}") - 1u);
+        return;
+    }
     SimTopology tmp;
     std::string err;
     if (!irr::loadTopologyFile(tmp, g_fixture_path, &err)) {
@@ -1701,6 +1801,9 @@ void handle_engine(const irr_http_request_t *req, irr_http_response_t *resp)
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "steps");
     irr_json_w_uint(&w, g_sim.step_count);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "watering_config_pending");
+    irr_json_w_bool(&w, g_watering != nullptr && g_watering->config_pending);
     irr_json_w_obj_end(&w);
     write_json_body(resp, 200, &w);
 }
@@ -1880,6 +1983,8 @@ void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out)
     out->schedules_claimed = g_watering->loop->schedulesClaimed();
     out->doses_released = g_watering->loop->dosesReleased();
     out->plan_overflow = g_watering->plan_overflow;
+    out->config_pending = g_watering->config_pending;
+    out->config_unsupported = g_watering->config_unsupported;
     for (size_t i = 0; i < g_watering->loop->entryCount(); i++) {
         const irr::wc::WateringEntry &e = g_watering->loop->entry(i);
         out->accounted_ul += g_watering->loop->accounted(e.destination);
@@ -1895,7 +2000,8 @@ void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out)
 
 bool irr_sim_api_world_set_pump(bool run)
 {
-    if (g_topo.pcs.empty()) {
+    if (g_topo.pcs.empty() || (run && (g_topo.pcs.size() != 1 ||
+        (g_watering != nullptr && g_watering->config_unsupported)))) {
         return false;
     }
     g_topo.pcs[0].pump_on = run;
@@ -1905,7 +2011,8 @@ bool irr_sim_api_world_set_pump(bool run)
 
 bool irr_sim_api_world_set_valve(uint8_t valve_id, bool open)
 {
-    if (g_topo.pcs.empty() || valve_id == 0u) {
+    if (g_topo.pcs.empty() || valve_id == 0u || (open &&
+        (g_topo.pcs.size() != 1 || (g_watering != nullptr && g_watering->config_unsupported)))) {
         return false;
     }
     irr::PcState &pc = g_topo.pcs[0];
@@ -1968,6 +2075,8 @@ bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume
     if (op != IRR_WC_WATER_START) {
         return false;
     }
+    if (g_watering->config_pending || g_watering->config_unsupported || g_watering->plan_overflow)
+        return false;
     irr_wc_topology_t topo;
     if (!g_network.snapshot(&topo)) {
         return false;
@@ -2000,7 +2109,7 @@ bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume
 
 bool irr_sim_api_world_zone_cmd(const irr_wc_zone_cmd_t *cmd)
 {
-    if (cmd == nullptr) {
+    if (cmd == nullptr || wateringOwnerMustBePreserved()) {
         return false;
     }
     switch (cmd->op) {

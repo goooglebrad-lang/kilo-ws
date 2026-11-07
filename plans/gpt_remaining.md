@@ -26,15 +26,20 @@ Completed work and verification evidence belong in `implementing.md`.
   service/history publication. Qualify bounded I/O, rollover/recovery and physical
   clock/error limits; remove remaining host-model uptime/fabricated-validity paths.
 - [ ] **GP-07:** Persist production claims/watermarks and stable occurrence IDs;
-  share next-occurrence logic with preview; enforce whole-window feasibility and
-  qualify full-loop latency on target.
+  bind shared recurrence preview to product services/UI; complete commissioned
+  volume/flow/prime/coast feasibility and qualify full-loop latency on target.
+  Durable claims require authoritative stable schedule IDs and edit semantics.
 - [ ] **GP-08:** Journal policy/hold/soak state atomically with admission/results;
-  preserve restrictions through configuration edits; finish durable campaign
-  limits/rearm, sensor binding/calibration/freshness/warm-up/nonresponse logic,
-  explicit recovery and separately enabled capped fallback policy.
-- [ ] **GP-09:** Implement the durable effective-config owner, stable-ID allocation,
-  expected-revision CAS, staged/readback publication, affected-scope disarm,
-  transactional topology apply and explicit refusal of unsupported multi-PC shapes.
+  integrate authoritative configuration edits, persisted campaign limits/rearm
+  and recovery with the product owner. Qualify sensor channel/binding/calibration,
+  physical warm-up/freshness and response diagnostics; add a separately enabled
+  capped fallback only with commissioned limits. Portable restrictions and
+  simulator edit suspension are not durable product-state recovery.
+- [ ] **GP-09:** Wire the typed config owner and qualified validation/quiesce
+  callbacks into product host/target startup; migrate legacy records and route
+  every writer through required CAS. Finish field-presence/provenance resolution,
+  restart-safe transactional topology apply, retired-ID policy and explicit rearm.
+  Legacy RAM-backed writes and simulator shape refusal do not close those gaps.
 - [ ] **GP-10:** Route product storage through bounded paged backends instead of
   multi-MiB RAM backing; implement a redundant layout/region manifest, complete
   geometry/partition accounting and crash-tested checkpoints.

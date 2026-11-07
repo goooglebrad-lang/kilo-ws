@@ -5,6 +5,194 @@ verified results. After verification, remove implemented substeps from
 `plans/gpt_remaining.md`; keep only outstanding implementation, integration and
 qualification there. Historical entries below describe the state at their date.
 
+## 2026-11-07 GP-09 Typed Configuration and Mutation Boundaries
+
+- Added `shared/data/config_service.{h,c}`, a single-threaded, caller-owned
+  32-zone configuration authority over an exclusive byte-erasable journal region.
+  The versioned little-endian payload is 121 bytes / 136 framed bytes. The typed
+  effective record has stable identity, explicit physical/soil bindings, exclusive
+  OFF/SCHEDULE/MOISTURE policy, dose basis/plant count, recurrence and finite
+  runtime/volume/moisture limits. Per-zone and per-plant four-plant quantities are
+  distinct, checked for overflow and never inferred from legacy ambiguous fields.
+- Every create/update/delete requires the current global revision. Stale clients
+  cannot publish, IDs are service-allocated rather than discovery-derived, and
+  full-history high-water replay retains holes/tombstones without ID reuse.
+  Semantic no-ops do not append, consume a revision or call scope preparation.
+  Counter exhaustion and capacity are explicit errors, not wrap or truncation.
+- Required capability validation and quiesce/disarm callbacks precede commit.
+  Changed scope is prepared before append; verified sync/readback precedes RAM
+  publication. Duplicate VC, overlapping whole-outlet/VC and incompatible
+  same-outlet shapes are rejected. Recovery structurally checks all records and
+  validates final live bindings, never historical obsolete hardware bindings.
+  Recovered snapshots are unarmed; no arm/grant API is invented.
+- Ambiguous media failures fence readiness but retain the prior readable snapshot.
+  The journal deliberately fences non-erased torn tails; recovery does not hide
+  them by selecting an older prefix. Fully synced-but-unacknowledged records may
+  recover as newer unarmed state. The service does not implement rollback
+  authentication, media provisioning, compaction, rollover or legacy migration.
+  Caller-supplied recovery staging avoids a hidden multi-kilobyte local frame.
+- Legacy watering/schedule/settings/zone POSTs now stage and validate complete
+  candidates, reject recognized duplicates/narrowing/trailing content and reject
+  unsupported `expected_revision` instead of pretending to honor it. Empty zone
+  schedules remain no-ops; volume/no-op saves preserve monthly basis and unknown
+  bindings do not create ghost zones. No-op settings/zones do not write records.
+  Watering/schedule remain volatile and no global product CAS is claimed.
+- Review found a settings retry could erase the last confirmed slot after metadata
+  advanced on an unverified write. Settings/zones now latch `write_fenced` before
+  writing and clear it only after successful verification. Sync/readback/commit
+  ambiguity prevents a retry from erasing confirmed data; white-box tests inject
+  faults without exposing production fault-control endpoints. GETs expose the
+  fence. A legacy error is still ambiguous across reboot: a complete newer record
+  may load, and RAM-backed stores require explicit file persistence.
+- Simulator plan construction rejects unsupported multi-PC shapes, malformed/
+  role-colliding serials and inventory truncation before enabling a partial plan.
+  Commissioning/arming happens only after complete entry construction; invalid
+  plans are disarmed and publish `config_unsupported`. Automatic/manual starts
+  are refused while stop/abort and retained-owner cleanup remain available.
+  Regression fixtures verify the default one-PC plan still works and unsupported
+  shapes cannot silently enable the first PC or first 32 VCs.
+- Strict object-close checks exposed a pre-existing reader error where empty
+  nested containers lost the parent separator state. Fixed object/array close
+  state and preserved parse errors; trailing commas in recognized scalar/nested
+  configuration structures are rejected. This is not a complete audit of the
+  permissive unknown-value skip path. A writer unit test now checks explicit
+  payload length rather than reading an uninitialized terminator.
+- Verification: full CTest passes 183/183 (69 unit, 8 integration, 102 scenario,
+  4 RTOS entries), including three new test executables. The 13-case config service
+  suite and 10-case JSON suite pass standalone strict-warning UBSan checks;
+  service instrumentation covers new module/tests, not every linked library.
+  Fault coverage includes all 136 framed torn-write positions and erase/write/
+  sync/readback boundaries; CAS/sparse IDs/scope callbacks/binding/volume round
+  trips, legacy unchanged GETs/no-op writes/fenced retries and topology refusal
+  are covered. Host and cross-compiled firmware size gates pass; CCU stays at
+  325620 text / 296980 BSS bytes, 43% configured RAM headroom. Host owner/staging
+  sizes are 5216/5144 B; Cortex-M33 4688/4632 B. Local target recovery/upsert/
+  commit frames measure 760/576/160 B, not total call-chain stack. No downloads,
+  new build trees or target heap. `/tmp` remains 559 MiB used / 396 MiB available
+  (59%); workspace scratch only. Prior GP-07/GP-08 edits remain intact.
+- GP-09 remains open for wiring the owner into all HTTP/config/topology writers,
+  authoritative field presence/provenance and schema migration, real validated
+  capability/disarm adapters, target startup/worker placement, batch topology
+  transactions, retired-ID/rearm policy, manifests/anti-rollback and physical
+  qualification. Legacy routes are not made CAS-safe by the existence of this
+  separate owner, and no stable IDs are fabricated for the live legacy model.
+
+## 2026-11-06 GP-08 Bounded Moisture and Retained Restrictions
+
+- Moisture configuration now requires an explicit finite sample-age bound and
+  campaign volume/count bounds; warmup is explicit and may be zero for fixtures.
+  Missing limits inhibit the policy instead of choosing a hardware default.
+  Quality/unit/range/future-time checks preserve the source capture timestamp.
+  A warmed-up sensor must provide an acquisition after warmup, and soak completion
+  requires a post-soak acquisition rather than a still-age-valid cached reading.
+  These are normalized 0..1000 soil inputs, not a new raw-sensor calibration map.
+- Added campaign volume/count charges independent of the rolling daily bucket.
+  Daily aging cannot replenish a dry/stuck campaign. Reaching a campaign limit
+  latches a terminal state; increasing caps or changing the calendar does not
+  restart it. Explicit rearm resets campaign counters but retains the daily debit.
+  Wet target completion also latches; ordinary readings cannot silently rearm it.
+- Added validated, bootstrap-only recovery evidence with independent daily and
+  campaign counters, state, previous longer soak/warmup durations and sticky
+  pending-limit evidence. Unknown downtime is not credited: recovery rebases full
+  waits/aging conservatively. Restore cannot replace a live campaign with zero
+  evidence. Long soaks may retain campaign charges after the daily bucket ages;
+  rearmed campaigns may retain daily charges with zero current-campaign debit.
+  This API is not a persisted product encoding or an independent journal.
+- Parameter edits retain reservations, target/limit/inhibited latches and the
+  longer active wait. Lowering then raising a cap cannot clear a pending limit.
+  Loop owner ports expose snapshots, supported parameter edits and explicit rearm;
+  admitted correlated work blocks disruptive edits/rearm. A separate soil source
+  serial is mandatory for moisture entries instead of implicitly using the
+  watering VC or another zone's sample. Existing adapters support one soil channel
+  per VC; product channel/capability/identity commissioning remains open.
+- Simulator configuration changes no longer replace an active/queued owner or
+  any existing moisture policy context. They publish `config_pending`, suspend
+  new automatic admission, and retain feedback/STOP/isolation and pending tracking.
+  Reverting the effective fingerprint does not reset policy evidence. Disruptive
+  topology edits are refused while the owner must be retained. Effective timeout
+  configuration changes only with an accepted owner. The legacy 64-bit fingerprint
+  is not a collision-proof revision/arming contract; explicit whole-world reset
+  remains a simulation reset, not durable product recovery.
+- Simulated soil telemetry now validates response source and retains actual local
+  simulator capture time. Cache reads and scenario callbacks no longer create
+  freshness. Fixtures provide explicit profile bounds, soil bindings and new
+  post-dose samples. SC018 still exercises the daily cap independently of a
+  separate larger campaign bound; SC067 supplies complete explicit recovery
+  evidence rather than assuming downtime completed a soak.
+- Independent review caught live-restore reset, valid long-soak recovery, loss of
+  terminal observation on invalid time, and pre-soak cached-reading reuse. All
+  were addressed with regressions. A matching terminal observation is retained
+  through backward/sentinel time and starts the hold/soak rebase only at the next
+  valid owner instant; unrelated operation results cannot release it.
+  Integration fixtures now make configuration idle before resetting the simulator
+  world, rather than relying on topology edits to erase another test's live work.
+- Verification: final full CTest run passes 180/180 (66 unit, 8 integration,
+  102 scenario, 4 RTOS entries); the 26-case moisture suite also passes standalone
+  `-Wall -Wextra -Werror` with UBSan. Host and firmware builds/size gates pass.
+  CCU text/BSS is 325620/296980 B (+576/+4320 B from GP-07), 43% configured RAM
+  headroom; measured host/target runtime sizes are 21256/20560 B. No downloads or
+  new build trees. Workspace scratch/probes only; `/tmp` remains 559 MiB used /
+  396 MiB available (59%). `git diff --check` passes. Prior GP-07 edits preserved.
+- GP-08 remains open for atomic durable coupling of policy/hold/soak/debits and
+  rearm to ADMIT/results, stable configuration identities and product restore,
+  authoritative edit/recovery ownership, physical sensor binding/calibration and
+  response qualification, and a separately enabled capped fallback policy.
+  No fallback is enabled by this increment and no physical safety limit is claimed.
+
+## 2026-11-06 GP-07 Shared Recurrence and Window Capacity
+
+- Added read-only `irr_scheduler_next` and routed execution's `irr_scheduler_due`
+  through the same eligibility implementation. Preview respects claimed/missed
+  frontiers, deferred claims and incomplete bounded scans without changing state
+  or failure outputs. Direct recurrence arithmetic supports daily, weekly, sparse
+  N-day anchors, clamped monthly days, leap years, overnight and multi-day windows.
+  Extreme epoch/close overflow fails closed; monthly math does not narrow years.
+- Added shared selected-rule validation for preview, matching, catch-up and entry
+  installation. Invalid time/window/mask/monthday/N-day anchor configurations do
+  not install or accrue phantom misses. N-day anchors explicitly refer to civil
+  days: no occurrence is eligible before the nonnegative anchor day.
+- Added `WateringLoop::nextScheduledOccurrence` over the actual execution
+  scheduler state. It uses an ephemeral entry index, not a new stable schedule
+  identity, and does not grant arming/admission permission. Moisture-gated doses
+  are not represented as automatic schedule claims.
+- Reproduced insufficient-window admission before the fix: a ten-second deadline
+  fit the window but its full PC-stop/VC-isolation envelope did not (58 coordinator
+  cases, 1 failure). Finite-window requests now reserve the existing cleanup
+  envelope after hard expiry and one full initial permit before it. Admission
+  includes conservative active/queued predecessor release bounds, rejects
+  arithmetic overflow, and runs before operation-ID allocation/durable ADMIT.
+  Unwindowed manual behavior is unchanged.
+- Revalidate capacity before VC opening, while awaiting its acknowledgment and
+  before PC start. Whole-second civil samples reserve unknown fractional phase;
+  a forward correction with too little time remaining closes a prepared VC rather
+  than starting the PC. Active monotonic STOP/isolation logic is not replaced by
+  calendar time. This is a necessary time-envelope check, not a calibrated
+  requested-volume or physical flow/prime/coast completion guarantee.
+- Tests cover preview/execution equivalence, claim-aware nonmutation, monthly
+  29/30/31 and leap clamps, N-day interval 65535, long/overnight windows, malformed
+  rules and integer extremes. Coordinator/loop regressions cover exact capacity,
+  active and queued predecessors, VC-less isolation, no ADMIT/ID/claim/hold on
+  rejection, and civil/monotonic pre-dispatch revalidation. Updated older tests
+  that deliberately admitted impossible windows. The simulator bridge now expects
+  only the feasible first claim rather than claiming five destinations up front;
+  the remaining occurrences remain eligible for later ticks.
+- Verification: final full CTest run passes 180/180 (66 unit, 8 integration,
+  102 scenario, 4 RTOS entries). All 29 scheduler cases also pass a standalone
+  `-Wall -Wextra -Werror` undefined-behavior-sanitized build. Host build and all
+  firmware size gates pass: CCU text/BSS 325044/292660 B (+588/+0 B), 44% configured
+  RAM headroom, no new heap/state/layout requirements. Independent diff/call-path
+  review reported no concrete introduced findings. `git diff --check` passes;
+  workspace temporary storage used, no downloads/new build trees, `/tmp` remains
+  559 MiB used / 396 MiB available (59%).
+- GP-07 remains open. Existing durable ADMIT records retain civil windows but
+  lack authoritative stable schedule/occurrence IDs and a full-history claim/scan
+  projection; retained result slots can be evicted. RAM claims after ADMIT cannot
+  by themselves close the crash gap. Stable configuration identity/edit semantics
+  must precede atomic production claim/watermark recovery; no IDs are fabricated
+  from destination/serial/revision or a new media partition. Product service/UI
+  preview binding, restart/property evidence and commissioned flow/prime/coast/
+  latency feasibility remain outstanding. The existing cold-run guard is retained.
+
 ## 2026-11-06 GP-06 Clock Evidence and Durable Context
 
 - Added a non-wrapping change generation for accepted UTC samples, actual fixed

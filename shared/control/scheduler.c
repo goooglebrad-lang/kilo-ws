@@ -134,7 +134,7 @@ static int64_t day_index(int64_t epoch)
     return floor_div(epoch, IRR_SECONDS_PER_DAY);
 }
 
-int irr_days_in_month(int year, int month)
+static int days_in_month_wide(int64_t year, int month)
 {
     static const uint8_t kDays[12] = {31, 28, 31, 30, 31, 30,
                                       31, 31, 30, 31, 30, 31};
@@ -148,9 +148,28 @@ int irr_days_in_month(int year, int month)
     return (int)kDays[month - 1];
 }
 
+int irr_days_in_month(int year, int month)
+{
+    return days_in_month_wide(year, month);
+}
+
+bool irr_recurrence_valid(const irr_recurrence_t *r)
+{
+    if (r == NULL || r->hour > 23 || r->minute > 59 || r->window_minutes == 0)
+        return false;
+    switch (r->kind) {
+    case IRR_RECUR_DAILY: return true;
+    case IRR_RECUR_WEEKLY:
+        return (r->weekday_mask & 0x7f) != 0 && (r->weekday_mask & 0x80) == 0;
+    case IRR_RECUR_N_DAYS: return r->n_days != 0 && r->anchor_epoch >= 0;
+    case IRR_RECUR_MONTHLY: return r->day_of_month >= 1 && r->day_of_month <= 31;
+    default: return false;
+    }
+}
+
 bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
 {
-    if (epoch < 0) {
+    if (!irr_recurrence_valid(r) || epoch < 0) {
         return false; /* negative epochs are outside the supported domain */
     }
     int64_t day = day_index(epoch);
@@ -160,18 +179,19 @@ bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
     case IRR_RECUR_WEEKLY:
         return (r->weekday_mask & (uint8_t)(1u << irr_epoch_weekday(epoch))) != 0u;
     case IRR_RECUR_N_DAYS:
-        if (r->n_days == 0u) {
+        if (r->n_days == 0u || r->anchor_epoch < 0 ||
+            day < day_index(r->anchor_epoch)) {
             return false;
         }
         return ((day - day_index(r->anchor_epoch)) % (int64_t)r->n_days) == 0;
     case IRR_RECUR_MONTHLY: {
-        if (r->day_of_month == 0u) {
+        if (r->day_of_month == 0u || r->day_of_month > 31u) {
             return false;
         }
         int64_t y;
         unsigned m, d;
         civil_from_days(day, &y, &m, &d);
-        unsigned dim = (unsigned)irr_days_in_month((int)y, (int)m);
+        unsigned dim = (unsigned)days_in_month_wide(y, (int)m);
         unsigned want = r->day_of_month;
         if (want > dim) {
             want = dim; /* 29..31 clamp to the last day of shorter months */
@@ -249,7 +269,7 @@ void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch)
 
 void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch)
 {
-    if (now_epoch < 0) {
+    if (s == NULL || !irr_recurrence_valid(&s->rule) || now_epoch < 0) {
         return; /* negative epochs are outside the supported domain */
     }
     /* Walk occurrences whose window has fully closed without a claim. The
@@ -336,46 +356,62 @@ void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch)
     s->scan_incomplete = true;
 }
 
-bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
-                       int64_t *occurrence_epoch, int64_t *window_close)
+bool irr_scheduler_next(const irr_scheduler_t *s, int64_t from_epoch,
+                        int64_t *occurrence_epoch, int64_t *window_close)
 {
-    if (now_epoch < 0) {
-        return false; /* negative epochs are outside the supported domain */
-    }
-    /* Do not claim ahead of a bounded catch-up; the unscanned closed windows
-     * would otherwise be silently skipped by the claim marker. A clock that is
-     * behind the frontier has no unscanned interval ahead of it, so its still
-     * open windows remain eligible. */
-    if (s->scan_incomplete && now_epoch > s->scanned_through_epoch) {
+    if (s == NULL || from_epoch < 0 ||
+        (s->scan_incomplete && from_epoch > s->scanned_through_epoch)) {
         return false;
     }
+    const irr_recurrence_t *r = &s->rule;
+    if (!irr_recurrence_valid(r)) {
+        return false;
+    }
+    int64_t window = (int64_t)r->window_minutes * 60;
+    int64_t frontier = from_epoch > s->scanned_through_epoch
+                           ? from_epoch : s->scanned_through_epoch;
+    int64_t earliest = frontier >= window ? frontier - window + 1 : 0;
+    if (s->last_claimed_epoch >= earliest) {
+        if (s->last_claimed_epoch == INT64_MAX) return false;
+        earliest = s->last_claimed_epoch + 1;
+    }
+    int64_t tod = (int64_t)r->hour * 3600 + (int64_t)r->minute * 60;
+    int64_t day = earliest / IRR_SECONDS_PER_DAY;
+    if (earliest % IRR_SECONDS_PER_DAY > tod) day++;
 
-    int64_t window_seconds = (int64_t)s->rule.window_minutes * 60;
-    int64_t lookback_days =
-        (window_seconds + IRR_SECONDS_PER_DAY - 1) / IRR_SECONDS_PER_DAY;
-    int64_t now_day = day_index(now_epoch);
-
-    /* Check the whole still-open window span oldest first. This covers a night
-     * window crossing midnight (SC19) and windows longer than one day. */
-    for (int64_t back = lookback_days; back >= 0; back--) {
-        int64_t occ = occurrence_for_day(&s->rule, now_day - back);
-        if (occ < 0) {
+    /* At most one eligible occurrence is excluded by a deferred claim. */
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (r->kind == IRR_RECUR_N_DAYS) {
+            int64_t anchor = day_index(r->anchor_epoch);
+            if (day < anchor) day = anchor;
+            int64_t rem = (day - anchor) % r->n_days;
+            if (rem != 0) day += r->n_days - rem;
+        } else if (r->kind == IRR_RECUR_WEEKLY) {
+            int weekday = (int)((day + 3) % 7);
+            int offset = 0;
+            while (offset < 7 && !(r->weekday_mask & (1u << ((weekday + offset) % 7))))
+                offset++;
+            day += offset;
+        } else if (r->kind == IRR_RECUR_MONTHLY) {
+            int64_t year;
+            unsigned month, date;
+            civil_from_days(day, &year, &month, &date);
+            unsigned dim = (unsigned)days_in_month_wide(year, (int)month);
+            unsigned wanted = r->day_of_month < dim ? r->day_of_month : dim;
+            if (date > wanted) {
+                if (++month == 13) { month = 1; year++; }
+                dim = (unsigned)days_in_month_wide(year, (int)month);
+                wanted = r->day_of_month < dim ? r->day_of_month : dim;
+            }
+            day = days_from_civil(year, month, wanted);
+        }
+        if (day > (INT64_MAX - tod) / IRR_SECONDS_PER_DAY) return false;
+        int64_t occ = day * IRR_SECONDS_PER_DAY + tod;
+        if (occ > INT64_MAX - window) return false;
+        int64_t close = occ + window;
+        if (occ == s->pending_claim_epoch) {
+            day++;
             continue;
-        }
-        int64_t close = add_sat(occ, window_seconds);
-        if (now_epoch < occ) {
-            continue; /* not yet due */
-        }
-        if (now_epoch >= close) {
-            continue; /* window closed */
-        }
-        if (occ <= s->last_claimed_epoch ||
-            occ == s->pending_claim_epoch) {
-            continue; /* already claimed */
-        }
-        if (s->scanned_through_epoch >= 0 &&
-            close <= s->scanned_through_epoch) {
-            continue; /* already counted as missed before a backward jump */
         }
         if (occurrence_epoch != NULL) {
             *occurrence_epoch = occ;
@@ -386,6 +422,17 @@ bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
         return true;
     }
     return false;
+}
+
+bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
+                       int64_t *occurrence_epoch, int64_t *window_close)
+{
+    int64_t occ, close;
+    if (!irr_scheduler_next(s, now_epoch, &occ, &close) || occ > now_epoch)
+        return false;
+    if (occurrence_epoch != NULL) *occurrence_epoch = occ;
+    if (window_close != NULL) *window_close = close;
+    return true;
 }
 
 bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch)

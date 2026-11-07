@@ -118,6 +118,29 @@ static void test_adc_latency_surfaces_stale(void)
     TEST_ASSERT_TRUE(out.net_vcs[0].moisture_valid);
 }
 
+static void test_moisture_capture_provenance(void)
+{
+    Rs485Network net;
+    SimTopology t = makeDefaultTopology();
+    net.resync(t);
+    irr_telemetry_t sample{};
+    TEST_ASSERT_FALSE(net.vcMoistureTelemetry(1u, 1000, &sample));
+    net.step(t, 1000);
+    TEST_ASSERT_FALSE(net.vcMoistureTelemetry(999999u, 2000, &sample));
+    TEST_ASSERT_FALSE(net.vcMoistureTelemetry(1u, 999, &sample));
+    TEST_ASSERT_TRUE(net.vcMoistureTelemetry(1u, 2000, &sample));
+    TEST_ASSERT_EQUAL_INT64(1000, sample.timestamp_us);
+    TEST_ASSERT_EQUAL_INT64(300, sample.value);
+    TEST_ASSERT_TRUE(net.vcMoistureTelemetry(1u, 3000000, &sample));
+    TEST_ASSERT_EQUAL_INT64(1000, sample.timestamp_us); /* no fresh capture */
+
+    DriverFaults f;
+    f.adc_latency_ticks = 1;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
+    net.step(t, 4000000);
+    TEST_ASSERT_FALSE(net.vcMoistureTelemetry(1u, 4000000, &sample));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -126,5 +149,6 @@ int main(void)
     RUN_TEST(test_de_turnaround_too_long_loses_response);
     RUN_TEST(test_teardrop_drops_telemetry);
     RUN_TEST(test_adc_latency_surfaces_stale);
+    RUN_TEST(test_moisture_capture_provenance);
     return UNITY_END();
 }

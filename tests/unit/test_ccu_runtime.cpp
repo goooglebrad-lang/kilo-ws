@@ -935,7 +935,8 @@ static void check_moisture_tracking_across_unavailable_authority(bool lose_boot)
     e.deadline_us = 60000000;
     e.permit_us = 30000000;
     e.moisture_enabled = true;
-    e.moisture = {5000, 15000, 300, 600, 30};
+    e.moisture = {5000, 15000, 300, 600, 30, 1000000, 0, 15000, 3};
+    e.moisture_sensor_serial = 1;
     TEST_ASSERT_TRUE(rt.loop().addEntry(e));
     TEST_ASSERT_TRUE(rt.configureClock(1000, 1000000, 0)); /* fixture holdover */
     irr_calendar_t utc = runtime_utc_fixture();

@@ -26,6 +26,7 @@ void irr_media_init(irr_media_t *m, irr_media_kind_t kind, uint8_t *backing,
     irr_fault_reset(&m->fault);
     m->ops = NULL;
     m->ctx = NULL;
+    m->incarnation = 0;
 }
 
 static bool kind_valid(irr_media_kind_t kind)
@@ -72,6 +73,7 @@ int irr_media_init_backend(irr_media_t *m, irr_media_kind_t kind,
     irr_fault_reset(&m->fault);
     m->ops = ops;
     m->ctx = ctx;
+    m->incarnation = 0;
     return IRR_MEDIA_OK;
 }
 

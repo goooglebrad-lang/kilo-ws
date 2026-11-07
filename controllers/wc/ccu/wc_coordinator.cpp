@@ -21,10 +21,26 @@ bool withinWindow(const DeliveryRequest &r, irr_time_us now)
         (r.window_close_us == IRR_TIME_NEVER || now < r.window_close_us);
 }
 
-bool withinCivilWindow(const DeliveryRequest &r, int64_t epoch_s)
+irr_time_us completionBound(const DeliveryRequest &r, irr_time_us now)
 {
-    return r.civil_close_epoch_s == 0 ||
-        (epoch_s >= r.civil_open_epoch_s && epoch_s < r.civil_close_epoch_s);
+    irr_time_us end = r.deadline > now ? r.deadline : now;
+    return irr_time_add_us(end, WateringCoordinator::kPcTerminalTimeoutUs +
+        (r.vc_serial == 0 ? 0 : WateringCoordinator::kVcCloseTimeoutUs));
+}
+
+bool withinCivilWindow(const DeliveryRequest &r, int64_t epoch_s, irr_time_us now)
+{
+    if (r.civil_close_epoch_s == 0) return true;
+    if (epoch_s < r.civil_open_epoch_s || epoch_s >= r.civil_close_epoch_s)
+        return false;
+    irr_time_us end = completionBound(r, now);
+    if (end == IRR_TIME_NEVER || end <= now) return false;
+    /* The calendar sample is whole seconds, so reserve the unknown phase rather
+     * than granting another fractional second at the civil close. */
+    int64_t remaining_s = r.civil_close_epoch_s - epoch_s - 1;
+    irr_time_us budget = end - now;
+    int64_t required_s = budget / 1000000 + (budget % 1000000 != 0);
+    return remaining_s >= required_s;
 }
 
 } // namespace
@@ -372,7 +388,8 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
         request.civil_open_epoch_s < 0 || request.civil_close_epoch_s < 0 ||
         (request.civil_close_epoch_s == 0 && request.civil_open_epoch_s != 0) ||
         (request.civil_close_epoch_s != 0 && request.civil_close_epoch_s <= request.civil_open_epoch_s) ||
-        !withinWindow(request, now_us) || now_us >= request.deadline) return false;
+        !withinWindow(request, now_us) || now_us >= request.deadline ||
+        !windowFeasible(request, now_us, true)) return false;
 
     irr_operation_id_t operation_id = IRR_OPERATION_ID_NONE;
     const ZoneBinding *zone = nullptr;
@@ -416,6 +433,31 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
     queue_count_++;
     if (admitted_id != nullptr) *admitted_id = operation_id;
     return true;
+}
+
+bool WateringCoordinator::windowFeasible(const DeliveryRequest &request,
+                                         irr_time_us now, bool include_queue) const
+{
+    if (request.window_close_us == IRR_TIME_NEVER && request.civil_close_epoch_s == 0)
+        return true;
+    irr_time_us finish = completionBound(request, now);
+    if (finish == IRR_TIME_NEVER || finish > request.window_close_us) return false;
+    irr_time_us start = now;
+    if (include_queue) {
+        if (phase_ != DeliveryPhase::Idle && phase_ != DeliveryPhase::Done) {
+            irr_time_us release = completionBound(active_, now);
+            if (release == IRR_TIME_NEVER) return false;
+            if (release > start) start = release;
+        }
+        for (size_t i = 0; i < queue_count_; ++i) {
+            const DeliveryRequest &queued = queue_[(queue_head_ + i) % kMaxQueue];
+            irr_time_us release = completionBound(queued, now);
+            if (release == IRR_TIME_NEVER) return false;
+            if (release > start) start = release;
+        }
+    }
+    return start < request.deadline && request.pc_permit_us > 0 &&
+           request.pc_permit_us <= request.deadline - start;
 }
 
 bool WateringCoordinator::bindingMatches(const DeliveryRequest &request) const
@@ -833,7 +875,7 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
         /* Inhibition can change while a request is queued: revalidate before
          * the first irreversible hydraulic command. */
         if (inhibited_[r.destination] || !withinWindow(r, now) ||
-            !withinCivilWindow(r, civil_epoch_s) ||
+            !windowFeasible(r, now, false) || !withinCivilWindow(r, civil_epoch_s, now) ||
             (store_ != nullptr && !bindingMatches(r))) {
             phase_ = DeliveryPhase::Aborted;
             return WcCommand{};
@@ -875,7 +917,7 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
     case DeliveryPhase::AwaitVcAck: {
         const DeliveryRequest &r = active_;
         if (now >= r.deadline || !withinWindow(r, now) ||
-            !withinCivilWindow(r, civil_epoch_s) ||
+            !windowFeasible(r, now, false) || !withinCivilWindow(r, civil_epoch_s, now) ||
             (store_ != nullptr && !bindingMatches(r))) {
             /* The open command is irreversible once issued: close the VC before
              * recording the terminal result, and never start the PC late. */
@@ -915,7 +957,7 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
     case DeliveryPhase::StartPc: {
         const DeliveryRequest &r = active_;
         if (inhibited_[r.destination] || !withinWindow(r, now) ||
-            !withinCivilWindow(r, civil_epoch_s) ||
+            !windowFeasible(r, now, false) || !withinCivilWindow(r, civil_epoch_s, now) ||
             (store_ != nullptr && !bindingMatches(r))) {
             phase_ = vc_opened_ ? DeliveryPhase::Aborting
                                : DeliveryPhase::Aborted;

@@ -25,7 +25,9 @@ static void test_writer_object(void)
     irr_json_w_obj_end(&w);
 
     TEST_ASSERT_FALSE(w.overflow);
-    TEST_ASSERT_EQUAL_STRING("{\"ok\":true,\"name\":\"a\\\"b\\nc\",\"n\":-42}", buf);
+    const char *expected = "{\"ok\":true,\"name\":\"a\\\"b\\nc\",\"n\":-42}";
+    TEST_ASSERT_EQUAL_size_t(strlen(expected), w.len);
+    TEST_ASSERT_EQUAL_MEMORY(expected, buf, w.len);
 }
 
 static void test_writer_overflow(void)
@@ -169,6 +171,58 @@ static void test_parse_nested_object(void)
     TEST_ASSERT_EQUAL_INT64(7, v);
 }
 
+static void test_object_close_does_not_hide_a_prior_parse_error(void)
+{
+    const char *docs[] = {"{\"v\":1,}", "{\"v\":1,,}"};
+    for (size_t i = 0; i < sizeof(docs) / sizeof(docs[0]); ++i) {
+        irr_json_reader_t r;
+        irr_json_reader_init(&r, docs[i], strlen(docs[i]));
+        TEST_ASSERT_TRUE(irr_json_begin_object(&r));
+        char key[8];
+        while (irr_json_next_key(&r, key, sizeof(key))) {
+            int64_t value;
+            TEST_ASSERT_TRUE(irr_json_read_int(&r, &value));
+        }
+        TEST_ASSERT_FALSE(irr_json_end_object_value(&r));
+        TEST_ASSERT_FALSE(irr_json_end_object(&r));
+    }
+}
+
+static void test_empty_nested_containers_restore_parent_separator_state(void)
+{
+    const char *doc = "{\"a\":[{},{}],\"b\":[[],[]],\"v\":7}";
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, doc, strlen(doc));
+    TEST_ASSERT_TRUE(irr_json_begin_object(&r));
+    char key[8];
+    TEST_ASSERT_TRUE(irr_json_next_key(&r, key, sizeof(key)));
+    TEST_ASSERT_TRUE(irr_json_begin_array(&r));
+    for (unsigned i = 0; i < 2; ++i) {
+        TEST_ASSERT_TRUE(irr_json_array_next(&r));
+        TEST_ASSERT_TRUE(irr_json_begin_object(&r));
+        TEST_ASSERT_FALSE(irr_json_next_key(&r, key, sizeof(key)));
+        TEST_ASSERT_TRUE(irr_json_end_object_value(&r));
+    }
+    TEST_ASSERT_FALSE(irr_json_array_next(&r));
+    TEST_ASSERT_TRUE(irr_json_end_array(&r));
+    TEST_ASSERT_TRUE(irr_json_next_key(&r, key, sizeof(key)));
+    TEST_ASSERT_TRUE(irr_json_begin_array(&r));
+    for (unsigned i = 0; i < 2; ++i) {
+        TEST_ASSERT_TRUE(irr_json_array_next(&r));
+        TEST_ASSERT_TRUE(irr_json_begin_array(&r));
+        TEST_ASSERT_FALSE(irr_json_array_next(&r));
+        TEST_ASSERT_TRUE(irr_json_end_array(&r));
+    }
+    TEST_ASSERT_FALSE(irr_json_array_next(&r));
+    TEST_ASSERT_TRUE(irr_json_end_array(&r));
+    TEST_ASSERT_TRUE(irr_json_next_key(&r, key, sizeof(key)));
+    int64_t value;
+    TEST_ASSERT_TRUE(irr_json_read_int(&r, &value));
+    TEST_ASSERT_FALSE(irr_json_next_key(&r, key, sizeof(key)));
+    TEST_ASSERT_TRUE(irr_json_end_object(&r));
+    TEST_ASSERT_EQUAL_INT64(7, value);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -180,5 +234,7 @@ int main(void)
     RUN_TEST(test_parse_malformed_rejected);
     RUN_TEST(test_parse_skip_nested);
     RUN_TEST(test_parse_nested_object);
+    RUN_TEST(test_object_close_does_not_hide_a_prior_parse_error);
+    RUN_TEST(test_empty_nested_containers_restore_parent_separator_state);
     return UNITY_END();
 }

@@ -126,6 +126,13 @@ static size_t post(uint16_t port, const char *path, const char *body,
 static void reset_sim(void)
 {
     uint8_t out[512];
+    /* WC config survives a simulator world reset. Make the next fresh owner
+     * idle before resetting, rather than depending on a previous test's active
+     * midnight schedule being destructively replaced by a topology edit. */
+    (void)post(WC_PORT, "/api/v1/config/schedule",
+               "{\"period\":\"allday\",\"start_time\":\"23:59\","
+               "\"frequency\":{\"times\":1,\"per_days\":1},\"portion_ml\":1000,"
+               "\"moisture\":{\"enabled\":false}}", out, sizeof(out));
     (void)post(SIM_PORT, "/api/v1/control", "{\"action\":\"reset\"}",
                out, sizeof(out));
 }
@@ -320,11 +327,32 @@ static void test_schedule_opens_vc(void)
         strstr((char *)out,
                "\"serial\":\"VC-0001\",\"online\":true,\"open\":true"));
 
-    /* The watering run state reports the claimed schedules (one per VC plus the
-     * VC-less line: five destinations). */
+    /* Only the active destination is claimed. The remaining four cannot fit
+     * behind its worst-case deadline with their unchanged 60-second expiry;
+     * they remain eligible for a later tick, rather than being claimed early. */
     (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":true"));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":5"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":1"));
+
+    /* Saving a different schedule must not replace the active coordinator. */
+    (void)post(WC_PORT, "/api/v1/config/schedule",
+               "{\"period\":\"allday\",\"start_time\":\"01:00\","
+               "\"frequency_times\":1,\"frequency_per_days\":1}",
+               out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"config_pending\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":1"));
+    (void)post(WC_PORT, "/api/v1/config/schedule",
+               "{\"period\":\"allday\",\"start_time\":\"00:00\","
+               "\"frequency_times\":1,\"frequency_per_days\":1}",
+               out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"config_pending\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":1"));
+    (void)post(WC_PORT, "/api/v1/config/zones/retype",
+               "{\"pc\":1,\"line\":1,\"kind\":1}", out, sizeof(out));
+    TEST_ASSERT_NULL(strstr((char *)out, "200 OK")); /* cannot rebuild active cores */
 }
 
 

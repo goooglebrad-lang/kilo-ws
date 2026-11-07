@@ -242,11 +242,31 @@ the path).
 
 ### Controller settings
 
+Legacy `watering`, `schedule`, `settings` and `zones` POST handlers validate a
+complete candidate before publishing it. They reject narrowing overflow,
+duplicate recognized keys, malformed recognized structures/trailing tokens and
+unsupported `expected_revision` with `400`; they do not implement CAS. Missing
+fields preserve the current value. An empty zone `schedule` object does not set
+`explicit_schedule`, and volume-only edits preserve a monthly schedule basis.
+Unseeded zone bindings return `404` instead of allocating an implicit zone.
+
+Settings and zone no-ops do not write storage. Their GET responses include
+`write_fenced`: an ambiguous erase/write/sync/readback failure blocks further
+writes to that region in the live owner until explicit recovery/reinitialization.
+The confirmed RAM candidate is retained, but an error response is **not** a
+crash-atomic rejection: recovery may find a completely written newer record.
+These legacy stores are host RAM until explicit file persistence; watering and
+schedule remain volatile. Topology commands are not an atomic durable batch.
+
+The separate portable `irr_config_service_*` owner requires CAS on every
+mutation, owns stable IDs and publishes verified records unarmed. It is not a
+new HTTP route and is not yet the authority behind the legacy routes above.
+
 - `GET /api/v1/config/settings` →
   `{"diagnostic_mode":bool,"battery_alarm_pct":<n>,"battery_warn_pct":<n>,
   "pressure_tolerance_pct":<n>,"pressure_alarm_pct":<n>,"flow_tolerance_pct":<n>,
   "temp_tolerance_mc":<n>,"poll_period_ms":<n>,"timeout_ms":<n>,
-  "retry_delay_ms":<n>}`.
+  "retry_delay_ms":<n>,"write_fenced":bool}`.
 - `POST /api/v1/config/settings` — accepts any subset; `diagnostic_mode` is a
   bool, the numeric fields must be ≥ 0 → `200` full object or `400`. The
   diagnostic-mode toggle persists to a dedicated durable config store.
@@ -280,8 +300,21 @@ the path).
 ### Watering run state
 
 - `GET /api/v1/watering/status` → `{"active":bool,"accounted_ul":<n>,"entries":<n>,
-  "schedules_claimed":<n>,"doses_released":<n>}`. With the host bridge active it
+  "schedules_claimed":<n>,"doses_released":<n>,"config_pending":bool,
+  "config_unsupported":bool}`. With the host bridge active it
   reflects the live `WateringLoop`; without a source the zeroed stub is returned.
+  The simulator sets `config_pending` when a requested configuration would replace
+  an active/queued owner or discard moisture restrictions. The effective owner
+  continues feedback/STOP/isolation and pending-result tracking, but new automatic
+  admission is suspended; a successful config-save response does not prove that
+  the new plan is effective. Restoring the prior effective fingerprint resumes
+  admission without resetting its retained policy state. This is a conservative
+  simulator guard, not a collision-proof configuration revision/arming protocol.
+  `config_unsupported` blocks new automatic/manual watering when the simulator's
+  single-PC owner cannot represent the topology, a serial is malformed or
+  role-colliding, or discovery truncates the configured inventory. No first-PC
+  or first-32-VC partial plan is silently enabled. STOP/abort remains available;
+  this does not claim multi-PC execution or qualified product commissioning.
 
 ### History / logs / export
 

@@ -136,6 +136,7 @@ private:
     irr_moisture_t moist_{};
     bool has_moist_ = false;
     irr_telemetry_t moist_reading_{};
+    uint32_t moist_sensor_serial_ = 0;
     bool moist_window_open_ = false;
     int64_t last_moist_dose_ul_ = 0;
 

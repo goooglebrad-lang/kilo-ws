@@ -177,6 +177,7 @@ void irr_paged_file_media_init(irr_paged_file_media_t *p)
         return;
     }
     paged_invalidate(p);
+    p->incarnation = 0;
 }
 
 int irr_paged_file_media_open(irr_paged_file_media_t *p, const char *path,
@@ -185,7 +186,7 @@ int irr_paged_file_media_open(irr_paged_file_media_t *p, const char *path,
     if (p == NULL || path == NULL || size == 0u) {
         return IRR_PAGED_FILE_ERR_ARG;
     }
-    if (p->fd >= 0) {
+    if (p->fd >= 0 || p->incarnation >= UINT64_MAX - 1u) {
         return IRR_PAGED_FILE_ERR_STATE;
     }
 
@@ -250,6 +251,7 @@ int irr_paged_file_media_open(irr_paged_file_media_t *p, const char *path,
 
     p->fd = fd;
     p->size = size;
+    p->media.incarnation = ++p->incarnation;
     return IRR_PAGED_FILE_OK;
 }
 

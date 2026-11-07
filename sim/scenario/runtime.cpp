@@ -20,6 +20,26 @@ irr_telemetry_t tele(int32_t value, int32_t scale, irr_quality_t q)
     return t;
 }
 
+bool moistureConfig(const Action &a, int64_t dose, irr_moisture_config_t &cfg)
+{
+    if (dose <= 0 || a.daily_cap_ul < 0 || a.campaign_cap_ul <= 0 ||
+        a.max_campaign_doses <= 0 || a.max_campaign_doses >= UINT32_MAX ||
+        a.soak_minutes < 0 || a.soak_minutes > UINT32_MAX ||
+        a.dry_threshold < 0 || a.dry_threshold > 1000 ||
+        a.wet_threshold < 0 || a.wet_threshold > 1000) return false;
+    cfg = {};
+    cfg.dose_ul = static_cast<uint64_t>(dose);
+    cfg.daily_cap_ul = static_cast<uint64_t>(a.daily_cap_ul);
+    cfg.dry_threshold_permille = static_cast<int32_t>(a.dry_threshold);
+    cfg.wet_threshold_permille = static_cast<int32_t>(a.wet_threshold);
+    cfg.soak_minutes = static_cast<uint32_t>(a.soak_minutes);
+    cfg.max_sample_age_us = a.max_sample_age_us;
+    cfg.sensor_warmup_us = a.sensor_warmup_us;
+    cfg.campaign_cap_ul = static_cast<uint64_t>(a.campaign_cap_ul);
+    cfg.max_campaign_doses = static_cast<uint32_t>(a.max_campaign_doses);
+    return irr_moisture_config_valid(&cfg);
+}
+
 const std::vector<std::string> &pcObservations()
 {
     static const std::vector<std::string> v = {
@@ -61,7 +81,7 @@ const std::vector<std::string> &schedObservations()
 const std::vector<std::string> &moistObservations()
 {
     static const std::vector<std::string> v = {
-        "state", "dose_now", "reserved_ul", "doses_reserved"};
+        "state", "dose_now", "reserved_ul", "doses_reserved", "campaign_ul", "campaign_doses"};
     return v;
 }
 
@@ -499,11 +519,12 @@ bool ScenarioRuntime::apply(const Action &a)
         }
         e.moisture_enabled = (a.moisture_enabled != 0);
         if (e.moisture_enabled) {
-            e.moisture.dose_ul = static_cast<uint64_t>(a.dose_ul);
-            e.moisture.daily_cap_ul = static_cast<uint64_t>(a.daily_cap_ul);
-            e.moisture.dry_threshold_permille = static_cast<int32_t>(a.dry_threshold);
-            e.moisture.wet_threshold_permille = static_cast<int32_t>(a.wet_threshold);
-            e.moisture.soak_minutes = static_cast<uint32_t>(a.soak_minutes);
+            bool found = false;
+            e.moisture_sensor_serial = serialOf(a.moisture_sensor, &found);
+            if (!found || !moistureConfig(a, a.dose_ul, e.moisture)) {
+                error_ = "loop.add invalid moisture profile/binding";
+                return false;
+            }
         }
         if (!loop_->addEntry(e)) {
             error_ = "loop.add rejected the entry";
@@ -567,22 +588,30 @@ bool ScenarioRuntime::apply(const Action &a)
         return true;
     case ActionType::MoistInit: {
         irr_moisture_config_t c;
-        c.dose_ul = static_cast<uint64_t>(a.volume_ul);
-        c.daily_cap_ul = static_cast<uint64_t>(a.daily_cap_ul);
-        c.dry_threshold_permille = static_cast<int32_t>(a.dry_threshold);
-        c.wet_threshold_permille = static_cast<int32_t>(a.wet_threshold);
-        c.soak_minutes = static_cast<uint32_t>(a.soak_minutes);
+        if (!moistureConfig(a, a.volume_ul, c)) {
+            error_ = "moist.init invalid moisture profile";
+            return false;
+        }
         irr_moisture_init(&moist_, &c);
         has_moist_ = true;
         return true;
     }
     case ActionType::MoistReading: {
+        if (a.reading < INT32_MIN || a.reading > INT32_MAX || a.quality < 0 || a.quality > 3)
+            return false;
+        moist_sensor_serial_ = 0;
+        if (!a.vc.empty()) {
+            bool found = false;
+            moist_sensor_serial_ = serialOf(a.vc, &found);
+            if (!found) return false;
+        }
         moist_reading_.value = static_cast<int32_t>(a.reading);
         moist_reading_.scale = 0;
-        moist_reading_.quality = (a.quality >= 2) ? IRR_QUALITY_VALID
+        moist_reading_.quality = a.quality == 3 ? IRR_QUALITY_UNSUPPORTED :
+                                 (a.quality == 2) ? IRR_QUALITY_VALID
                                  : (a.quality == 1) ? IRR_QUALITY_STALE
                                                     : IRR_QUALITY_INVALID;
-        moist_reading_.timestamp_us = 0;
+        moist_reading_.timestamp_us = now_us_;
         return true;
     }
     case ActionType::MoistWindow:
@@ -678,11 +707,25 @@ bool ScenarioRuntime::apply(const Action &a)
     case ActionType::SchedRestore:
         irr_scheduler_restore(&sched_, a.epoch);
         return true;
-    case ActionType::MoistRestore:
+    case ActionType::MoistRestore: {
         /* Restored aggregate evidence does not prove any elapsed downtime. */
-        return irr_moisture_restore(&moist_, static_cast<uint64_t>(a.reserved_ul),
-                                    static_cast<irr_moisture_state_t>(a.state),
-                                    static_cast<uint32_t>(a.doses), now_us_);
+        if (a.reserved_ul < 0 || a.campaign_ul < 0 || a.doses < 0 ||
+            a.doses >= UINT32_MAX || a.campaign_doses < 0 || a.campaign_doses >= UINT32_MAX ||
+            a.state < 0 || a.state > IRR_MOISTURE_LIMIT_REACHED ||
+            (a.limit_pending != 0 && a.limit_pending != 1)) return false;
+        irr_moisture_recovery_t e{};
+        e.reserved_ul = static_cast<uint64_t>(a.reserved_ul);
+        e.doses_reserved = static_cast<uint32_t>(a.doses);
+        e.campaign_ul = static_cast<uint64_t>(a.campaign_ul);
+        e.campaign_doses = static_cast<uint32_t>(a.campaign_doses);
+        e.state = static_cast<irr_moisture_state_t>(a.state);
+        e.soak_duration_us = a.saved_soak_us;
+        e.warmup_duration_us = a.saved_warmup_us;
+        e.limit_pending = a.limit_pending != 0;
+        irr_moisture_config_t cfg = moist_.cfg;
+        irr_moisture_init(&moist_, &cfg); /* explicit component reboot action */
+        return irr_moisture_restore(&moist_, &e, now_us_);
+    }
     case ActionType::CalInit:
         irr_calibration_init(&cal_);
         has_cal_ = true;
@@ -1334,6 +1377,8 @@ void ScenarioRuntime::stepControl()
         obs_["moist.dose_now"] = out.dose_now ? 1 : 0;
         obs_["moist.reserved_ul"] = static_cast<int64_t>(moist_.reserved_ul);
         obs_["moist.doses_reserved"] = static_cast<int64_t>(moist_.doses_reserved);
+        obs_["moist.campaign_ul"] = static_cast<int64_t>(moist_.campaign_ul);
+        obs_["moist.campaign_doses"] = static_cast<int64_t>(moist_.campaign_doses);
         if (out.dose_now) {
             last_moist_dose_ul_ = static_cast<int64_t>(out.dose_ul);
         }
@@ -1343,10 +1388,11 @@ void ScenarioRuntime::stepControl()
 void ScenarioRuntime::moistureSample(void *ctx, uint32_t vc_serial,
                                      irr_time_us now_us, irr_telemetry_t *out)
 {
-    (void)vc_serial;
+    (void)now_us;
     ScenarioRuntime *rt = static_cast<ScenarioRuntime *>(ctx);
     *out = rt->moist_reading_;
-    out->timestamp_us = now_us;
+    if (vc_serial == 0 || vc_serial != rt->moist_sensor_serial_)
+        out->quality = IRR_QUALITY_UNSUPPORTED;
 }
 
 void ScenarioRuntime::stepLoop()

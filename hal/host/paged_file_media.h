@@ -65,10 +65,13 @@ extern "C" {
 typedef struct {
     int fd;              /* own descriptor, -1 when closed */
     uint32_t size;       /* declared logical capacity */
+    uint64_t incarnation; /* increases on successful open, retained across close */
     irr_media_t media;   /* embeds borrowed ops/context after a successful open */
 } irr_paged_file_media_t;
 
-/* Initialise an instance. Sets fd = -1 and leaves the embedded media invalid. */
+/* Initialize once per object lifetime, only with no open file or borrowers.
+ * Sets fd = -1 and leaves embedded media invalid. Reopen uses close/open, not
+ * init: successful opens advance a checked incarnation even for the same path. */
 void irr_paged_file_media_init(irr_paged_file_media_t *p);
 
 /*

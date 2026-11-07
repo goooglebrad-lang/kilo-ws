@@ -171,6 +171,42 @@ static void test_zone_persist_roundtrip(void)
 
     (void)remove(PATH3);
 }
+
+static void test_zone_empty_schedule_and_noop(void)
+{
+    irr_wc_zone_cfg_t zones[IRR_WC_MAX_ZONES];
+    uint8_t before[IRR_WC_API_ZONE_SLOT_SIZE * 2u];
+    uint8_t after[sizeof(before)];
+    irr_wc_api_init();
+    size_t count = irr_wc_api_get_zones(zones, IRR_WC_MAX_ZONES);
+    TEST_ASSERT_TRUE(count > 0);
+    TEST_ASSERT_FALSE(zones[0].explicit_schedule);
+    post_zone("{\"vc_serial\":\"VC-0001\",\"schedule\":{}}");
+    count = irr_wc_api_get_zones(zones, IRR_WC_MAX_ZONES);
+    TEST_ASSERT_TRUE(count > 0);
+    TEST_ASSERT_FALSE(zones[0].explicit_schedule);
+    post_zone("{\"vc_serial\":\"VC-0001\",\"volume_ml\":123,\"schedule\":{\"interval_basis\":\"month\"}}");
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_persist_save(PATH1));
+    FILE *f = fopen(PATH1, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_INT(0, fseek(f, IRR_WC_API_ZONES_OFF, SEEK_SET));
+    TEST_ASSERT_EQUAL_UINT(sizeof(before), fread(before, 1, sizeof(before), f));
+    fclose(f);
+    post_zone("{\"vc_serial\":\"VC-0001\",\"volume_ml\":123,\"schedule\":{}}");
+    count = irr_wc_api_get_zones(zones, IRR_WC_MAX_ZONES);
+    TEST_ASSERT_TRUE(count > 0);
+    TEST_ASSERT_TRUE(zones[0].explicit_schedule);
+    TEST_ASSERT_EQUAL_INT(IRR_WC_BASIS_MONTH, zones[0].interval_basis);
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_persist_save(PATH2));
+    f = fopen(PATH2, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_INT(0, fseek(f, IRR_WC_API_ZONES_OFF, SEEK_SET));
+    TEST_ASSERT_EQUAL_UINT(sizeof(after), fread(after, 1, sizeof(after), f));
+    fclose(f);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(before, after, sizeof(before));
+    (void)remove(PATH1);
+    (void)remove(PATH2);
+}
 static void test_load_missing_returns_1(void)
 {
     (void)remove(PATH1);
@@ -183,6 +219,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_save_load_roundtrip);
     RUN_TEST(test_zone_persist_roundtrip);
+    RUN_TEST(test_zone_empty_schedule_and_noop);
     RUN_TEST(test_load_missing_returns_1);
     return UNITY_END();
 }

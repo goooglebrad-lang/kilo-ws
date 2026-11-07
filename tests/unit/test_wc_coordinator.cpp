@@ -2186,6 +2186,23 @@ static void test_queued_binding_is_not_retargeted_by_serial_replacement(void)
     TEST_ASSERT_EQUAL_UINT32(1u, entry.binding.vc_serial); /* immutable old target */
 }
 
+static void test_window_must_fit_deadline_and_stop_isolation_envelope(void)
+{
+    CommissioningCoordinator c;
+    DeviceSupervisor s(c);
+    WateringCoordinator w(c, s);
+    DeliveryRequest r = request(0, 1, 2, 5000, 10000000, 3000000);
+    r.window_start_us = 0;
+    r.window_close_us = 12000000; /* deadline + PC stop, but no VC close */
+    irr_operation_id_t id = 99;
+    TEST_ASSERT_FALSE(w.enqueue(r, 0, &id));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_ID_NONE, id);
+    TEST_ASSERT_FALSE(w.hasQueuedWork());
+    r.window_close_us = 13000000;
+    TEST_ASSERT_TRUE(w.enqueue(r, 0, &id));
+    TEST_ASSERT_EQUAL_UINT64(1, id);
+}
+
 static void test_window_close_blocks_queued_or_partly_prepared_dispatch(void)
 {
     for (unsigned opened = 0; opened < 2; ++opened) {
@@ -2201,7 +2218,7 @@ static void test_window_close_blocks_queued_or_partly_prepared_dispatch(void)
         s.noteLink(2, true, 0);
         DeliveryRequest r = request(0, 1, 2, 5000, 10000000, 3000000);
         r.window_start_us = 0;
-        r.window_close_us = 2000;
+        r.window_close_us = 13000000;
         TEST_ASSERT_TRUE(w.enqueue(r, 0));
         Feedback fb;
         if (opened != 0u) {
@@ -2209,15 +2226,95 @@ static void test_window_close_blocks_queued_or_partly_prepared_dispatch(void)
             fb.vc_open_ack = true;
             (void)w.step(1000, fb);
         }
-        WcCommand cmd = w.step(2000, fb);
+        WcCommand cmd = w.step(13000000, fb);
         TEST_ASSERT_EQUAL_INT((int)(opened ? WcCmdKind::VcClose : WcCmdKind::None),
                               (int)cmd.kind);
         TEST_ASSERT_NOT_EQUAL((int)WcCmdKind::PcStart, (int)cmd.kind);
         irr_operation_store_entry_t entry;
         TEST_ASSERT_TRUE(irr_operation_store_get(&store, 1u, &entry));
         TEST_ASSERT_EQUAL_INT(opened != 0u, entry.dispatch_intent);
-        TEST_ASSERT_EQUAL_INT64(2000, entry.request.window_close_us);
+        TEST_ASSERT_EQUAL_INT64(13000000, entry.request.window_close_us);
     }
+}
+
+static void test_window_accounts_for_queued_and_active_predecessors(void)
+{
+    for (unsigned active = 0; active < 2; ++active) {
+        CommissioningCoordinator c;
+        DeviceSupervisor s(c);
+        WateringCoordinator w(c, s);
+        commission(c, 1, 2);
+        s.noteLink(1, true, 0);
+        s.noteLink(2, true, 0);
+        DeliveryRequest first = request(0, 1, 2, 5000, 10000000, 3000000);
+        TEST_ASSERT_TRUE(w.enqueue(first, 0));
+        Feedback fb;
+        if (active) {
+            TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)w.step(0, fb).kind);
+        }
+        DeliveryRequest second = first;
+        second.window_start_us = 0;
+        second.window_close_us = 20000000;
+        second.deadline = 15000000; /* predecessor may finish at 13s: < one 3s permit */
+        irr_operation_id_t id = 99;
+        TEST_ASSERT_FALSE(w.enqueue(second, 0, &id));
+        TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_ID_NONE, id);
+        second.deadline = 16000000;
+        TEST_ASSERT_TRUE(w.enqueue(second, 0, &id));
+        TEST_ASSERT_EQUAL_UINT64(2, id);
+        DeliveryRequest third = second;
+        third.window_close_us = 24000000;
+        third.pc_permit_us = 1000000;
+        third.deadline = 19000000; /* include the second queue entry's isolation */
+        TEST_ASSERT_FALSE(w.enqueue(third, 0));
+        third.deadline = 20000000;
+        TEST_ASSERT_TRUE(w.enqueue(third, 0));
+    }
+}
+
+static void test_window_checks_do_not_invent_vc_time_or_overflow(void)
+{
+    CommissioningCoordinator c;
+    DeviceSupervisor s(c);
+    WateringCoordinator w(c, s);
+    DeliveryRequest r = request(0, 0, 2, 5000, 10000000, 3000000);
+    r.window_start_us = 0;
+    r.window_close_us = 12000000; /* VC-less line reserves PC stop only */
+    TEST_ASSERT_TRUE(w.enqueue(r, 0));
+
+    WateringCoordinator other(c, s);
+    r.deadline = INT64_MAX - 2;
+    r.window_close_us = INT64_MAX - 1;
+    TEST_ASSERT_FALSE(other.enqueue(r, INT64_MAX - 10000000));
+    r.deadline = 2000000;
+    r.window_close_us = 5000000;
+    TEST_ASSERT_FALSE(other.enqueue(r, 0)); /* even the first permit cannot fit */
+    TEST_ASSERT_FALSE(other.hasQueuedWork());
+}
+
+static void test_infeasible_window_has_no_durable_admission_side_effects(void)
+{
+    reset_operation_media();
+    irr_operation_store_t store;
+    recover_operation_store(store);
+    CommissioningCoordinator c;
+    DeviceSupervisor s(c);
+    WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+    commission(c, 1, 2);
+    s.noteLink(1, true, 0);
+    s.noteLink(2, true, 0);
+    DeliveryRequest r = request(0, 1, 2, 5000, 10000000, 3000000);
+    r.window_start_us = 0;
+    r.window_close_us = 12000000;
+    uint32_t head = store.journal.head;
+    TEST_ASSERT_FALSE(w.enqueue(r, 0));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_FALSE(w.hasQueuedWork());
+    r.window_close_us = 13000000;
+    irr_operation_id_t id = IRR_OPERATION_ID_NONE;
+    TEST_ASSERT_TRUE(w.enqueue(r, 0, &id));
+    TEST_ASSERT_EQUAL_UINT64(1, id);
 }
 
 static void test_invalid_volume_permit_and_outlet_do_not_consume_identity(void)
@@ -2576,6 +2673,10 @@ int main(void)
     RUN_TEST(test_durable_admission_requires_commissioned_zone_binding);
     RUN_TEST(test_queued_binding_is_not_retargeted_by_serial_replacement);
     RUN_TEST(test_window_close_blocks_queued_or_partly_prepared_dispatch);
+    RUN_TEST(test_window_must_fit_deadline_and_stop_isolation_envelope);
+    RUN_TEST(test_window_accounts_for_queued_and_active_predecessors);
+    RUN_TEST(test_window_checks_do_not_invent_vc_time_or_overflow);
+    RUN_TEST(test_infeasible_window_has_no_durable_admission_side_effects);
     RUN_TEST(test_invalid_volume_permit_and_outlet_do_not_consume_identity);
     RUN_TEST(test_replaced_devices_cannot_rejoin_commissioned_authority);
     RUN_TEST(test_lease_open_and_renew_reject_absolute_expiry_overflow);

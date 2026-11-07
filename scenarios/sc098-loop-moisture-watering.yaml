@@ -17,13 +17,18 @@ actions:
     deadline_us: 60000000
     permit_us: 10000000
     moisture_enabled: 1
+    sensor: vc1
     dose_ul: 5000
     daily_cap_ul: 15000
+    max_sample_age_us: 1000000
+    campaign_cap_ul: 15000
+    max_campaign_doses: 3
     dry_threshold: 300
     wet_threshold: 600
     soak_minutes: 30
   - at_ms: 0
     type: moist.reading
+    vc: vc1
     reading: 100
     quality: 2
 assertions:

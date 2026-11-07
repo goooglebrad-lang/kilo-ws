@@ -3,22 +3,27 @@
 #include "unity.h"
 
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "hal/host/paged_file_media.h"
 #include "shared/control/journal.h"
 #include "shared/data/operation_store.h"
 #include "shared/data/clock_store.h"
+#include "shared/data/media_region.h"
 
 #define TEST_SIZE 1024u
 
 static char g_dir[1024];
 static char g_path[1280];
+static char g_other_path[1280];
 
 void setUp(void)
 {
@@ -30,11 +35,13 @@ void setUp(void)
     TEST_ASSERT_NOT_NULL(mkdtemp(g_dir));
     int n = snprintf(g_path, sizeof(g_path), "%s/media.bin", g_dir);
     TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(g_path));
+    snprintf(g_other_path, sizeof(g_other_path), "%s/other.bin", g_dir);
 }
 
 void tearDown(void)
 {
     (void)unlink(g_path);
+    (void)unlink(g_other_path);
     (void)rmdir(g_dir);
 }
 
@@ -602,6 +609,122 @@ static void test_file_close_does_not_imply_a_clean_authority_checkpoint(void)
     irr_paged_file_media_close(&p);
 }
 
+static bool create_manifest_journal(void)
+{
+    irr_paged_file_media_t p;
+    irr_paged_file_media_init(&p);
+    if (irr_paged_file_media_open(&p, g_path, 16384, true) != IRR_PAGED_FILE_OK)
+        return false;
+    irr_layout_store_t layout;
+    irr_layout_workspace_t workspace;
+    if (irr_layout_store_init(&layout, &p.media, 0, 512) != IRR_LAYOUT_OK ||
+        irr_layout_recover(&layout, &workspace) != IRR_LAYOUT_EMPTY) return false;
+    const irr_layout_region_t regions[] = {
+        {10, IRR_LAYOUT_ESSENTIAL | IRR_LAYOUT_BYTE_JOURNAL, 1024, 4096, 1},
+        {20, IRR_LAYOUT_BYTE_JOURNAL, 8192, 8192, 1},
+    };
+    if (irr_layout_provision(&layout, regions, 2, &workspace, NULL) != IRR_LAYOUT_OK)
+        return false;
+    irr_media_region_t view;
+    irr_media_region_init(&view);
+    if (irr_media_region_bind(&view, &layout, 10) != IRR_MEDIA_OK) return false;
+    irr_journal_t journal;
+    irr_journal_init(&journal, &view.media, 0, view.media.size);
+    (void)irr_journal_recover(&journal);
+    const uint8_t payload[] = {1, 2, 3, 4};
+    /* Intentionally leave all descriptors open: the parent kills this process
+     * after acknowledgement, so close/shutdown cannot be the durability boundary. */
+    return journal.ready && irr_journal_append(&journal, IRR_JOURNAL_KIND_CHECKPOINT,
+                                                payload, sizeof(payload)) == 1;
+}
+
+static void test_manifest_and_region_commit_survive_kill_after_acknowledgement(void)
+{
+    int channel[2];
+    TEST_ASSERT_EQUAL_INT(0, pipe(channel));
+    pid_t child = fork();
+    TEST_ASSERT_TRUE(child >= 0);
+    if (child == 0) {
+        close(channel[0]);
+        uint8_t acknowledged = create_manifest_journal() ? 1u : 0u;
+        (void)write(channel[1], &acknowledged, 1);
+        close(channel[1]);
+        if (!acknowledged) _exit(1);
+        for (;;) pause();
+    }
+    close(channel[1]);
+    struct pollfd event = {.fd = channel[0], .events = POLLIN};
+    int ready = poll(&event, 1, 10000);
+    uint8_t acknowledged = 0;
+    ssize_t received = ready > 0 ? read(channel[0], &acknowledged, 1) : -1;
+    close(channel[0]);
+    (void)kill(child, SIGKILL);
+    int status = 0;
+    pid_t reaped = waitpid(child, &status, 0);
+    /* Clean up the child before any assertion can abort this test. */
+    TEST_ASSERT_EQUAL_INT(child, reaped);
+    TEST_ASSERT_TRUE(WIFSIGNALED(status));
+    TEST_ASSERT_EQUAL_INT(SIGKILL, WTERMSIG(status));
+    TEST_ASSERT_TRUE(ready > 0);
+    TEST_ASSERT_EQUAL_INT(1, received);
+    TEST_ASSERT_EQUAL_UINT8(1, acknowledged);
+
+    irr_paged_file_media_t p;
+    irr_paged_file_media_init(&p);
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK,
+        irr_paged_file_media_open(&p, g_path, 16384, false));
+    irr_layout_store_t layout;
+    irr_layout_workspace_t workspace;
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_store_init(&layout, &p.media, 0, 512));
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_recover(&layout, &workspace));
+    irr_media_region_t view;
+    irr_media_region_init(&view);
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_OK, irr_media_region_bind(&view, &layout, 10));
+    irr_journal_t journal;
+    irr_journal_init(&journal, &view.media, 0, view.media.size);
+    TEST_ASSERT_EQUAL_UINT32(1, irr_journal_recover(&journal));
+    TEST_ASSERT_TRUE(journal.ready);
+    irr_layout_readiness_t readiness;
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_readiness(&layout.snapshot, 1, &readiness));
+    TEST_ASSERT_TRUE(readiness.essential_ready);
+    TEST_ASSERT_FALSE(readiness.optional_ready); /* no optional history owner was validated */
+    irr_media_region_close(&view);
+    irr_paged_file_media_close(&p);
+}
+
+static void test_reopened_backend_cannot_silently_retarget_old_region_view(void)
+{
+    irr_paged_file_media_t p;
+    irr_paged_file_media_init(&p);
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK, irr_paged_file_media_open(&p, g_path, 8192, true));
+    irr_layout_store_t layout;
+    irr_layout_workspace_t workspace;
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_store_init(&layout, &p.media, 0, 512));
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_EMPTY, irr_layout_recover(&layout, &workspace));
+    const irr_layout_region_t region = {10, IRR_LAYOUT_ESSENTIAL, 1024, 4096, 1};
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_provision(&layout, &region, 1, &workspace, NULL));
+    irr_media_region_t view;
+    irr_media_region_init(&view);
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_OK, irr_media_region_bind(&view, &layout, 10));
+    uint64_t incarnation = p.incarnation;
+    irr_paged_file_media_close(&p);
+    TEST_ASSERT_FALSE(irr_media_region_valid(&view));
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK, irr_paged_file_media_open(&p, g_other_path, 8192, true));
+    TEST_ASSERT_EQUAL_UINT64(incarnation + 1, p.incarnation);
+    TEST_ASSERT_FALSE(irr_layout_store_ready(&layout));
+    TEST_ASSERT_FALSE(irr_media_region_valid(&view));
+    uint8_t value = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_ERR_UNAVAILABLE, irr_media_write(&view.media, 0, &value, 1));
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_OK, irr_media_read(&p.media, 1024, &value, 1));
+    TEST_ASSERT_EQUAL_HEX8(0xff, value);
+    irr_media_region_close(&view);
+    irr_paged_file_media_close(&p);
+    p.incarnation = UINT64_MAX - 1;
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_ERR_STATE,
+        irr_paged_file_media_open(&p, g_other_path, 8192, false));
+    assert_invalid(&p);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -615,6 +738,8 @@ int main(void)
     RUN_TEST(test_reopen_already_open_rejected);
     RUN_TEST(test_journal_append_close_reopen_recover);
     RUN_TEST(test_clock_context_survives_file_reopen_without_restoring_time);
+    RUN_TEST(test_manifest_and_region_commit_survive_kill_after_acknowledgement);
+    RUN_TEST(test_reopened_backend_cannot_silently_retarget_old_region_view);
     RUN_TEST(test_bound_operation_admission_survives_file_reopen);
     RUN_TEST(test_required_identity_survives_file_reopen_and_rejects_loss);
     RUN_TEST(test_file_close_does_not_imply_a_clean_authority_checkpoint);

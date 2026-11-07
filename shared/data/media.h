@@ -23,6 +23,10 @@
  * The media stores a borrowed pointer to the ops table and a borrowed opaque
  * context. Both must remain valid for as long as the media object is used
  * (or until it is re-initialised); the media does not copy, own or free them.
+ * Backends that can reopen a handle at the same address may publish a checked
+ * nonzero incarnation stamp. Initializers set it to zero (unspecified). It is
+ * only a process-local lifetime discriminator, never persistent identity or
+ * anti-rollback authority. Reinitializing a borrowed media object remains invalid.
  *
  * A fault injector can fail any operation that covers a chosen offset, and can
  * inject a torn write or a one-shot sync failure. These are used to verify
@@ -82,6 +86,7 @@ typedef struct {
     irr_fault_injector_t fault;
     const irr_media_ops_t *ops; /* borrowed; NULL selects the array backend */
     void *ctx;                  /* borrowed opaque backend context */
+    uint64_t incarnation;       /* optional backend lifetime stamp, never a boot/authority ID */
 } irr_media_t;
 
 void irr_fault_reset(irr_fault_injector_t *f);

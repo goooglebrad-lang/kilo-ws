@@ -236,7 +236,10 @@ bool irr_json_array_next(irr_json_reader_t *r)
 
 bool irr_json_end_array(irr_json_reader_t *r)
 {
-    return expect_char(r, ']');
+    if (r->err != IRR_JSON_R_OK || !expect_char(r, ']')) return false;
+    r->first_member = false;
+    r->first_item = false;
+    return true;
 }
 
 /* Parse a JSON string literal; returns true and writes the decoded string. */
@@ -537,7 +540,11 @@ void irr_json_skip_value(irr_json_reader_t *r)
 
 bool irr_json_end_object_value(irr_json_reader_t *r)
 {
-    return expect_char(r, '}');
+    if (r->err != IRR_JSON_R_OK || !expect_char(r, '}')) return false;
+    /* A completed container is one value in its parent, even when empty. */
+    r->first_member = false;
+    r->first_item = false;
+    return true;
 }
 
 bool irr_json_end_object(irr_json_reader_t *r)

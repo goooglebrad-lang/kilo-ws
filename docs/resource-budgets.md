@@ -58,6 +58,65 @@ trim is the main flash reduction. `vc` keeps `record`/`config_store` because
 `irr_vc_selfcheck` exercises the identity commit path; this is a documented
 compile-level reservation, not an accidental dependency.
 
+## GP-09 configuration increment
+
+The portable owner has a fixed 32-zone table and 121-byte version-1 payloads;
+journal framing makes each transaction 136 bytes. Linear capacity is
+`floor(region_bytes / 136)` transactions, including tombstones. There is no
+automatic formatting, compaction, rollover, migration or new product partition.
+Required callbacks validate commissioned bindings and quiesce/disarm the affected
+scope before a changed record is written. Recovery never grants arming authority.
+
+Compiler probes measure zone/snapshot/service at 160/5144/5216 B on the host
+and 144/4632/4688 B on the configured Cortex-M33 toolchain. Recovery requires a
+separate explicit caller-owned snapshot staging buffer, reusable outside the
+published owner; do not place it implicitly on a small control-task stack.
+Target `-Os -fstack-usage` probes report individual recovery/upsert/commit frames
+of 760/576/160 B, excluding nested journal/callback/I/O frames. These are compiler
+frame measurements, not measured RTOS stack peaks or bounded STOP latency.
+
+The service is compiled for the CCU but not attached by target startup and is
+currently dead-stripped there: linked CCU text/BSS remains 325620/296980 B and
+43% configured RAM headroom. All firmware size gates pass. Allocating the owner,
+staging, commissioned adapters and task stack in the product will consume the
+additional budget above and requires another fit/latency check. No heap or
+production storage layout was introduced by this increment.
+
+## GP-08 moisture increment
+
+The 2026-11-06 moisture increment measures 325620 B CCU text, 0 B data and
+296980 B BSS (+576/+4320 B from GP-07), retaining 43% configured RAM headroom.
+All firmware size gates pass. There are no new target heap allocations, media
+partitions or durable record layouts. Additional fixed state retains qualified
+sample timing, non-expiring campaign charges, conservative timing restrictions
+and correlated terminal observations for each bounded policy entry.
+
+Host/Cortex-M33 short-enum size probes measure moisture config 64/64 B, context
+160/160 B, recovery evidence 56/56 B, watering entry 152/144 B, loop 14160/13568 B
+and `CcuRuntime` 21256/20560 B (+4328/+4320 B from GP-07). Recovery evidence is an
+owner API structure, not a raw serialized schema. Callback response time, stack
+peaks, physical acquisition freshness/calibration and commissioned campaign limits
+remain qualification work; explicit simulator profile limits are not defaults
+for hardware. A durable transaction must couple these charges to ADMIT/results
+before product restart safety can be claimed.
+
+## GP-07 recurrence increment
+
+The 2026-11-06 shared recurrence preview/admission increment measures 325044 B
+CCU text, 0 B data and 292660 B BSS, retaining 44% configured RAM headroom.
+Text grows 588 B from the GP-06 image; static state, record layouts, queue sizes
+and heap requirements are unchanged. All firmware size gates pass. Preview uses
+direct recurrence arithmetic (at most seven weekday checks and two candidate
+attempts), not a scan proportional to an N-day interval. Admission examines at
+most the one active and four queued requests. Existing missed-window catch-up
+still has its independently tested bounded per-call scan budget.
+
+Window checks reserve existing PC-stop/VC-close timeout envelopes and one full
+initial permit after predecessor release. They are necessary temporal capacity,
+not a proof that a requested volume can be delivered. Physical flow, prime/coast,
+owner tick latency and blocking storage/bus bounds remain unqualified. No timing
+constant here is promoted to a newly commissioned hydraulic safety limit.
+
 ## Storage budgets (GP-01, to be proven against CP-01/CP-16)
 
 GP-06 clock-context increment (2026-11-06): each version-1 clock checkpoint is

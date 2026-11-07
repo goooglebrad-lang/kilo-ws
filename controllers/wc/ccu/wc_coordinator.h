@@ -303,6 +303,11 @@ private:
     friend class CcuRuntime;
     void stopForSafety(irr_time_us now_us);
     bool bindingMatches(const DeliveryRequest &request) const;
+    /* Necessary temporal capacity, not a calibrated volume/flow prediction.
+     * Hard expiry includes queue/setup/delivery; reserve stop/isolation after it
+     * and one full permit before it. Manual work without a window is unchanged. */
+    bool windowFeasible(const DeliveryRequest &request, irr_time_us now,
+                         bool include_queue) const;
     static irr_time_us leaseFor(const DeliveryRequest &r);
     WcCommand openVc(const DeliveryRequest &r, irr_time_us now);
     bool recordDispatchIntent(irr_operation_phase_t phase, irr_time_us now);

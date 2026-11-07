@@ -204,6 +204,16 @@ struct Action {
     int64_t dry_threshold = 0;   /* MoistInit: below = dry (permille) */
     int64_t wet_threshold = 0;   /* MoistInit: at/above = target (permille) */
     int64_t soak_minutes = 0;    /* MoistInit: post-soak delay */
+    int64_t max_sample_age_us = 0;
+    int64_t sensor_warmup_us = 0;
+    int64_t campaign_cap_ul = 0;
+    int64_t max_campaign_doses = 0;
+    int64_t campaign_ul = 0;     /* MoistRestore: non-expiring campaign debit */
+    int64_t campaign_doses = 0;
+    int64_t saved_soak_us = 0;
+    int64_t saved_warmup_us = 0;
+    int64_t limit_pending = 0;
+    std::string moisture_sensor;
     int64_t reading = 0;         /* MoistReading: soil moisture (permille) */
     int64_t quality = 2;         /* MoistReading: 2 valid, 1 stale, 0 invalid */
     int64_t window = 1;          /* MoistWindow: 1 open, 0 closed */

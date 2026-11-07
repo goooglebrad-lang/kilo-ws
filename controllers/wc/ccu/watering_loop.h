@@ -27,10 +27,10 @@
 namespace irr {
 namespace wc {
 
-/* Per-zone soil-moisture source: fills `out` for the given VC serial, with
- * IRR_QUALITY_UNSUPPORTED when that VC has no soil sensor. Each moisture entry
- * is evaluated against its own zone's sample, never a shared one (F07). */
-typedef void (*MoistureSampleFn)(void *ctx, uint32_t vc_serial,
+/* Bound single-channel soil source, independent of the watering VC. Preserve
+ * its local capture timestamp/quality; reading a cache is not a new sample.
+ * Missing/unsupported bindings must not return another zone's reading. */
+typedef void (*MoistureSampleFn)(void *ctx, uint32_t sensor_serial,
                                  irr_time_us now_us, irr_telemetry_t *out);
 
 struct WateringEntry {
@@ -47,6 +47,7 @@ struct WateringEntry {
 
     irr_moisture_config_t moisture{};
     bool moisture_enabled = false; /* selects moisture instead of schedule */
+    uint32_t moisture_sensor_serial = 0; /* explicit soil source; 0 = unbound */
 };
 
 class WateringLoop {
@@ -59,7 +60,7 @@ public:
                  WateringCoordinator &wc);
 
     /* Add a plan entry. Returns false when full or the destination collides
-     * with an existing entry, or the selected moisture config is invalid. */
+     * with an existing entry, or a selected recurrence/moisture config is invalid. */
     bool addEntry(const WateringEntry &e);
 
     /* Maintain admitted moisture work independently of calendar eligibility.
@@ -90,12 +91,30 @@ public:
     }
     uint32_t schedulesClaimed() const { return schedules_claimed_; }
     uint32_t dosesReleased() const { return doses_released_; }
+    /* Read-only, claim/watermark-aware recurrence preview for schedule policy.
+     * No delivery/arming/budget permission is implied. Moisture gates are not
+     * scheduled doses and return false, as do invalid indices/pending scans. */
+    bool nextScheduledOccurrence(size_t index, int64_t from_epoch,
+                                   int64_t *occurrence_epoch, int64_t *window_close) const;
+
+    /* Owner-thread bounded policy ports, not a durable config transaction.
+     * Only moisture parameters can change here; bindings/policy/recurrence are
+     * not rebuilt. Admitted work blocks edits/rearm; restrictions survive saves. */
+    bool reconfigureMoisture(size_t index, const irr_moisture_config_t &cfg,
+                              irr_time_us now_us);
+    bool rearmMoisture(size_t index, irr_time_us now_us);
+    bool moistureState(size_t index, irr_moisture_t &out) const;
+    /* Suspend suggestions/admissions without discarding policy evidence or
+     * interrupting active monotonic stop/isolation and pending-result tracking. */
+    void setAutomaticAdmissionEnabled(bool enabled) { automatic_admission_enabled_ = enabled; }
+    bool automaticAdmissionEnabled() const { return automatic_admission_enabled_; }
 
 private:
     struct EntryState {
         irr_scheduler_t scheduler;
         irr_moisture_t moisture;
         irr_operation_id_t moisture_pending = IRR_OPERATION_ID_NONE;
+        bool moisture_terminal_observed = false;
     };
 
     bool enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
@@ -112,6 +131,7 @@ private:
     size_t count_ = 0;
     uint32_t schedules_claimed_ = 0;
     uint32_t doses_released_ = 0;
+    bool automatic_admission_enabled_ = true;
 };
 
 } // namespace wc

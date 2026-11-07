@@ -339,6 +339,8 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
             continue;
         }
         copySensors(vc, *vs);
+        vc.moisture_capture_us = now_us;
+        vc.moisture_captured = true;
         buildInputs(vc, *vs, now_us);
         irr_vc_step(&vc.core, &vc.in, &vc.out);
         crc_errors_ += vc.node.rx_errors;
@@ -755,13 +757,34 @@ bool Rs485Network::vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct)
     return true;
 }
 
+bool Rs485Network::vcMoistureTelemetry(uint32_t serial, int64_t now_us,
+                                       irr_telemetry_t *out)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || out == nullptr || !vc->moisture_captured ||
+        vc->moisture_capture_us < 0 || vc->moisture_capture_us > now_us) {
+        return false;
+    }
+    irr_msg_telemetry_t t;
+    if (!readTelemetry(*vc, now_us, &t) || t.quality != IRR_QUALITY_VALID) {
+        return false;
+    }
+    out->value = t.value;
+    out->scale = t.scale;
+    out->quality = IRR_QUALITY_VALID; /* validated above, do not narrow wire enums */
+    out->timestamp_us = vc->moisture_capture_us;
+    return true;
+}
+
 bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
                                  irr_msg_telemetry_t *out)
 {
     for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
         irr_bus_step(&bus_);
     }
-    if (!irr_master_send(&master_, vc.address, IRR_MSG_TELEMETRY)) {
+    uint16_t session = 0, seq = 0;
+    if (!irr_master_send_token(&master_, vc.address, IRR_MSG_TELEMETRY,
+                               &session, &seq)) {
         return false;
     }
     bool overrun = vc.faults.overrun;
@@ -784,8 +807,11 @@ bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
             irr_bus_abort_tx(&bus_, vc.address);
         }
         irr_msg_t m;
-        if (irr_master_receive(&master_, &m) &&
-            m.type == IRR_MSG_TELEMETRY) {
+        irr_master_rx_meta_t meta;
+        if (irr_master_receive_meta(&master_, &m, &meta) &&
+            meta.dst == IRR_LINK_ADDR_MASTER && meta.src == vc.address &&
+            meta.session == session && meta.seq == seq &&
+            m.type == IRR_MSG_TELEMETRY && m.u.telemetry.device_id == vc.serial) {
             if (out != nullptr) {
                 *out = m.u.telemetry;
             }

@@ -576,6 +576,7 @@ static void zones_seed(void)
 
 static uint32_t g_zone_commit;
 static int g_zone_active_slot = -1;
+static bool g_zone_write_fenced;
 
 static void put_be32(uint8_t *p, uint32_t v)
 {
@@ -650,18 +651,20 @@ static uint32_t zone_slot_off(int slot)
     return IRR_WC_API_ZONES_OFF + (uint32_t)slot * IRR_WC_API_ZONE_SLOT_SIZE;
 }
 
-static void zones_persist(void)
+static bool zones_persist_candidate(const irr_wc_zone_t *zones)
 {
+    if (g_zone_write_fenced || g_zone_commit >= UINT32_MAX - 1u) return false;
+    g_zone_write_fenced = true;
     uint8_t slot[IRR_WC_API_ZONE_SLOT_SIZE];
     memset(slot, 0xFF, sizeof(slot));
 
     uint8_t count = 0;
     size_t off = 6u;
     for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
-        if (!g_zones[i].present) {
+        if (!zones[i].present) {
             continue;
         }
-        zone_encode(&g_zones[i], &slot[off]);
+        zone_encode(&zones[i], &slot[off]);
         off += IRR_WC_API_ZONE_RECORD_SIZE;
         count++;
     }
@@ -677,13 +680,24 @@ static void zones_persist(void)
     int target = g_zone_active_slot == 0 ? 1 : 0;
     uint32_t o = zone_slot_off(target);
     if (irr_media_erase(&g_wc.media, o, (uint32_t)sizeof(slot)) != IRR_MEDIA_OK) {
-        return;
+        return false;
     }
     if (irr_media_write(&g_wc.media, o, slot, (uint32_t)used) != IRR_MEDIA_OK) {
-        return;
+        return false;
     }
+    uint8_t verify[IRR_WC_API_ZONE_SLOT_SIZE];
+    if (irr_media_sync(&g_wc.media) != IRR_MEDIA_OK ||
+        irr_media_read(&g_wc.media, o, verify, (uint32_t)used) != IRR_MEDIA_OK ||
+        memcmp(verify, slot, used) != 0) return false;
     g_zone_commit = next;
     g_zone_active_slot = target;
+    g_zone_write_fenced = false;
+    return true;
+}
+
+static void zones_persist(void)
+{
+    (void)zones_persist_candidate(g_zones);
 }
 
 /* Returns the number of zones loaded (>=0), or -1 when neither slot is valid. */
@@ -926,6 +940,7 @@ typedef struct {
 
 static irr_wc_settings_t g_settings;
 static irr_config_store_t g_settings_store;
+static bool g_settings_write_fenced;
 
 static void settings_defaults(void)
 {
@@ -941,19 +956,24 @@ static void settings_defaults(void)
     g_settings.retry_delay_ms = 100;
 }
 
-static void settings_persist(void)
+static bool settings_persist(const irr_wc_settings_t *settings)
 {
+    if (g_settings_write_fenced || g_settings_store.last_commit >= UINT32_MAX - 1u)
+        return false;
+    /* A failed verification is ambiguous. Never erase the last confirmed slot
+     * on a retry just because the underlying store advanced its active slot. */
+    g_settings_write_fenced = true;
     uint8_t data[IRR_CONFIG_MAX_SIZE];
     memset(data, 0, sizeof(data));
-    data[0] = g_settings.diagnostic_mode ? 1u : 0u;
+    data[0] = settings->diagnostic_mode ? 1u : 0u;
     /* Pack the int32 fields big-endian after the flags byte. */
     size_t off = 1;
     const int32_t fields[9] = {
-        g_settings.battery_alarm_pct, g_settings.battery_warn_pct,
-        g_settings.pressure_tolerance_pct, g_settings.pressure_alarm_pct,
-        g_settings.flow_tolerance_pct, g_settings.temp_tolerance_mc,
-        g_settings.poll_period_ms, g_settings.timeout_ms,
-        g_settings.retry_delay_ms,
+        settings->battery_alarm_pct, settings->battery_warn_pct,
+        settings->pressure_tolerance_pct, settings->pressure_alarm_pct,
+        settings->flow_tolerance_pct, settings->temp_tolerance_mc,
+        settings->poll_period_ms, settings->timeout_ms,
+        settings->retry_delay_ms,
     };
     for (size_t i = 0; i < 9; i++) {
         uint32_t v = (uint32_t)fields[i];
@@ -963,7 +983,14 @@ static void settings_persist(void)
         data[off + 3] = (uint8_t)v;
         off += 4;
     }
-    (void)irr_config_store_commit(&g_settings_store, 1u, data, (uint16_t)off);
+    if (irr_config_store_commit(&g_settings_store, 1u, data, (uint16_t)off) != 0 ||
+        irr_media_sync(&g_wc.media) != IRR_MEDIA_OK) return false;
+    uint8_t verify[IRR_CONFIG_MAX_SIZE];
+    uint16_t version = 0, len = 0;
+    if (irr_config_store_load(&g_settings_store, &version, verify, sizeof(verify), &len) != 0 ||
+        version != 1u || len != off || memcmp(verify, data, off) != 0) return false;
+    g_settings_write_fenced = false;
+    return true;
 }
 
 static void settings_load(void)
@@ -995,6 +1022,8 @@ static void settings_load(void)
 
 void irr_wc_api_init(void)
 {
+    g_settings_write_fenced = false;
+    g_zone_write_fenced = false;
     memset(&g_wc, 0, sizeof(g_wc));
     memset(g_wc.backing, 0xFF, sizeof(g_wc.backing));
 
@@ -2039,6 +2068,12 @@ static void handle_watering_status(const irr_http_request_t *req, irr_http_respo
     irr_json_w_key(&w, "doses_released");
     irr_json_w_uint(&w, s.doses_released);
     irr_json_w_comma(&w);
+    irr_json_w_key(&w, "config_pending");
+    irr_json_w_bool(&w, s.config_pending);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "config_unsupported");
+    irr_json_w_bool(&w, s.config_unsupported);
+    irr_json_w_comma(&w);
     irr_json_w_key(&w, "plan");
     irr_json_w_array_begin(&w);
     for (uint8_t i = 0; i < s.plan_count; i++) {
@@ -2355,6 +2390,7 @@ static void handle_config_watering_get(const irr_http_request_t *req, irr_http_r
 
 static void handle_config_watering_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    wc_host_model_t candidate = g_wc.model;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     char mode[16];
@@ -2371,29 +2407,31 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
     char key[32];
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "mode") == 0) {
-            if (!irr_json_read_string(&r, mode, sizeof(mode))) {
+            if (have_mode || !irr_json_read_string(&r, mode, sizeof(mode))) {
                 bad_request(resp);
                 return;
             }
             have_mode = true;
         } else if (strcmp(key, "humidity_target_pct") == 0) {
-            if (!irr_json_read_int(&r, &humidity)) {
+            if (have_humidity || !irr_json_read_int(&r, &humidity)) {
                 bad_request(resp);
                 return;
             }
             have_humidity = true;
         } else if (strcmp(key, "portion_ml") == 0) {
-            if (!irr_json_read_int(&r, &portion)) {
+            if (have_portion || !irr_json_read_int(&r, &portion)) {
                 bad_request(resp);
                 return;
             }
             have_portion = true;
         } else if (strcmp(key, "moisture_enabled") == 0) {
-            if (!irr_json_read_bool(&r, &moisture_enabled)) {
+            if (have_moisture || !irr_json_read_bool(&r, &moisture_enabled)) {
                 bad_request(resp);
                 return;
             }
             have_moisture = true;
+        } else if (strcmp(key, "expected_revision") == 0) {
+            bad_request(resp); return;
         } else {
             irr_json_skip_value(&r);
         }
@@ -2409,26 +2447,26 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
             bad_request(resp);
             return;
         }
-        g_wc.model.watering_mode = (uint8_t)m;
+        candidate.watering_mode = (uint8_t)m;
     }
     if (have_humidity) {
         if (humidity < 0 || humidity > 100) {
             bad_request(resp);
             return;
         }
-        g_wc.model.humidity_target_pct = (int32_t)humidity;
+        candidate.humidity_target_pct = (int32_t)humidity;
     }
     if (have_portion) {
-        if (portion <= 0) {
+        if (portion <= 0 || portion > INT32_MAX) {
             bad_request(resp);
             return;
         }
-        g_wc.model.portion_ml = (int32_t)portion;
+        candidate.portion_ml = (int32_t)portion;
     }
     if (have_moisture) {
-        g_wc.model.moisture_enabled = moisture_enabled;
+        candidate.moisture_enabled = moisture_enabled;
     }
-
+    g_wc.model = candidate;
     handle_config_watering_get(req, resp);
 }
 
@@ -2456,6 +2494,7 @@ static void handle_config_schedule_get(const irr_http_request_t *req, irr_http_r
 
 static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    wc_host_model_t candidate = g_wc.model;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     char period[16];
@@ -2472,29 +2511,31 @@ static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_
     char key[32];
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "period") == 0) {
-            if (!irr_json_read_string(&r, period, sizeof(period))) {
+            if (have_period || !irr_json_read_string(&r, period, sizeof(period))) {
                 bad_request(resp);
                 return;
             }
             have_period = true;
         } else if (strcmp(key, "start_time") == 0) {
-            if (!irr_json_read_string(&r, start_time, sizeof(start_time))) {
+            if (have_start || !irr_json_read_string(&r, start_time, sizeof(start_time))) {
                 bad_request(resp);
                 return;
             }
             have_start = true;
         } else if (strcmp(key, "frequency_times") == 0) {
-            if (!irr_json_read_int(&r, &times)) {
+            if (have_times || !irr_json_read_int(&r, &times)) {
                 bad_request(resp);
                 return;
             }
             have_times = true;
         } else if (strcmp(key, "frequency_per_days") == 0) {
-            if (!irr_json_read_int(&r, &days)) {
+            if (have_days || !irr_json_read_int(&r, &days)) {
                 bad_request(resp);
                 return;
             }
             have_days = true;
+        } else if (strcmp(key, "expected_revision") == 0) {
+            bad_request(resp); return;
         } else {
             irr_json_skip_value(&r);
         }
@@ -2510,7 +2551,7 @@ static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_
             bad_request(resp);
             return;
         }
-        g_wc.model.period = (uint8_t)p;
+        candidate.period = (uint8_t)p;
     }
     if (have_start) {
         int hh = 0, mm = 0;
@@ -2518,23 +2559,23 @@ static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_
             bad_request(resp);
             return;
         }
-        memcpy(g_wc.model.start_time, start_time, 6u);
+        memcpy(candidate.start_time, start_time, 6u);
     }
     if (have_times) {
-        if (times < 1) {
+        if (times < 1 || times > INT32_MAX) {
             bad_request(resp);
             return;
         }
-        g_wc.model.freq_times = (int32_t)times;
+        candidate.freq_times = (int32_t)times;
     }
     if (have_days) {
-        if (days < 1) {
+        if (days < 1 || days > INT32_MAX) {
             bad_request(resp);
             return;
         }
-        g_wc.model.freq_per_days = (int32_t)days;
+        candidate.freq_per_days = (int32_t)days;
     }
-
+    g_wc.model = candidate;
     handle_config_schedule_get(req, resp);
 }
 
@@ -3359,6 +3400,9 @@ static void handle_config_zones(const irr_http_request_t *req, irr_http_response
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "write_fenced");
+    irr_json_w_bool(&w, g_zone_write_fenced);
+    irr_json_w_comma(&w);
     irr_json_w_key(&w, "configured");
     irr_json_w_bool(&w, have_net && topo.configured);
     irr_json_w_comma(&w);
@@ -3439,6 +3483,7 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
     int64_t mode = 0, volume = 0, target = 0, maxdur = 0;
     /* schedule sub-object */
     bool have_sched = false;
+    bool have_wd = false, have_days = false, have_period = false, have_basis = false;
     int64_t sched_period = -1, sched_wd = -1, sched_days = -1, sched_basis = -1;
     char sched_start[16];
     sched_start[0] = '\0';
@@ -3452,7 +3497,7 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "kind") == 0) {
             char k[16];
-            if (!irr_json_read_string(&r, k, sizeof(k))) { bad_request(resp); return; }
+            if (have_kind || !irr_json_read_string(&r, k, sizeof(k))) { bad_request(resp); return; }
             if (strcmp(k, "line") == 0) {
                 kind = IRR_WC_ZONE_KIND_LINE;
             } else if (strcmp(k, "vc") == 0) {
@@ -3463,17 +3508,17 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
             }
             have_kind = true;
         } else if (strcmp(key, "vc_serial") == 0) {
-            if (!irr_json_read_string(&r, serial, sizeof(serial))) { bad_request(resp); return; }
+            if (have_serial || !irr_json_read_string(&r, serial, sizeof(serial))) { bad_request(resp); return; }
             have_serial = true;
         } else if (strcmp(key, "pc_id") == 0) {
-            if (!irr_json_read_int(&r, &pc_id)) { bad_request(resp); return; }
+            if (have_pc || !irr_json_read_int(&r, &pc_id)) { bad_request(resp); return; }
             have_pc = true;
         } else if (strcmp(key, "line_id") == 0) {
-            if (!irr_json_read_int(&r, &line_id)) { bad_request(resp); return; }
+            if (have_line || !irr_json_read_int(&r, &line_id)) { bad_request(resp); return; }
             have_line = true;
         } else if (strcmp(key, "irrigation_mode") == 0) {
             char m[16];
-            if (!irr_json_read_string(&r, m, sizeof(m))) { bad_request(resp); return; }
+            if (have_mode || !irr_json_read_string(&r, m, sizeof(m))) { bad_request(resp); return; }
             if (strcmp(m, "moisture") == 0) {
                 mode = IRR_WC_ZONE_MOISTURE;
             } else if (strcmp(m, "volume") == 0) {
@@ -3484,34 +3529,38 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
             }
             have_mode = true;
         } else if (strcmp(key, "volume_ml") == 0) {
-            if (!irr_json_read_int(&r, &volume)) { bad_request(resp); return; }
+            if (have_volume || !irr_json_read_int(&r, &volume)) { bad_request(resp); return; }
             have_volume = true;
         } else if (strcmp(key, "target_moisture_pct") == 0) {
-            if (!irr_json_read_int(&r, &target)) { bad_request(resp); return; }
+            if (have_target || !irr_json_read_int(&r, &target)) { bad_request(resp); return; }
             have_target = true;
         } else if (strcmp(key, "max_duration_s") == 0) {
-            if (!irr_json_read_int(&r, &maxdur)) { bad_request(resp); return; }
+            if (have_maxdur || !irr_json_read_int(&r, &maxdur)) { bad_request(resp); return; }
             have_maxdur = true;
         } else if (strcmp(key, "schedule") == 0) {
-            if (!irr_json_begin_object(&r)) { bad_request(resp); return; }
+            if (have_sched || !irr_json_begin_object(&r)) { bad_request(resp); return; }
             char sk[32];
             while (irr_json_next_key(&r, sk, sizeof(sk))) {
                 if (strcmp(sk, "period") == 0) {
                     char p[16];
-                    if (!irr_json_read_string(&r, p, sizeof(p))) { bad_request(resp); return; }
+                    if (have_period || !irr_json_read_string(&r, p, sizeof(p))) { bad_request(resp); return; }
+                    have_period = true;
                     int v = wc_zone_period_from_str(p);
                     if (v < 0) { bad_request(resp); return; }
                     sched_period = v;
                 } else if (strcmp(sk, "start_time") == 0) {
-                    if (!irr_json_read_string(&r, sched_start, sizeof(sched_start))) { bad_request(resp); return; }
+                    if (have_start || !irr_json_read_string(&r, sched_start, sizeof(sched_start))) { bad_request(resp); return; }
                     have_start = true;
                 } else if (strcmp(sk, "weekday_mask") == 0) {
-                    if (!irr_json_read_int(&r, &sched_wd)) { bad_request(resp); return; }
+                    if (have_wd || !irr_json_read_int(&r, &sched_wd)) { bad_request(resp); return; }
+                    have_wd = true;
                 } else if (strcmp(sk, "interval_days") == 0) {
-                    if (!irr_json_read_int(&r, &sched_days)) { bad_request(resp); return; }
+                    if (have_days || !irr_json_read_int(&r, &sched_days)) { bad_request(resp); return; }
+                    have_days = true;
                 } else if (strcmp(sk, "interval_basis") == 0) {
                     char b[16];
-                    if (!irr_json_read_string(&r, b, sizeof(b))) { bad_request(resp); return; }
+                    if (have_basis || !irr_json_read_string(&r, b, sizeof(b))) { bad_request(resp); return; }
+                    have_basis = true;
                     if (strcmp(b, "month") == 0) {
                         sched_basis = IRR_WC_BASIS_MONTH;
                     } else if (strcmp(b, "week") == 0) {
@@ -3526,6 +3575,8 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
             }
             if (!irr_json_end_object_value(&r)) { bad_request(resp); return; }
             have_sched = true;
+        } else if (strcmp(key, "expected_revision") == 0) {
+            bad_request(resp); return;
         } else {
             irr_json_skip_value(&r);
         }
@@ -3544,8 +3595,8 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
     if (have_volume && volume > INT32_MAX) { bad_request(resp); return; }
     if (have_maxdur && maxdur > INT32_MAX) { bad_request(resp); return; }
     if (have_sched) {
-        if (sched_wd >= 0 && sched_wd > 127) { bad_request(resp); return; }
-        if (sched_days >= 0 && (sched_days < 1 || sched_days > 255)) { bad_request(resp); return; }
+        if (have_wd && (sched_wd < 0 || sched_wd > 127)) { bad_request(resp); return; }
+        if (have_days && (sched_days < 1 || sched_days > 255)) { bad_request(resp); return; }
     }
     if (have_sched && have_start) {
         int hh = 0, mm = 0;
@@ -3556,16 +3607,20 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
     irr_wc_zone_t *z = NULL;
     if (!have_kind || kind == IRR_WC_ZONE_KIND_VC) {
         if (!have_serial || serial[0] == '\0') { bad_request(resp); return; }
-        z = zone_upsert_vc(serial);
+        zone_find_vc(serial, &z);
     } else {
         if (!have_pc || !have_line) { bad_request(resp); return; }
-        z = zone_upsert_line((uint8_t)pc_id, (uint8_t)line_id);
+        zone_find_line((uint8_t)pc_id, (uint8_t)line_id, &z);
     }
     if (z == NULL) {
-        internal_error(resp);
+        not_found(resp);
         return;
     }
-    if (have_sched) {
+    irr_wc_zone_t candidate[IRR_WC_MAX_ZONES];
+    memcpy(candidate, g_zones, sizeof(candidate));
+    size_t zone_index = (size_t)(z - g_zones);
+    z = &candidate[zone_index];
+    if (have_period || have_start || have_wd || have_days || have_basis) {
         z->explicit_schedule = true;
     }
     if (have_mode) {
@@ -3598,7 +3653,11 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
         }
     }
 
-    zones_persist();
+    if (memcmp(candidate, g_zones, sizeof(candidate)) != 0) {
+        if (!zones_persist_candidate(candidate)) { internal_error(resp); return; }
+        memcpy(g_zones, candidate, sizeof(candidate));
+    }
+    z = &g_zones[zone_index];
 
     char buf[512];
     irr_json_writer_t w;
@@ -3714,6 +3773,9 @@ static void handle_config_settings_get(const irr_http_request_t *req, irr_http_r
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "write_fenced");
+    irr_json_w_bool(&w, g_settings_write_fenced);
+    irr_json_w_comma(&w);
     irr_json_w_key(&w, "diagnostic_mode");
     irr_json_w_bool(&w, g_settings.diagnostic_mode);
     irr_json_w_comma(&w);
@@ -3749,6 +3811,7 @@ static void handle_config_settings_get(const irr_http_request_t *req, irr_http_r
 
 static void handle_config_settings_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    irr_wc_settings_t candidate = g_settings;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     bool have[10] = {0};
@@ -3772,15 +3835,16 @@ static void handle_config_settings_post(const irr_http_request_t *req, irr_http_
         else if (strcmp(key, "timeout_ms") == 0) idx = 7;
         else if (strcmp(key, "retry_delay_ms") == 0) idx = 8;
         else if (strcmp(key, "diagnostic_mode") == 0) {
-            if (!irr_json_read_bool(&r, &diag)) { bad_request(resp); return; }
+            if (have_diag || !irr_json_read_bool(&r, &diag)) { bad_request(resp); return; }
             have_diag = true;
             continue;
         }
+        if (strcmp(key, "expected_revision") == 0) { bad_request(resp); return; }
         if (idx < 0) {
             irr_json_skip_value(&r);
             continue;
         }
-        if (!irr_json_read_int(&r, &vals[idx])) { bad_request(resp); return; }
+        if (have[idx] || !irr_json_read_int(&r, &vals[idx])) { bad_request(resp); return; }
         have[idx] = true;
     }
     if (!irr_json_end_object(&r)) {
@@ -3789,25 +3853,28 @@ static void handle_config_settings_post(const irr_http_request_t *req, irr_http_
     }
 
     for (int i = 0; i < 10; i++) {
-        if (have[i] && vals[i] < 0) {
+        if (have[i] && (vals[i] < 0 || vals[i] > INT32_MAX)) {
             bad_request(resp);
             return;
         }
     }
 
-    if (have[0]) g_settings.battery_alarm_pct = (int32_t)vals[0];
-    if (have[1]) g_settings.battery_warn_pct = (int32_t)vals[1];
-    if (have[2]) g_settings.pressure_tolerance_pct = (int32_t)vals[2];
-    if (have[3]) g_settings.pressure_alarm_pct = (int32_t)vals[3];
-    if (have[4]) g_settings.flow_tolerance_pct = (int32_t)vals[4];
-    if (have[5]) g_settings.temp_tolerance_mc = (int32_t)vals[5];
-    if (have[6]) g_settings.poll_period_ms = (int32_t)vals[6];
-    if (have[7]) g_settings.timeout_ms = (int32_t)vals[7];
-    if (have[8]) g_settings.retry_delay_ms = (int32_t)vals[8];
+    if (have[0]) candidate.battery_alarm_pct = (int32_t)vals[0];
+    if (have[1]) candidate.battery_warn_pct = (int32_t)vals[1];
+    if (have[2]) candidate.pressure_tolerance_pct = (int32_t)vals[2];
+    if (have[3]) candidate.pressure_alarm_pct = (int32_t)vals[3];
+    if (have[4]) candidate.flow_tolerance_pct = (int32_t)vals[4];
+    if (have[5]) candidate.temp_tolerance_mc = (int32_t)vals[5];
+    if (have[6]) candidate.poll_period_ms = (int32_t)vals[6];
+    if (have[7]) candidate.timeout_ms = (int32_t)vals[7];
+    if (have[8]) candidate.retry_delay_ms = (int32_t)vals[8];
     if (have_diag) {
-        g_settings.diagnostic_mode = diag;
+        candidate.diagnostic_mode = diag;
     }
-    settings_persist();
+    if (memcmp(&candidate, &g_settings, sizeof(candidate)) != 0) {
+        if (!settings_persist(&candidate)) { internal_error(resp); return; }
+        g_settings = candidate;
+    }
     handle_config_settings_get(req, resp);
 }
 

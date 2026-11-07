@@ -38,7 +38,10 @@ add_library(irr_shared_c STATIC
     net/http.c
     data/storage.c
     data/media.c
+    data/media_region.c
+    data/layout_manifest.c
     data/clock_store.c
+    data/config_service.c
     data/record.c
     data/config_store.c
     data/append_log.c

@@ -250,6 +250,8 @@ typedef struct {
     bool plan_overflow;  /* some watering entries were rejected (plan full) */
     uint8_t plan_count;
     irr_wc_watering_plan_entry_t plan[IRR_WC_WATERING_PLAN_MAX];
+    bool config_pending; /* requested configuration is not the effective plan */
+    bool config_unsupported; /* requested topology cannot be represented safely */
 } irr_wc_watering_status_t;
 
 /* WC-local watering configuration used to feed the host-only WateringLoop. */

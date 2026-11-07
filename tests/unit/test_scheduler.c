@@ -1,6 +1,7 @@
 #include "unity.h"
 
 #include "shared/control/scheduler.h"
+#include <string.h>
 
 static irr_calendar_t cal(int y, int mo, int d, int h, int mi)
 {
@@ -40,6 +41,98 @@ static uint32_t expected_daily_misses(int64_t start, int64_t end)
 
 void setUp(void) {}
 void tearDown(void) {}
+
+static void check_preview(irr_scheduler_t *s, int64_t from, int64_t expected)
+{
+    irr_scheduler_t before = *s;
+    int64_t occ = -1, close = -1, due_occ = -1, due_close = -1;
+    TEST_ASSERT_TRUE(irr_scheduler_next(s, from, &occ, &close));
+    TEST_ASSERT_EQUAL_INT64(expected, occ);
+    TEST_ASSERT_EQUAL_INT64(expected + (int64_t)s->rule.window_minutes * 60, close);
+    TEST_ASSERT_EQUAL_MEMORY(&before, s, sizeof(before));
+    TEST_ASSERT_EQUAL_INT(expected <= from,
+                          irr_scheduler_due(s, from, &due_occ, &due_close));
+    if (expected <= from) {
+        TEST_ASSERT_EQUAL_INT64(occ, due_occ);
+        TEST_ASSERT_EQUAL_INT64(close, due_close);
+    } else {
+        TEST_ASSERT_EQUAL_INT64(-1, due_occ);
+        TEST_ASSERT_EQUAL_INT64(-1, due_close);
+        TEST_ASSERT_TRUE(irr_scheduler_due(s, occ, &due_occ, &due_close));
+        TEST_ASSERT_EQUAL_INT64(occ, due_occ);
+        TEST_ASSERT_EQUAL_INT64(close, due_close);
+    }
+}
+
+static void test_next_recurrences(void)
+{
+    irr_recurrence_t r = daily_rule(6, 0, 30);
+    irr_scheduler_t s;
+    irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 1, 1, 5, 0), ep(2026, 1, 1, 6, 0));
+    check_preview(&s, ep(2026, 1, 1, 6, 10), ep(2026, 1, 1, 6, 0));
+    r.kind = IRR_RECUR_WEEKLY; r.weekday_mask = (1u << 0) | (1u << 3);
+    irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 1, 2, 0, 0), ep(2026, 1, 5, 6, 0));
+    r.kind = IRR_RECUR_N_DAYS; r.n_days = 14; r.anchor_epoch = ep(2026, 1, 1, 12, 0);
+    irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2025, 1, 1, 0, 0), ep(2026, 1, 1, 6, 0));
+    check_preview(&s, ep(2026, 1, 2, 0, 0), ep(2026, 1, 15, 6, 0));
+    r.n_days = 65535;
+    irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 1, 2, 0, 0), ep(2026, 1, 1, 6, 0) + 65535LL * 86400);
+    r.kind = IRR_RECUR_MONTHLY; r.day_of_month = 31;
+    irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 2, 1, 0, 0), ep(2026, 2, 28, 6, 0));
+    check_preview(&s, ep(2028, 2, 1, 0, 0), ep(2028, 2, 29, 6, 0));
+    check_preview(&s, ep(2026, 4, 1, 0, 0), ep(2026, 4, 30, 6, 0));
+    r.day_of_month = 29; irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 2, 1, 0, 0), ep(2026, 2, 28, 6, 0));
+    r.day_of_month = 30; irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2028, 2, 1, 0, 0), ep(2028, 2, 29, 6, 0));
+    r = daily_rule(23, 30, 60); irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 1, 2, 0, 15), ep(2026, 1, 1, 23, 30));
+    r = daily_rule(6, 0, 3 * 1440); irr_scheduler_init(&s, &r);
+    check_preview(&s, ep(2026, 1, 4, 5, 0), ep(2026, 1, 1, 6, 0));
+    TEST_ASSERT_TRUE(irr_scheduler_claim(&s, ep(2026, 1, 1, 6, 0)));
+    check_preview(&s, ep(2026, 1, 4, 5, 0), ep(2026, 1, 2, 6, 0));
+}
+
+static void test_next_frontiers_and_invalid(void)
+{
+    irr_recurrence_t r = daily_rule(6, 0, 30);
+    irr_scheduler_t s, before;
+    irr_scheduler_init(&s, &r);
+    irr_scheduler_advance(&s, ep(2026, 1, 1, 0, 0));
+    irr_scheduler_restore(&s, ep(2026, 1, 2, 6, 0));
+    check_preview(&s, ep(2026, 1, 1, 0, 0), ep(2026, 1, 1, 6, 0));
+    check_preview(&s, ep(2026, 1, 2, 0, 0), ep(2026, 1, 3, 6, 0));
+    irr_scheduler_advance(&s, ep(2026, 1, 4, 7, 0));
+    check_preview(&s, ep(2026, 1, 3, 6, 10), ep(2026, 1, 5, 6, 0));
+    s.scan_incomplete = true;
+    int64_t a = 123, b = 456;
+    before = s;
+    TEST_ASSERT_FALSE(irr_scheduler_next(&s, s.scanned_through_epoch + 1, &a, &b));
+    TEST_ASSERT_EQUAL_INT64(123, a); TEST_ASSERT_EQUAL_INT64(456, b);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &s, sizeof(s));
+    s.scan_incomplete = false;
+    TEST_ASSERT_FALSE(irr_scheduler_next(NULL, 0, &a, &b));
+    TEST_ASSERT_FALSE(irr_scheduler_next(&s, -1, &a, &b));
+    TEST_ASSERT_FALSE(irr_scheduler_next(&s, INT64_MAX, &a, &b));
+    s.rule.hour = 24; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    s.rule = r; s.rule.minute = 60; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    s.rule = r; s.rule.window_minutes = 0; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    s.rule = r; s.rule.kind = (irr_recur_kind_t)99; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    s.rule.kind = IRR_RECUR_WEEKLY; s.rule.weekday_mask = 128; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    s.rule.kind = IRR_RECUR_N_DAYS; s.rule.n_days = 1; s.rule.anchor_epoch = -1; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    s.rule.kind = IRR_RECUR_MONTHLY; s.rule.day_of_month = 32; TEST_ASSERT_FALSE(irr_scheduler_next(&s, 0, &a, &b));
+    TEST_ASSERT_EQUAL_INT64(123, a); TEST_ASSERT_EQUAL_INT64(456, b);
+    before = s;
+    TEST_ASSERT_FALSE(irr_recurrence_valid(&s.rule));
+    TEST_ASSERT_FALSE(irr_recur_matches_day(&s.rule, ep(2026, 1, 1, 0, 0)));
+    irr_scheduler_advance(&s, ep(2026, 2, 1, 0, 0));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &s, sizeof(s));
+}
 
 static void test_epoch_roundtrip(void)
 {
@@ -555,6 +648,11 @@ static void test_backward_below_partial_frontier_keeps_open_window_due(void)
     TEST_ASSERT_EQUAL_INT64(partial_frontier + 1, close);
     TEST_ASSERT_TRUE(occ < backwards);
     TEST_ASSERT_TRUE(close > s.scanned_through_epoch);
+    int64_t preview_occ = -1, preview_close = -1;
+    TEST_ASSERT_TRUE(irr_scheduler_next(&s, backwards, &preview_occ, &preview_close));
+    TEST_ASSERT_EQUAL_INT64(occ, preview_occ);
+    TEST_ASSERT_EQUAL_INT64(close, preview_close);
+    TEST_ASSERT_FALSE(irr_scheduler_next(&s, end, NULL, NULL));
 
     int iterations = 0;
     while (s.scan_incomplete && iterations < 100000) {
@@ -612,6 +710,16 @@ static void test_extreme_epochs_are_bounded_and_safe(void)
     irr_calendar_t c;
     irr_epoch_to_calendar(INT64_MAX, &c);
     TEST_ASSERT_TRUE(c.valid);
+    int64_t occ, close;
+    irr_scheduler_init(&s, &r);
+    TEST_ASSERT_TRUE(irr_scheduler_next(&s, INT64_MAX - 200000, &occ, &close));
+    TEST_ASSERT_TRUE(close > INT64_MAX - 200000);
+    r.kind = IRR_RECUR_MONTHLY;
+    r.day_of_month = 31;
+    irr_scheduler_init(&s, &r);
+    TEST_ASSERT_TRUE(irr_scheduler_next(&s, INT64_MAX - 6000000, &occ, &close));
+    TEST_ASSERT_TRUE(irr_recur_matches_day(&r, occ));
+    TEST_ASSERT_TRUE(irr_scheduler_due(&s, occ, NULL, NULL));
 }
 
 static void test_negative_epochs_are_rejected(void)
@@ -727,6 +835,8 @@ static void test_monthly_backwards_clock_no_reclaim(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_next_recurrences);
+    RUN_TEST(test_next_frontiers_and_invalid);
     RUN_TEST(test_epoch_roundtrip);
     RUN_TEST(test_daily_due_and_claim);
     RUN_TEST(test_weekly_selected_days);

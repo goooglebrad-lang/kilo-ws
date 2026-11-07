@@ -41,6 +41,7 @@ add it here.
 | `media.h/.c` | Array media model + callback backend ports, bounds/alignment, sync and fault injection | `irr_media_init`, `irr_media_init_backend`, `irr_media_read/write/erase/sync`, `irr_media_ops_t`, `irr_fault_injector_t` |
 | `record.h/.c` | Explicit record encoding (magic/version/len/CRC24) | `irr_record_encode/decode`, `irr_record_encoded_size` |
 | `config_store.h/.c` | Two-slot torn-safe config commit | `irr_config_store_init/recover/commit/load` |
+| `config_service.h/.c` | GP-09 bounded typed config owner with required CAS, service IDs, disarmed recovery and explicit staging; product routing pending | `irr_config_service_init/recover/upsert/delete/snapshot`, `irr_config_zone_t`, `irr_config_snapshot_t` |
 | `revision.h/.c` | Config revision staging + unarmed fallback | `irr_revision_*` |
 | `append_log.h/.c` | Bounded linear append log | `irr_append_log_init/recover/append/read` |
 | `operation_store.h/.c` | Required identity/run guard, explicit provisioning, v2/v3 lifecycle and retained-history uncertainty; replay never restores ordinary authority | `irr_operation_store_require_identity/require_run_guard/provision_empty/open_run_guard/suspend_run`, `irr_operation_store_control_suspended`, lifecycle APIs |
@@ -65,8 +66,8 @@ add it here.
 | `clock_authority.h/.c` | Clock authority: UTC, fixed offset, holdover/error, boot context and non-wrapping change generation (GP-06) | `irr_clock_authority_t`, `irr_clock_snapshot_t`, `irr_clock_snapshot`, `irr_clock_*` |
 | `journal.h/.c` | Ordered record journal primitive: recovery/sync/readback barriers and corruption fences; operation-store integration remains open | `irr_journal_t`, `irr_journal_status_t`, `irr_journal_encode/decode`, `irr_journal_append`, `irr_journal_recover` |
 | `quality.h` | Measurement quality/provenance/validity + typed measurement (header only) | `irr_quality_t`, `irr_measurement_source_t`, `irr_validity_t`, `irr_measurement_t`, `irr_telemetry_t` |
-| `scheduler.h/.c` | Recurrence scheduler + civil/epoch conversion | `irr_calendar_to_epoch`, `irr_epoch_to_calendar`, `irr_epoch_weekday`, `irr_recur_*`, `irr_scheduler_*` |
-| `moisture.h/.c` | Monotonic moisture soak + conservative 24h cap bucket, validated aggregate rebase and pending hold; durable owner integration still open | `irr_moisture_*` |
+| `scheduler.h/.c` | Shared bounded recurrence preview/execution + civil/epoch conversion | `irr_recurrence_valid`, `irr_scheduler_next/due`, `irr_calendar_to_epoch`, `irr_epoch_to_calendar`, `irr_recur_*`, `irr_scheduler_*` |
+| `moisture.h/.c` | Fresh post-warmup/soak sampling, independent daily/campaign bounds and explicit rearm; bootstrap recovery preserves restrictions; durable owner integration open | `irr_moisture_reconfigure/rearm/restore`, `irr_moisture_recovery_t`, `irr_moisture_*` |
 | `standalone.h/.c` | Standalone PC program authority | `irr_standalone_*` |
 | `maintenance.h/.c` | Fill/blow-out/refill/counters/ready-for-power-off | `irr_maint_*`, `irr_tank_refill`, `irr_maint_reset_counters`, `irr_maint_ready_poweroff` |
 | `calibration.h/.c` | Validated setpoint edits | `irr_calibration_init/set`, `irr_cal_field_t` |
@@ -87,10 +88,10 @@ add it here.
 | `vc/vc_controller.h/.c` | VC valve lease + diagnostics (C11) | `irr_vc_config_default/init/boot/reset/command/step`, `irr_vc_identity_*` |
 | `vc/vc_node.h/.c` | VC dispatch binding for the node runtime (HELLO/OPEN/CLOSE/STATUS) | `irr_vc_node_apply`, `irr_vc_node_ctx_t` |
 | `wc/psu/psu_controller.h/.cpp` | PSU rail sequencing + battery policy (C++17) | `irr::psu::PsuController`, `irr_psu_selfcheck` |
-| `wc/ccu/wc_coordinator.h/.cpp` | Commissioned stable-zone binding/retirement and delivery coordinator; durable tuple/window revalidation (C++17) | `irr::wc::CommissioningCoordinator`, `ZoneBinding`, `bindZone`, `DeviceSupervisor`, `WateringCoordinator`, `irr_wc_coordinator_selfcheck` |
+| `wc/ccu/wc_coordinator.h/.cpp` | Commissioned zone binding and delivery coordinator; durable tuple/window revalidation and necessary queue/deadline/stop capacity (C++17) | `irr::wc::CommissioningCoordinator`, `ZoneBinding`, `bindZone`, `DeviceSupervisor`, `WateringCoordinator`, `irr_wc_coordinator_selfcheck` |
 | `wc/ccu/check_coordinator.h/.cpp` | Boot-integrity + check-run coordinator (C++17) | `irr::wc::BootIntegrityCoordinator`, `CheckRunCoordinator`, `irr_check_coordinator_selfcheck` |
 | `wc/ccu/check_run_c_api.h/.cpp` | extern "C" bridge over `CheckRunCoordinator` | `irr_ccu_checkrun_*` |
-| `wc/ccu/watering_loop.h/.cpp` | Exclusive schedule/moisture loop + manual path; operation-correlated moisture hold through terminal observation | `irr::wc::WateringLoop`, `WateringEntry`, `trackPending`, `manualDeliver`, `entryCount`, `schedulesClaimed`, `dosesReleased` |
+| `wc/ccu/watering_loop.h/.cpp` | Exclusive policy loop, explicit soil binding, retained terminal/hold evidence and admission suspension; shared recurrence preview | `irr::wc::WateringLoop`, `moistureState`, `reconfigureMoisture`, `rearmMoisture`, `setAutomaticAdmissionEnabled`, `nextScheduledOccurrence`, `trackPending`, `manualDeliver` |
 | `wc/ccu/ccu_runtime.h/.cpp` | CCU owner, journal/readiness gates, retained-target recovery and optional durable clock context; correlated C command/event bridge | `irr::wc::CcuRuntime`, `configureClockStore`, `clockSnapshot`, `irr_ccu_runtime_note_reset/clock_snapshot/configure_clock_store`, `irr_ccu_runtime_tick`, `irr_ccu_order_t` |
 | `wc/api/wc_api.h/.c` | `/api/v1` WC route handlers + optional host-only world-source seam (world + topology + watering status) | `irr_wc_api_init`, `irr_wc_api_routes`, `irr_wc_api_append_telemetry`, `irr_wc_api_append_watering`, `irr_wc_api_get_watering_cfg`, `irr_wc_api_set_world_source`, `irr_wc_api_persist_load/save`, `irr_wc_topology_t`, `irr_wc_vc_t`, `irr_wc_pc_t`, `irr_wc_net_vc_t`, `irr_wc_watering_status_t`, `irr_wc_watering_cfg_t` |
 | `pc/main.c`, `vc/main.c` | Target mains: self-checks, then poll `irr_node_tick` + `irr_pc/vc_step` when a UART driver is present (weak `irr_platform_uart_driver`) | `main` |
@@ -109,7 +110,7 @@ add it here.
 | `world/environment.h/.cpp` | Hydraulic pressure-propagation pass | `irr::SimEnvironment::propagate` |
 | `world/topology_io.h/.cpp` | Topology JSON (de)serialization + fixture file I/O | `irr::serializeTopology`, `deserializeTopology`, `loadTopologyFile`, `saveTopologyFile` |
 | `world/wc_projection.h/.cpp` | Sim → WC host-model projection (capacity %/ml, water ml, pump/valves/degraded) | `irr::projectWcView` |
-| `world/rs485_network.h/.cpp` | Simulated RS-485 bus + real `irr_vc_t`/`irr_pc_t` cores + discovery, driven through `node_runtime`/`master_runtime` | `irr::Rs485Network` (`resync`, `step`, `applyOpen`, `applyClose`, `applyPcStart/Stop/Renew`, `pcFeedback`, `vcMoisturePct`, `snapshot`) |
+| `world/rs485_network.h/.cpp` | Simulated RS-485 bus and real node cores; source-correlated soil telemetry retains local capture time | `irr::Rs485Network` (`resync`, `step`, `applyOpen/Close`, `applyPcStart/Stop/Renew`, `pcFeedback`, `vcMoistureTelemetry/Pct`, `snapshot`) |
 | `scenario/config.h/.cpp` | YAML config fixture schema | `irr::parseConfig`, `irr::Config` |
 | `scenario/scenario.h/.cpp` | YAML scenario schema | `irr::parseScenario`, `irr::Scenario` |
 | `scenario/runner.h/.cpp` | Headless assertion evaluator | `irr::runScenario`, `irr::RunResult` |
@@ -179,6 +180,9 @@ add it here.
 | `tests/integration/` | Loopback HTTP tests (`test_wc_api`, `test_sim_api`, `test_simui_api`, `test_concurrent`, `test_wc_sim_bridge`, `test_dose_cycle`) |
 | `tests/integration/test_webui_serve.c` | Byte-for-byte referenced asset checks for both UI trees, plain/gzip negotiation and bounded loopback listeners |
 | `tests/unit/test_clock_store.c` | Clock checkpoint round trips, malformed records, byte-torn writes, bounded capacity and media faults |
+| `tests/unit/test_config_service.c` | Typed config CAS/no-op, stable-ID holes, scope preparation, binding/volume rules and all framed torn-write positions |
+| `tests/unit/test_config_apply.cpp` | Supported single-PC and explicit multi-PC/malformed/truncated topology refusal without partial watering plans |
+| `tests/unit/test_wc_config_faults.c` | White-box legacy settings/zone sync/readback fault fences without production fault-control endpoints |
 | `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
 | `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |
 

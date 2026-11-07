@@ -413,7 +413,10 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
                           "epoch", "seconds", "recur", "weekday_mask", "n_days",
                           "anchor_epoch", "hour", "minute", "window_minutes",
                           "daily_cap_ul", "dry_threshold", "wet_threshold",
-                          "soak_minutes", "reading", "quality", "window",
+                          "soak_minutes", "max_sample_age_us", "sensor_warmup_us",
+                          "campaign_cap_ul", "max_campaign_doses", "campaign_ul",
+                          "campaign_doses", "saved_soak_us", "saved_warmup_us",
+                          "limit_pending", "sensor", "reading", "quality", "window",
                           "op", "capacity_ul", "limit_ul", "match", "mode",
                           "active", "cycles", "runtime", "stop", "flush",
                           "pump_cycles", "valve_cycles", "pump_runtime_s",
@@ -585,15 +588,20 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
             !intField("daily_cap_ul", action.daily_cap_ul) ||
             !intField("dry_threshold", action.dry_threshold) ||
             !intField("wet_threshold", action.wet_threshold) ||
-            !intField("soak_minutes", action.soak_minutes)) {
+            !intField("soak_minutes", action.soak_minutes) ||
+            !intField("max_sample_age_us", action.max_sample_age_us) ||
+            !intField("campaign_cap_ul", action.campaign_cap_ul) ||
+            !intField("max_campaign_doses", action.max_campaign_doses)) {
             return false;
         }
+        if (node["sensor_warmup_us"]) action.sensor_warmup_us = node["sensor_warmup_us"].as<int64_t>();
         break;
     case ActionType::MoistReading:
         if (!intField("reading", action.reading)) {
             return false;
         }
         if (node["quality"]) action.quality = node["quality"].as<int64_t>();
+        if (node["vc"]) action.vc = node["vc"].as<std::string>();
         break;
     case ActionType::MoistWindow:
         if (!intField("window", action.window)) {
@@ -693,9 +701,14 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
     case ActionType::MoistRestore:
         if (!intField("reserved_ul", action.reserved_ul) ||
             !intField("state", action.state) ||
-            !intField("doses", action.doses)) {
+            !intField("doses", action.doses) ||
+            !intField("campaign_ul", action.campaign_ul) ||
+            !intField("campaign_doses", action.campaign_doses)) {
             return false;
         }
+        if (!intField("saved_soak_us", action.saved_soak_us) ||
+            !intField("saved_warmup_us", action.saved_warmup_us) ||
+            !intField("limit_pending", action.limit_pending)) return false;
         break;
     case ActionType::CalInit:
         break;
@@ -1013,6 +1026,18 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
         if (node["wet_threshold"]) action.wet_threshold = node["wet_threshold"].as<int64_t>();
         if (node["soak_minutes"]) action.soak_minutes = node["soak_minutes"].as<int64_t>();
         if (node["daily_cap_ul"]) action.daily_cap_ul = node["daily_cap_ul"].as<int64_t>();
+        if (action.moisture_enabled != 0 &&
+            (!intField("max_sample_age_us", action.max_sample_age_us) ||
+             !intField("campaign_cap_ul", action.campaign_cap_ul) ||
+             !intField("max_campaign_doses", action.max_campaign_doses))) return false;
+        if (node["sensor_warmup_us"]) action.sensor_warmup_us = node["sensor_warmup_us"].as<int64_t>();
+        if (action.moisture_enabled != 0) {
+            if (!node["sensor"] || !node["sensor"].IsScalar()) {
+                error = sourceName + ": loop.add missing moisture sensor binding";
+                return false;
+            }
+            action.moisture_sensor = node["sensor"].as<std::string>();
+        }
         break;
     case ActionType::LoopManual:
         if (!intField("destination", action.destination) || !intField("volume_ul", action.volume_ul) ||

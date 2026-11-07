@@ -9,6 +9,9 @@ actions:
     type: moist.init
     volume_ul: 5000
     daily_cap_ul: 15000
+    max_sample_age_us: 1000000
+    campaign_cap_ul: 30000 # separate bound, so this case reaches the daily cap first
+    max_campaign_doses: 6
     dry_threshold: 300
     wet_threshold: 600
     soak_minutes: 0 # component cap fixture; not physical soak qualification
@@ -27,16 +30,25 @@ actions:
   - at_ms: 20
     type: clock.advance
     seconds: 1800
+  - at_ms: 20
+    type: moist.reading
+    reading: 100 # a new post-dose acquisition, not a lookup of the first sample
   - at_ms: 30
     type: moist.record
   - at_ms: 40
     type: clock.advance
     seconds: 1800
+  - at_ms: 40
+    type: moist.reading
+    reading: 100
   - at_ms: 50
     type: moist.record
   - at_ms: 60
     type: clock.advance
     seconds: 1800
+  - at_ms: 60
+    type: moist.reading
+    reading: 100
 assertions:
   - kind: finally
     observation: moist.reserved_ul

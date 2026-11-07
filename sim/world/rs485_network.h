@@ -87,6 +87,8 @@ public:
 
     /* Read a VC's observed soil moisture (percent) over the wire (TELEMETRY). */
     bool vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct);
+    /* Local simulated acquisition time, not the remote reply timestamp. */
+    bool vcMoistureTelemetry(uint32_t serial, int64_t now_us, irr_telemetry_t *out);
 
     /* Fill the WC topology snapshot from the discovered network. */
     bool snapshot(irr_wc_topology_t *out) const;
@@ -155,6 +157,8 @@ private:
         bool light_valid = false;
         bool temp_valid = false;
         bool moisture_valid = false;
+        bool moisture_captured = false;
+        int64_t moisture_capture_us = 0;
         bool pressure_valid = false;
         bool fault_valve = false;
         bool fault_pressure_sensor = false;

@@ -621,6 +621,50 @@ static void test_config_zones_watering(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
 }
 
+static void test_config_transactional_validation(void)
+{
+    static const struct { const char *path; const char *body; } cases[] = {
+        {"watering", "{\"mode\":\"humidity\",\"portion_ml\":2147483648}"},
+        {"watering", "{\"portion_ml\":10,\"humidity_target_pct\":101}"},
+        {"watering", "{\"portion_ml\":1.5}"},
+        {"watering", "{\"portion_ml\":10,\"portion_ml\":11}"},
+        {"schedule", "{\"start_time\":\"12:00\",\"frequency_per_days\":2147483648}"},
+        {"schedule", "{\"frequency_times\":2,\"start_time\":\"99:00\"}"},
+        {"settings", "{\"diagnostic_mode\":false,\"timeout_ms\":2147483648}"},
+        {"settings", "{\"poll_period_ms\":4} true"},
+        {"settings", "{\"expected_revision\":1}"},
+        {"watering", "{\"portion_ml\":10,}"},
+        {"zones", "{\"vc_serial\":\"VC-0001\",\"schedule\":{\"interval_days\":2,}}"},
+        {"zones", "{\"vc_serial\":\"VC-0001\",\"volume_ml\":123,\"schedule\":{\"interval_days\":-1}}"},
+        {"zones", "{\"vc_serial\":\"VC-0001\",\"expected_revision\":1}"},
+    };
+    uint8_t out[8192];
+    char before[8192], path[80], get[128];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        snprintf(path, sizeof(path), "/api/v1/config/%s", cases[i].path);
+        snprintf(get, sizeof(get), "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", path);
+        (void)request(get, out, sizeof(out));
+        char *body = strstr((char *)out, "\r\n\r\n");
+        TEST_ASSERT_NOT_NULL(body);
+        strcpy(before, body + 4);
+        (void)post_json(path, cases[i].body, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
+        (void)request(get, out, sizeof(out));
+        body = strstr((char *)out, "\r\n\r\n");
+        TEST_ASSERT_NOT_NULL(body);
+        TEST_ASSERT_EQUAL_STRING(before, body + 4);
+    }
+    (void)post_json("/api/v1/config/zones",
+                    "{\"vc_serial\":\"unseeded\",\"volume_ml\":100}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "404"));
+    (void)post_json("/api/v1/config/zones",
+                    "{\"vc_serial\":\"VC-0001\",\"schedule\":{\"interval_basis\":\"month\"}}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    (void)post_json("/api/v1/config/zones",
+                    "{\"vc_serial\":\"VC-0001\",\"volume_ml\":321,\"schedule\":{}}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"interval_basis\":\"month\""));
+}
+
 
 static void test_config_network_provisioning(void)
 {
@@ -805,6 +849,7 @@ int main(void)
     RUN_TEST(test_config_vc_invalid);
     RUN_TEST(test_config_settings_roundtrip);
     RUN_TEST(test_config_zones_watering);
+    RUN_TEST(test_config_transactional_validation);
     RUN_TEST(test_config_network_provisioning);
     RUN_TEST(test_network_passphrase_preservation);
     RUN_TEST(test_watering_no_source);

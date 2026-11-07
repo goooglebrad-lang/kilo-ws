@@ -166,6 +166,9 @@ add_executable(wc_ccu
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/config_store.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/operation_store.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/clock_store.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/config_service.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/layout_manifest.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/media_region.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/history.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/query.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../shared/data/persist.c

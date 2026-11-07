@@ -390,9 +390,9 @@ ticks). See `docs/TESTING.md` for details.
 
 - `plans/irrigation-system-plan.md` — canonical plan (requirements, scenarios, steps).
 - `docs/GUIDE.md` — hub + table of contents for the supplementary docs.
-- `docs/ARCHITECTURE.md` — layering, module map, language split, time model, diagrams.
-- `docs/SYSTEM-DESIGN.md` — detailed design: shared sources, per-controller internals,
-  storage/log/history methods, diagnostics, protocols, algorithms.
+- `docs/ARCHITECTURE.md` — top-down shape: layering, roles, controllers, protocols, storage shape, simulation.
+- `docs/SYSTEM-DESIGN.md` — internals: shared-source composition, persistence service
+  guarantees, diagnostics, operations, extending.
 - `docs/MODULES.md` — per-module reference with public APIs.
 - `docs/STORAGE.md` — durable-storage stack and on-media formats.
 - `docs/BUILD.md` — CMake targets, toolchains, warnings, dependencies, tools/scripts.

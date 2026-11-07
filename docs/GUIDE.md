@@ -14,8 +14,8 @@ split three ways:
 | Document | Answers | Read when |
 | --- | --- | --- |
 | `plans/irrigation-system-plan.md` | Requirements, scenarios (SC01–SC96), step gates | understanding *what* and *why* |
-| `docs/ARCHITECTURE.md` | Layering, language split, module map, time model, invariants, roles | understanding *how it fits together* |
-| `docs/SYSTEM-DESIGN.md` | Detailed system design: shared sources, per-controller internals, data/config/log/history storage, diagnostics, protocols and algorithms | implementing or extending a controller |
+| `docs/ARCHITECTURE.md` | Top-down shape: layering, language split, roles/deployment, time model, invariants, controllers, RS-485 protocol/pipeline, storage shape, simulation | understanding *how it fits together* |
+| `docs/SYSTEM-DESIGN.md` | Internals: shared-source composition and reuse matrix, persistence service guarantees, diagnostics, operational aspects, extending the system | implementing or extending a controller |
 | `docs/MODULES.md` | Per-module types, public APIs, behavior | finding a module's contract |
 | `docs/STORAGE.md` | Media/record/commit/history/update formats | touching persistence |
 | `docs/BUILD.md` | CMake targets, toolchains, warnings, deps, tools and scripts | touching the build |

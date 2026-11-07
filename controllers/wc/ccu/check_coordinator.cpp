@@ -1,3 +1,8 @@
+/**
+ * @file check_coordinator.cpp
+ * @brief Implementation of the boot-integrity and check-run coordinators.
+ */
+
 #include "controllers/wc/ccu/check_coordinator.h"
 
 extern "C" {
@@ -12,6 +17,9 @@ namespace wc {
 /* BootIntegrityCoordinator                                                    */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Register a check (silently ignored when the list is full).
+ */
 void BootIntegrityCoordinator::addCheck(uint32_t id, int dependency,
                                         bool blocking, irr_time_us deadline_us)
 {
@@ -26,6 +34,9 @@ void BootIntegrityCoordinator::addCheck(uint32_t id, int dependency,
     c.deadline_us = deadline_us;
 }
 
+/**
+ * @brief Reset all registered checks to Pending and clear readiness.
+ */
 void BootIntegrityCoordinator::start()
 {
     for (size_t i = 0; i < count_; i++) {
@@ -34,6 +45,9 @@ void BootIntegrityCoordinator::start()
     ready_ = false;
 }
 
+/**
+ * @brief Record one check result, failing it when the deadline has passed.
+ */
 void BootIntegrityCoordinator::recordResult(uint32_t id, bool pass,
                                             irr_time_us now_us)
 {
@@ -50,6 +64,9 @@ void BootIntegrityCoordinator::recordResult(uint32_t id, bool pass,
     }
 }
 
+/**
+ * @brief True when the check's dependency failed or was skipped.
+ */
 bool BootIntegrityCoordinator::blocked(uint32_t id) const
 {
     for (size_t i = 0; i < count_; i++) {
@@ -69,6 +86,9 @@ bool BootIntegrityCoordinator::blocked(uint32_t id) const
     return false;
 }
 
+/**
+ * @brief Resolve timeouts and dependency propagation, then compute readiness.
+ */
 bool BootIntegrityCoordinator::finalize(irr_time_us now_us)
 {
     /* Time out pending checks past their (bounded) deadline. */
@@ -118,6 +138,9 @@ bool BootIntegrityCoordinator::finalize(irr_time_us now_us)
 /* CheckRunCoordinator                                                         */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Start a run for the given planned check list.
+ */
 bool CheckRunCoordinator::start(const uint32_t *check_ids, size_t check_count)
 {
     if (status_ == RunStatus::Running) {
@@ -136,6 +159,9 @@ bool CheckRunCoordinator::start(const uint32_t *check_ids, size_t check_count)
     return true;
 }
 
+/**
+ * @brief Record one check result for the active run.
+ */
 bool CheckRunCoordinator::record(uint32_t check_id, bool pass, bool skipped,
                                  bool supported)
 {
@@ -153,6 +179,9 @@ bool CheckRunCoordinator::record(uint32_t check_id, bool pass, bool skipped,
     return true;
 }
 
+/**
+ * @brief Record COMM_LOAD evidence with its result.
+ */
 bool CheckRunCoordinator::recordCommLoad(const CommLoadResult &r)
 {
     if (!record(IRR_WC_CHECK_COMM_LOAD, r.pass, false, true)) {
@@ -165,6 +194,9 @@ bool CheckRunCoordinator::recordCommLoad(const CommLoadResult &r)
     return true;
 }
 
+/**
+ * @brief Evaluate the worst-case bus budget.
+ */
 CommLoadResult evaluateCommLoad(uint32_t baud, uint8_t vc_count)
 {
     irr_wire_budget_input_t in{};
@@ -187,6 +219,9 @@ CommLoadResult evaluateCommLoad(uint32_t baud, uint8_t vc_count)
     return r;
 }
 
+/**
+ * @brief Request cancellation of a running run.
+ */
 bool CheckRunCoordinator::cancel()
 {
     if (status_ != RunStatus::Running) {
@@ -196,6 +231,11 @@ bool CheckRunCoordinator::cancel()
     return true;
 }
 
+/**
+ * @brief Verify outputs are stopped after cancellation.
+ *
+ * The run remains Cancelled; this hook never reports PASS.
+ */
 void CheckRunCoordinator::verifyOutputsStopped()
 {
     /* Ownership is released only after outputs are verified stopped; the run
@@ -203,6 +243,9 @@ void CheckRunCoordinator::verifyOutputsStopped()
     (void)0;
 }
 
+/**
+ * @brief Mark a running run incomplete.
+ */
 void CheckRunCoordinator::markIncomplete()
 {
     if (status_ == RunStatus::Running) {
@@ -213,6 +256,10 @@ void CheckRunCoordinator::markIncomplete()
 } /* namespace wc */
 } /* namespace irr */
 
+/**
+ * @brief Target self-check: boot integrity ready plus a started check run.
+ * @return 0 on success, non-zero on failure.
+ */
 /* Target self-check: boot integrity ready + a started check run. */
 extern "C" int irr_check_coordinator_selfcheck(void)
 {

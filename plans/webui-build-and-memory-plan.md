@@ -5,7 +5,7 @@ Status: **implemented (S25 §2, minify pipeline + gzip serving; S39 acceptance t
 gate) are implemented; the acceptance test and documentation reconciliation
 landed in S39. §3 (memory minimization) is still open and is tracked as
 Tasks 2/3/6 in `plans/remaining-implementation-plan.md`. This document
-supplements `plans/BUILD.md` and `docs/memory-partitions.md`.
+supplements `docs/BUILD.md` and `docs/memory-partitions.md`.
 
 ---
 
@@ -199,5 +199,5 @@ soft headroom reserve, not just the linker's hard overflow.
 2. §1 (WebUI build options) — independent of firmware; unblocks compacting.
 3. §3.2 items 1–2 (heap → static, buffer right-sizing) — the real RAM wins.
 4. §3.2 item 3 (LTO) and 4 (libc audit) — flash wins.
-5. Refresh `docs/memory-partitions.md` and `plans/BUILD.md` to document the new
+5. Refresh `docs/memory-partitions.md` and `docs/BUILD.md` to document the new
    options, target, and gate.

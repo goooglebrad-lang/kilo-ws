@@ -1,7 +1,13 @@
+/**
+ * @file units.c
+ * @brief Implementation of checked scaled-unit arithmetic (see units.h).
+ */
+
 #include "shared/control/units.h"
 
 #include <stddef.h>
 
+/** @brief Checked signed 64-bit multiplication. */
 irr_units_status_t irr_mul_i64(int64_t a, int64_t b, int64_t *out)
 {
     if (out == NULL) {
@@ -30,6 +36,7 @@ irr_units_status_t irr_mul_i64(int64_t a, int64_t b, int64_t *out)
     return IRR_UNITS_OK;
 }
 
+/** @brief Checked signed 64-bit division (rejects /0 and INT64_MIN / -1). */
 irr_units_status_t irr_div_i64(int64_t a, int64_t b, int64_t *out)
 {
     if (out == NULL) {
@@ -45,6 +52,7 @@ irr_units_status_t irr_div_i64(int64_t a, int64_t b, int64_t *out)
     return IRR_UNITS_OK;
 }
 
+/** @brief Multiply two scaled values, adding their scales. */
 irr_units_status_t irr_scaled_mul(irr_scaled_t a, irr_scaled_t b, irr_scaled_t *out)
 {
     if (out == NULL) {
@@ -68,6 +76,7 @@ irr_units_status_t irr_scaled_mul(irr_scaled_t a, irr_scaled_t b, irr_scaled_t *
     return IRR_UNITS_OK;
 }
 
+/** @brief Divide two scaled values, subtracting their scales. */
 irr_units_status_t irr_scaled_div(irr_scaled_t a, irr_scaled_t b, irr_scaled_t *out)
 {
     if (out == NULL) {
@@ -91,6 +100,7 @@ irr_units_status_t irr_scaled_div(irr_scaled_t a, irr_scaled_t b, irr_scaled_t *
     return IRR_UNITS_OK;
 }
 
+/** @brief Saturating signed 64-bit addition. */
 int64_t irr_sat_add_i64(int64_t a, int64_t b)
 {
     if (b > 0 && a > INT64_MAX - b) {
@@ -102,6 +112,7 @@ int64_t irr_sat_add_i64(int64_t a, int64_t b)
     return a + b;
 }
 
+/** @brief Saturating signed 64-bit subtraction. */
 int64_t irr_sat_sub_i64(int64_t a, int64_t b)
 {
     if (b < 0 && a > INT64_MAX + b) {
@@ -113,6 +124,7 @@ int64_t irr_sat_sub_i64(int64_t a, int64_t b)
     return a - b;
 }
 
+/** @brief Test whether a value lies in an inclusive range. */
 bool irr_in_range_i64(int64_t value, int64_t lo, int64_t hi)
 {
     if (lo > hi) {
@@ -121,6 +133,7 @@ bool irr_in_range_i64(int64_t value, int64_t lo, int64_t hi)
     return value >= lo && value <= hi;
 }
 
+/** @brief Clamp a value into an inclusive range (invalid range returns lo). */
 int64_t irr_clamp_i64(int64_t value, int64_t lo, int64_t hi)
 {
     if (lo > hi) {

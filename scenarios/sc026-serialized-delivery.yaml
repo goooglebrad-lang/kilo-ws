@@ -1,4 +1,23 @@
-# SC026 — Two simultaneous trunk requests are serialized with separate accounting.
+# SC026 - Serialized delivery
+#
+# Summary: Two simultaneous trunk requests are serialized with separate
+# accounting.
+# Setup: fixture `default`, seed 21, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#
+# Expectation:
+#   eventually_within: wc.done eq 1 (within 12000 ms)
+#   eventually_within: wc.volume eq 10000 (within 12000 ms)
+#   eventually_within: pc.dose_complete eq 1 (within 12000 ms)
+#
+# Cross-reference: SC026; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC026
 config: default

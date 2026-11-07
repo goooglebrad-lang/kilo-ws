@@ -1,5 +1,11 @@
+/**
+ * @file calibration.c
+ * @brief Implementation of validated calibration setpoint edits (see calibration.h).
+ */
+
 #include "shared/control/calibration.h"
 
+/** @brief Initialise calibration to the documented defaults. */
 void irr_calibration_init(irr_calibration_t *c)
 {
     c->dry_permille = 300;
@@ -9,6 +15,7 @@ void irr_calibration_init(irr_calibration_t *c)
     c->revision = 0;
 }
 
+/** @brief Apply a range/order-checked setpoint edit and advance the revision. */
 bool irr_calibration_set(irr_calibration_t *c, irr_cal_field_t field,
                          int64_t value)
 {

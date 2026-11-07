@@ -1,7 +1,15 @@
+/**
+ * @file soil.cpp
+ * @brief Implementation of the bounded soil-moisture model (see soil.h).
+ */
+
 #include "sim/world/soil.h"
 
 namespace irr {
 
+/**
+ * @brief Configure the profile and reset moisture to zero.
+ */
 void Soil::init(double capacity_l, double drain_coeff_1ps, double evap_lps)
 {
     capacity_ = capacity_l > 0.0 ? capacity_l : 0.0;
@@ -10,6 +18,9 @@ void Soil::init(double capacity_l, double drain_coeff_1ps, double evap_lps)
     moisture_ = 0.0;
 }
 
+/**
+ * @brief Advance moisture by one explicit Euler step.
+ */
 void Soil::step(double dt, double inflow_lps)
 {
     if (dt <= 0.0) {
@@ -25,21 +36,33 @@ void Soil::step(double dt, double inflow_lps)
     moisture_ = next;
 }
 
+/**
+ * @brief Current stored moisture.
+ */
 double Soil::moisture() const
 {
     return moisture_;
 }
 
+/**
+ * @brief Configured capacity.
+ */
 double Soil::capacity() const
 {
     return capacity_;
 }
 
+/**
+ * @brief Test whether the profile is saturated.
+ */
 bool Soil::saturated() const
 {
     return moisture_ >= capacity_;
 }
 
+/**
+ * @brief Test whether the profile is dry.
+ */
 bool Soil::dry() const
 {
     return moisture_ <= 0.0;

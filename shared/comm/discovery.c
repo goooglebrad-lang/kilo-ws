@@ -1,9 +1,16 @@
+/**
+ * @file discovery.c
+ * @brief Implementation of bit-search discovery and address assignment (see
+ *        discovery.h).
+ */
+
 #include "shared/comm/discovery.h"
 
 #include <string.h>
 
 #include "shared/comm/link.h"
 
+/** @brief Recursive discovery state. */
 typedef struct {
     irr_discovery_device_t *devices;
     uint8_t count;
@@ -11,7 +18,15 @@ typedef struct {
     uint8_t duplicate_count;
 } search_ctx_t;
 
-/* Partition indices [lo, hi) by the given bit (0-branch first). */
+/**
+ * @brief Partition indices [lo, hi) by the given serial bit (0-branch first).
+ * @param serials  Serial array.
+ * @param idx      Index array to partition in place.
+ * @param lo       First index.
+ * @param hi       One past the last index.
+ * @param bit      Bit mask to test.
+ * @return         First index of the 1-branch.
+ */
 static uint8_t partition(uint32_t *serials, uint8_t *idx, uint8_t lo, uint8_t hi,
                          uint32_t bit)
 {
@@ -27,6 +42,15 @@ static uint8_t partition(uint32_t *serials, uint8_t *idx, uint8_t lo, uint8_t hi
     return i; /* first index of the 1-branch */
 }
 
+/**
+ * @brief Assign addresses to one range of the serial trie, recursing per bit.
+ * @param ctx      Discovery state.
+ * @param serials  Serial array.
+ * @param idx      Index range.
+ * @param lo       First index.
+ * @param hi       One past the last index.
+ * @param bit      Current bit mask.
+ */
 static void assign_range(search_ctx_t *ctx, uint32_t *serials, uint8_t *idx,
                          uint8_t lo, uint8_t hi, uint32_t bit)
 {
@@ -54,6 +78,7 @@ static void assign_range(search_ctx_t *ctx, uint32_t *serials, uint8_t *idx,
     assign_range(ctx, serials, idx, mid, hi, bit >> 1u);
 }
 
+/** @brief Assign unique deterministic addresses to devices in place. */
 irr_discovery_result_t irr_discovery_assign(irr_discovery_device_t *devices,
                                             uint8_t count)
 {

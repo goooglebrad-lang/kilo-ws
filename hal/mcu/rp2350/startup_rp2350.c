@@ -1,4 +1,7 @@
-/* Minimal RP2350 (Cortex-M33) startup for the CCU memory-feasibility skeleton.
+/**
+ * @file startup_rp2350.c
+ * @brief Minimal RP2350 (Cortex-M33) startup for the CCU memory-feasibility
+ *        skeleton.
  *
  * This is a link-only placeholder proving the RP2350 memory regions; the full
  * CCU build uses the Pico SDK boot stage 2 plus FreeRTOS (a later integration,
@@ -19,12 +22,19 @@ extern int main(void);
 
 void Reset_Handler(void);
 
+/**
+ * @brief Trap handler used by every weak exception and IRQ alias.
+ */
 __attribute__((noreturn)) void Default_Handler(void)
 {
     for (;;) {
     }
 }
 
+/**
+ * @brief Define a weak, noreturn exception handler aliased to Default_Handler.
+ * @param name  Handler symbol name.
+ */
 #define IRQ_WEAK_ALIAS(name) \
     __attribute__((weak, alias("Default_Handler"), noreturn)) void name(void)
 
@@ -38,6 +48,9 @@ IRQ_WEAK_ALIAS(DebugMon_Handler);
 IRQ_WEAK_ALIAS(PendSV_Handler);
 IRQ_WEAK_ALIAS(SysTick_Handler);
 
+/**
+ * @brief Cortex-M33 exception vector table, placed in the @c .isr_vector section.
+ */
 __attribute__((section(".isr_vector"), used))
 void (*const g_pfnVectors[])(void) = {
     (void (*)(void))(&_estack),
@@ -55,8 +68,14 @@ void (*const g_pfnVectors[])(void) = {
     SysTick_Handler,
 };
 
+/** @brief Vector table offset register on Cortex-M33. */
 #define SCB_VTOR ((volatile uint32_t *)0xE000ED08UL)
 
+/**
+ * @brief Reset entry: install the vector table, copy .data, zero .bss and call
+ *        main().
+ * @note Does not return.
+ */
 void Reset_Handler(void)
 {
     unsigned long *src;

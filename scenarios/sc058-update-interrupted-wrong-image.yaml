@@ -1,6 +1,32 @@
-# SC058 — Update interrupted or wrong image: wrong/unavailable roles and a
-# wrong content hash are rejected, an interrupted transfer resumes from durable
-# progress, and no partial image is ever activated.
+# SC058 - Update interrupted wrong image
+#
+# Summary: An interrupted update or wrong image: unsupported roles and mismatched
+# version/length/hash are rejected, and an interrupted transfer resumes.
+# Setup: fixture `default`, seed 79, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: update.init (role=3, updatable=0)
+#   at 10 ms: update.maintenance (value=1)
+#   at 20 ms: update.begin (role=3, version=2, length=4, hash=0)
+#   at 30 ms: update.init (role=0, updatable=1)
+#   at 40 ms: update.maintenance (value=1)
+#   at 50 ms: update.begin (role=1, version=2, length=4, hash=0)
+#   at 60 ms: update.reject
+#   at 70 ms: update.begin (role=0, version=2, length=8, hash=3735928559)
+#   at 80 ms: update.chunk (len=4, value=17)
+#   at 90 ms: update.recover
+#   at 100 ms: update.chunk (len=4, value=21)
+#   at 110 ms: update.finalize
+#
+# Expectation:
+#   eventually_within: update.state eq 5 (within 30 ms)
+#   eventually_within: update.state eq 4 (within 60 ms)
+#   eventually_within: update.received eq 4 (within 100 ms)
+#   finally: update.state eq 4
+#
+# Cross-reference: SC058; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC058
 config: default

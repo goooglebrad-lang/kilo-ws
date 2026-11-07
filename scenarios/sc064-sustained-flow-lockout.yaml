@@ -1,4 +1,22 @@
-# SC064 — Sustained post-stop flow (beyond the coast envelope) locks out the resource.
+# SC064 - Sustained flow lockout
+#
+# Summary: Sustained post-stop flow (beyond the coast envelope) locks out
+# the resource.
+# Setup: fixture `default`, seed 12, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=5000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 2100 ms: set (signal=flow_lps, value=500)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 5 (within 10000 ms)
+#   eventually_within: pc.resource_locked eq 1 (within 10000 ms)
+#   never: pc.dose_complete eq 1
+#
+# Cross-reference: SC064; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC064
 config: default

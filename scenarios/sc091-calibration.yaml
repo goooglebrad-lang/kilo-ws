@@ -1,5 +1,24 @@
-# SC91 — Edit calibration/setpoints: valid changes commit with a monotonic
-# revision; infeasible/out-of-order edits are rejected.
+# SC091 - Calibration
+#
+# Summary: Editing calibration/setpoints: valid changes commit with a monotonic
+# revision and invalid ranges or order are rejected.
+# Setup: fixture `default`, seed 52, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: cal.init
+#   at 0 ms: cal.set (field=dry, value=700)
+#   at 50 ms: cal.set (field=dry, value=250)
+#   at 100 ms: cal.set (field=dose, value=8000)
+#
+# Expectation:
+#   finally: cal.revision eq 2
+#   finally: cal.dry_permille eq 250
+#   finally: cal.dose_ul eq 8000
+#   finally: cal.rejected eq 1
+#
+# Cross-reference: SC091; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC091
 config: default

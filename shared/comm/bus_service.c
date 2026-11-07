@@ -1,27 +1,54 @@
+/**
+ * @file bus_service.c
+ * @brief Implementation of the portable master-side bus service (see
+ *        bus_service.h).
+ */
+
 #include "shared/comm/bus_service.h"
 
 #include <string.h>
 
+/** @brief Maximum cancellations reported by one preemption/fault. */
 #define IRR_BUS_CANCEL_BATCH (IRR_BUS_SERVICE_QUEUE_DEPTH + 1u)
 
 static bool bus_request_expects_response(const irr_bus_request_t *request);
 
+/**
+ * @brief Return the later of two monotonic instants.
+ * @param a  First instant.
+ * @param b  Second instant.
+ * @return   Later instant.
+ */
 static irr_time_us bus_later(irr_time_us a, irr_time_us b)
 {
     return irr_time_compare(a, b) >= 0 ? a : b;
 }
 
+/**
+ * @brief Enter the TX-settle wait with a deadline.
+ * @param service     Service state.
+ * @param deadline_us Settle deadline.
+ */
 static void bus_begin_settle(irr_bus_service_t *service, irr_time_us deadline_us)
 {
     service->tx_settle_pending = true;
     service->tx_settle_deadline_us = deadline_us;
 }
 
+/**
+ * @brief Test whether a monotonic instant is usable.
+ * @param t  Instant.
+ * @return   true when non-negative and finite.
+ */
 static bool bus_time_valid(irr_time_us t)
 {
     return t >= 0 && t < IRR_TIME_NEVER;
 }
 
+/**
+ * @brief Increment a counter with saturation.
+ * @param counter  Counter to increment.
+ */
 static void bus_count(uint32_t *counter)
 {
     if (*counter != UINT32_MAX) {
@@ -29,6 +56,12 @@ static void bus_count(uint32_t *counter)
     }
 }
 
+/**
+ * @brief Clamp a strictly positive duration to the service maximum.
+ * @param value     Candidate duration.
+ * @param fallback  Value used when @p value is not positive.
+ * @return          Clamped duration.
+ */
 static irr_time_us bus_clamp_positive(irr_time_us value, irr_time_us fallback)
 {
     if (value <= 0) {
@@ -38,6 +71,12 @@ static irr_time_us bus_clamp_positive(irr_time_us value, irr_time_us fallback)
                                               : value;
 }
 
+/**
+ * @brief Clamp a non-negative duration to the service maximum.
+ * @param value     Candidate duration.
+ * @param fallback  Value used when @p value is negative.
+ * @return          Clamped duration.
+ */
 static irr_time_us bus_clamp_nonnegative(irr_time_us value,
                                          irr_time_us fallback)
 {
@@ -48,12 +87,14 @@ static irr_time_us bus_clamp_nonnegative(irr_time_us value,
                                               : value;
 }
 
+/** @brief Test whether a priority class is defined. */
 bool irr_bus_class_valid(irr_bus_class_t cls)
 {
     return cls == IRR_BUS_CLASS_SAFETY || cls == IRR_BUS_CLASS_CONTROL ||
            cls == IRR_BUS_CLASS_POLL;
 }
 
+/** @brief Fill a configuration with the documented defaults. */
 void irr_bus_service_config_default(irr_bus_service_config_t *cfg)
 {
     if (cfg == NULL) {
@@ -67,6 +108,11 @@ void irr_bus_service_config_default(irr_bus_service_config_t *cfg)
     cfg->send_retry_limit = IRR_BUS_SERVICE_DEFAULT_SEND_RETRY_LIMIT;
 }
 
+/**
+ * @brief Clamp and validate configuration values.
+ * @param cfg  Caller configuration, or NULL for defaults.
+ * @return     Normalised configuration.
+ */
 static irr_bus_service_config_t bus_config_normalize(
     const irr_bus_service_config_t *cfg)
 {
@@ -101,12 +147,21 @@ static irr_bus_service_config_t bus_config_normalize(
     return out;
 }
 
+/**
+ * @brief Clear the active transaction back to the idle state.
+ * @param service  Service state.
+ */
 static void bus_active_clear(irr_bus_service_t *service)
 {
     memset(&service->active, 0, sizeof(service->active));
     service->active.state = IRR_BUS_TXN_IDLE;
 }
 
+/**
+ * @brief Insert a request into the fixed queue in class priority order.
+ * @param service  Service state.
+ * @param request  Request to copy in.
+ */
 static void bus_queue_insert(irr_bus_service_t *service,
                              const irr_bus_request_t *request)
 {
@@ -126,6 +181,11 @@ static void bus_queue_insert(irr_bus_service_t *service,
     service->queue_count++;
 }
 
+/**
+ * @brief Validate a submission request.
+ * @param request  Request.
+ * @return         true when the class, destination and types are valid.
+ */
 static bool bus_request_valid(const irr_bus_request_t *request)
 {
     if (request == NULL || !irr_bus_class_valid(request->cls)) {
@@ -145,6 +205,7 @@ static bool bus_request_valid(const irr_bus_request_t *request)
     return true;
 }
 
+/** @brief Initialise a bus service with a normalised configuration. */
 void irr_bus_service_init(irr_bus_service_t *service, irr_master_t *master,
                           const irr_bus_service_config_t *cfg)
 {
@@ -157,6 +218,7 @@ void irr_bus_service_init(irr_bus_service_t *service, irr_master_t *master,
     service->active.state = IRR_BUS_TXN_IDLE;
 }
 
+/** @brief Install the cancellation notifier (NULL clears it). */
 void irr_bus_service_set_cancel_notifier(irr_bus_service_t *service,
                                          irr_bus_cancel_fn fn, void *ctx)
 {
@@ -167,6 +229,13 @@ void irr_bus_service_set_cancel_notifier(irr_bus_service_t *service,
     service->on_cancel_ctx = ctx;
 }
 
+/**
+ * @brief Build a completion from a queued request.
+ * @param out      Completion to fill.
+ * @param request  Source request.
+ * @param event    Completion event.
+ * @param reason   Cancellation reason.
+ */
 static void bus_completion_from_request(irr_bus_completion_t *out,
                                         const irr_bus_request_t *request,
                                         irr_bus_event_t event,
@@ -182,6 +251,14 @@ static void bus_completion_from_request(irr_bus_completion_t *out,
     out->tag = request->tag;
 }
 
+/**
+ * @brief Build a completion from the active transaction.
+ * @param out       Completion to fill.
+ * @param active    Source transaction.
+ * @param event     Completion event.
+ * @param reason    Cancellation reason.
+ * @param response  Accepted response, or NULL.
+ */
 static void bus_completion_from_active(irr_bus_completion_t *out,
                                        const irr_bus_active_t *active,
                                        irr_bus_event_t event,
@@ -198,6 +275,7 @@ static void bus_completion_from_active(irr_bus_completion_t *out,
     }
 }
 
+/** @brief Submit a request, applying safety preemption and purge rules. */
 irr_bus_submit_result_t irr_bus_service_submit(irr_bus_service_t *service,
                                                const irr_bus_request_t *request)
 {
@@ -289,6 +367,15 @@ irr_bus_submit_result_t irr_bus_service_submit(irr_bus_service_t *service,
     return IRR_BUS_SUBMIT_OK;
 }
 
+/**
+ * @brief Finish the active transaction with an event and completion.
+ * @param service   Service state.
+ * @param event     Completion event.
+ * @param reason    Cancellation reason.
+ * @param response  Accepted response, or NULL.
+ * @param out       Receives the completion (may be NULL).
+ * @return          @p event.
+ */
 static irr_bus_event_t bus_finish(irr_bus_service_t *service,
                                   irr_bus_event_t event,
                                   irr_bus_cancel_reason_t reason,
@@ -303,6 +390,13 @@ static irr_bus_event_t bus_finish(irr_bus_service_t *service,
     return event;
 }
 
+/**
+ * @brief Latch a bus fault, cancelling active and queued work.
+ * @param service  Service state.
+ * @param reason   Fault reason.
+ * @param out      Receives the fault completion.
+ * @return         @ref IRR_BUS_EVENT_BUS_FAULT.
+ */
 static irr_bus_event_t bus_latch_fault(irr_bus_service_t *service,
                                        irr_bus_fault_reason_t reason,
                                        irr_bus_completion_t *out)
@@ -345,6 +439,15 @@ static irr_bus_event_t bus_latch_fault(irr_bus_service_t *service,
     return IRR_BUS_EVENT_BUS_FAULT;
 }
 
+/**
+ * @brief Correlate a received frame against the active request.
+ * @param service  Service state.
+ * @param msg      Decoded message.
+ * @param meta     Frame metadata.
+ * @param now_us   Current monotonic instant.
+ * @param out      Receives a completion on success.
+ * @return         Completion event, or @ref IRR_BUS_EVENT_NONE.
+ */
 static irr_bus_event_t bus_handle_rx(irr_bus_service_t *service,
                                      const irr_msg_t *msg,
                                      const irr_master_rx_meta_t *meta,
@@ -394,6 +497,13 @@ static irr_bus_event_t bus_handle_rx(irr_bus_service_t *service,
                       msg, out);
 }
 
+/**
+ * @brief Drain buffered RX and process at most one correlated response.
+ * @param service  Service state.
+ * @param now_us   Current monotonic instant.
+ * @param out      Receives a completion.
+ * @return         Completion event, or @ref IRR_BUS_EVENT_NONE.
+ */
 static irr_bus_event_t bus_drain_rx(irr_bus_service_t *service,
                                     irr_time_us now_us,
                                     irr_bus_completion_t *out)
@@ -431,11 +541,21 @@ static irr_bus_event_t bus_drain_rx(irr_bus_service_t *service,
     return IRR_BUS_EVENT_NONE;
 }
 
+/**
+ * @brief Test whether a request waits for a response.
+ * @param request  Request.
+ * @return         true when an expected response type is set.
+ */
 static bool bus_request_expects_response(const irr_bus_request_t *request)
 {
     return request->expected_type != IRR_MSG_COUNT;
 }
 
+/**
+ * @brief Test whether RX bytes or a partial frame are buffered.
+ * @param service  Service state.
+ * @return         true when RX work is pending.
+ */
 static bool bus_rx_pending(const irr_bus_service_t *service)
 {
     if (service->master->link->rx_available(service->master->link->ctx) != 0u) {
@@ -444,6 +564,7 @@ static bool bus_rx_pending(const irr_bus_service_t *service)
     return service->master->parser.len != 0u;
 }
 
+/** @brief Advance RX, timeout and transmit state by one step. */
 irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
                                      irr_time_us now_us,
                                      irr_bus_completion_t *out)
@@ -646,6 +767,7 @@ irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
     return IRR_BUS_EVENT_NONE;
 }
 
+/** @brief Test whether the service is idle and fault-free. */
 bool irr_bus_service_idle(const irr_bus_service_t *service)
 {
     return service != NULL && !service->fault_latched &&
@@ -653,11 +775,13 @@ bool irr_bus_service_idle(const irr_bus_service_t *service)
            service->queue_count == 0u && !service->tx_settle_pending;
 }
 
+/** @brief Number of queued requests. */
 uint8_t irr_bus_service_queued(const irr_bus_service_t *service)
 {
     return service == NULL ? 0u : service->queue_count;
 }
 
+/** @brief Test whether a bus fault is latched. */
 bool irr_bus_service_faulted(const irr_bus_service_t *service)
 {
     return service != NULL && service->fault_latched;

@@ -1,10 +1,25 @@
+/**
+ * @file scheduler.c
+ * @brief Implementation of recurrence rules over UTC civil time (see scheduler.h).
+ */
+
 #include "shared/control/scheduler.h"
 
 #include <stddef.h>
 
+/** @brief Seconds per day. */
 #define IRR_SECONDS_PER_DAY 86400
 
-/* Howard Hinnant's civil <-> days-since-1970-01-01 algorithms. */
+/**
+ * @brief Days since 1970-01-01 for a civil date.
+ *
+ * Howard Hinnant's civil -> days algorithm.
+ *
+ * @param y  Year.
+ * @param m  Month (1..12).
+ * @param d  Day.
+ * @return   Day index.
+ */
 static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
 {
     y -= m <= 2;
@@ -15,6 +30,16 @@ static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
     return era * 146097 + (int64_t)doe - 719468;
 }
 
+/**
+ * @brief Civil date for a days-since-1970-01-01 index.
+ *
+ * Howard Hinnant's days -> civil algorithm.
+ *
+ * @param z  Day index.
+ * @param y  Receives the year.
+ * @param m  Receives the month (1..12).
+ * @param d  Receives the day.
+ */
 static void civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d)
 {
     z += 719468;
@@ -31,6 +56,12 @@ static void civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d)
     *d = dd;
 }
 
+/**
+ * @brief Floor division (rounds towards negative infinity).
+ * @param a  Dividend.
+ * @param b  Divisor.
+ * @return   Floor quotient.
+ */
 static int64_t floor_div(int64_t a, int64_t b)
 {
     int64_t q = a / b;
@@ -41,6 +72,12 @@ static int64_t floor_div(int64_t a, int64_t b)
     return q;
 }
 
+/**
+ * @brief Saturating signed 64-bit addition.
+ * @param a  First operand.
+ * @param b  Second operand.
+ * @return   Sum, clamped to the int64 range.
+ */
 static int64_t add_sat(int64_t a, int64_t b)
 {
     if (b > 0 && a > INT64_MAX - b) {
@@ -52,6 +89,12 @@ static int64_t add_sat(int64_t a, int64_t b)
     return a + b;
 }
 
+/**
+ * @brief Saturating signed 64-bit multiplication.
+ * @param a  First operand.
+ * @param b  Second operand.
+ * @return   Product, clamped to the int64 range.
+ */
 static int64_t mul_sat(int64_t a, int64_t b)
 {
     if (a == 0 || b == 0) {
@@ -69,6 +112,12 @@ static int64_t mul_sat(int64_t a, int64_t b)
     return b < INT64_MAX / a ? INT64_MAX : a * b;
 }
 
+/**
+ * @brief Occurrence epoch for a day index, or -1 when the rule does not fire.
+ * @param r    Recurrence rule.
+ * @param day  Day index.
+ * @return     Occurrence epoch, or -1.
+ */
 static int64_t occurrence_for_day(const irr_recurrence_t *r, int64_t day)
 {
     if (day < 0) {
@@ -83,6 +132,7 @@ static int64_t occurrence_for_day(const irr_recurrence_t *r, int64_t day)
     return add_sat(occ, (int64_t)r->minute * 60);
 }
 
+/** @brief Convert a UTC calendar to epoch seconds. */
 int64_t irr_calendar_to_epoch(const irr_calendar_t *c)
 {
     int64_t days = days_from_civil((int64_t)c->year, c->month, c->day);
@@ -91,6 +141,7 @@ int64_t irr_calendar_to_epoch(const irr_calendar_t *c)
     return days * IRR_SECONDS_PER_DAY + secs;
 }
 
+/** @brief Convert epoch seconds to a UTC calendar (negative epochs invalid). */
 void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c)
 {
     if (epoch < 0) {
@@ -119,6 +170,7 @@ void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c)
     c->utc_offset_min = 0;
 }
 
+/** @brief Weekday index for a UTC epoch (0=Monday .. 6=Sunday). */
 int irr_epoch_weekday(int64_t epoch)
 {
     int64_t days = floor_div(epoch, IRR_SECONDS_PER_DAY);
@@ -129,11 +181,22 @@ int irr_epoch_weekday(int64_t epoch)
     return (int)w;
 }
 
+/**
+ * @brief Day index for a UTC epoch.
+ * @param epoch  Epoch seconds.
+ * @return       Days since 1970-01-01 (floor).
+ */
 static int64_t day_index(int64_t epoch)
 {
     return floor_div(epoch, IRR_SECONDS_PER_DAY);
 }
 
+/**
+ * @brief Days in a month for a wide year value.
+ * @param year   Year.
+ * @param month  Month (1..12).
+ * @return       Day count, or 0 for an invalid month.
+ */
 static int days_in_month_wide(int64_t year, int month)
 {
     static const uint8_t kDays[12] = {31, 28, 31, 30, 31, 30,
@@ -148,11 +211,13 @@ static int days_in_month_wide(int64_t year, int month)
     return (int)kDays[month - 1];
 }
 
+/** @brief Number of days in a proleptic-Gregorian month. */
 int irr_days_in_month(int year, int month)
 {
     return days_in_month_wide(year, month);
 }
 
+/** @brief Validate a selected recurrence rule and its basis fields. */
 bool irr_recurrence_valid(const irr_recurrence_t *r)
 {
     if (r == NULL || r->hour > 23 || r->minute > 59 || r->window_minutes == 0)
@@ -167,6 +232,7 @@ bool irr_recurrence_valid(const irr_recurrence_t *r)
     }
 }
 
+/** @brief Test whether a recurrence fires on the day containing the epoch. */
 bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
 {
     if (!irr_recurrence_valid(r) || epoch < 0) {
@@ -204,11 +270,13 @@ bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch)
     }
 }
 
+/** @brief Occurrence epoch (day at hour:minute UTC), or -1 when no match. */
 int64_t irr_recur_occurrence_epoch(const irr_recurrence_t *r, int64_t epoch)
 {
     return occurrence_for_day(r, day_index(epoch));
 }
 
+/** @brief Initialise a scheduler with no claim and no scan watermark. */
 void irr_scheduler_init(irr_scheduler_t *s, const irr_recurrence_t *rule)
 {
     s->rule = *rule;
@@ -219,6 +287,11 @@ void irr_scheduler_init(irr_scheduler_t *s, const irr_recurrence_t *rule)
     s->scan_incomplete = false;
 }
 
+/**
+ * @brief Effective claim watermark, including a deferred restored claim.
+ * @param s  Scheduler.
+ * @return   Newest claimed occurrence epoch, or -1.
+ */
 static int64_t effective_claim_epoch(const irr_scheduler_t *s)
 {
     return s->pending_claim_epoch > s->last_claimed_epoch
@@ -226,6 +299,11 @@ static int64_t effective_claim_epoch(const irr_scheduler_t *s)
                : s->last_claimed_epoch;
 }
 
+/**
+ * @brief Promote a deferred claim once its window has been scanned.
+ * @param s          Scheduler.
+ * @param scanned_to Scan frontier.
+ */
 static void coalesce_pending_claim(irr_scheduler_t *s, int64_t scanned_to)
 {
     if (s->pending_claim_epoch < 0) {
@@ -242,6 +320,7 @@ static void coalesce_pending_claim(irr_scheduler_t *s, int64_t scanned_to)
     s->pending_claim_epoch = -1;
 }
 
+/** @brief Restore a persisted claim without rewinding watermarks or counters. */
 void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch)
 {
     /* Restore is monotonic and must not move the scan watermark over an
@@ -267,6 +346,7 @@ void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch)
     }
 }
 
+/** @brief Advance to now, counting windows that closed unclaimed. */
 void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch)
 {
     if (s == NULL || !irr_recurrence_valid(&s->rule) || now_epoch < 0) {
@@ -356,6 +436,7 @@ void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch)
     s->scan_incomplete = true;
 }
 
+/** @brief Earliest open or future eligible window. */
 bool irr_scheduler_next(const irr_scheduler_t *s, int64_t from_epoch,
                         int64_t *occurrence_epoch, int64_t *window_close)
 {
@@ -424,6 +505,7 @@ bool irr_scheduler_next(const irr_scheduler_t *s, int64_t from_epoch,
     return false;
 }
 
+/** @brief Test whether an unclaimed occurrence is due now. */
 bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
                        int64_t *occurrence_epoch, int64_t *window_close)
 {
@@ -435,6 +517,7 @@ bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
     return true;
 }
 
+/** @brief Claim an occurrence; stale or duplicate claims are rejected. */
 bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch)
 {
     if (occurrence_epoch < 0) {
@@ -463,6 +546,7 @@ bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch)
 }
 
 /* Target self-check: exercises a daily occurrence and claims it. */
+/** @brief Target self-check: exercise a daily occurrence and claim it. */
 int irr_scheduler_selfcheck(void)
 {
     irr_recurrence_t r;

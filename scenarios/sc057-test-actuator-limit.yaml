@@ -1,6 +1,22 @@
-# SC057 — TEST actuator command exceeds limits: the bounded diagnostic
-# operation clamps to its limit and rejects any further application, even in a
-# diagnostic/test context.
+# SC057 - Test actuator limit
+#
+# Summary: A TEST/diagnostic actuator command that exceeds its limit is rejected at
+# the boundary and applies no actuation.
+# Setup: fixture `default`, seed 94, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: maint.init (capacity_ul=50000)
+#   at 0 ms: maint.begin (op=blowout, limit_ul=1000)
+#   at 10 ms: maint.apply (volume_ul=1500)
+#   at 20 ms: maint.apply (volume_ul=500)
+#
+# Expectation:
+#   eventually_within: maint.op_applied_ul eq 1000 (within 20 ms)
+#   finally: maint.op_applied_ul eq 1000
+#
+# Cross-reference: SC057; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC057
 config: default

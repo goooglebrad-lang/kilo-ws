@@ -1,5 +1,11 @@
+/**
+ * @file event.c
+ * @brief Implementation of deterministic event ordering (see event.h).
+ */
+
 #include "shared/control/event.h"
 
+/** @brief Deterministic total order over events (time, priority, device, seq). */
 int irr_event_compare(const irr_event_t *a, const irr_event_t *b)
 {
     if (a->time != b->time) {

@@ -1,6 +1,32 @@
-# SC054 — 100-day telemetry retention: the ring stays within its retention
-# budget, wrapping evicts the oldest samples, and the retained count never
-# exceeds capacity.
+# SC054 - Retention ring wrap
+#
+# Summary: 100-day telemetry retention: the ring stays within its configured
+# retention and evicts the oldest samples on wrap.
+# Setup: fixture `default`, seed 78, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: hist.init (capacity_ul=8)
+#   at 10 ms: hist.append (channel=0, flags=3, ts_epoch=1, value=1)
+#   at 20 ms: hist.append (channel=0, flags=3, ts_epoch=2, value=2)
+#   at 30 ms: hist.append (channel=0, flags=3, ts_epoch=3, value=3)
+#   at 40 ms: hist.append (channel=0, flags=3, ts_epoch=4, value=4)
+#   at 50 ms: hist.append (channel=0, flags=3, ts_epoch=5, value=5)
+#   at 60 ms: hist.append (channel=0, flags=3, ts_epoch=6, value=6)
+#   at 70 ms: hist.append (channel=0, flags=3, ts_epoch=7, value=7)
+#   at 80 ms: hist.append (channel=0, flags=3, ts_epoch=8, value=8)
+#   at 90 ms: hist.append (channel=0, flags=3, ts_epoch=9, value=9)
+#   at 100 ms: hist.append (channel=0, flags=3, ts_epoch=10, value=10)
+#   at 110 ms: hist.append (channel=0, flags=3, ts_epoch=11, value=11)
+#   at 120 ms: hist.append (channel=0, flags=3, ts_epoch=12, value=12)
+#
+# Expectation:
+#   finally: hist.capacity eq 8
+#   finally: hist.count eq 8
+#   finally: hist.evicted eq 4
+#
+# Cross-reference: SC054; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC054
 config: default

@@ -1,9 +1,11 @@
 #ifndef IRR_HAL_MCU_CODEC_EXERCISE_H
 #define IRR_HAL_MCU_CODEC_EXERCISE_H
 
-/*
- * Codec self-check exercised by the target skeletons so the packed codec and
- * CRC24 are actually linked and measured in the S02/S05 resource reports.
+/**
+ * @file codec_exercise.h
+ * @brief Codec self-check exercised by the target skeletons so the packed codec
+ *        and CRC24 are actually linked and measured in the S02/S05 resource
+ *        reports.
  */
 
 #include <stddef.h>
@@ -11,6 +13,14 @@
 
 #include "shared/comm/codec.h"
 
+/**
+ * @brief Round-trip a PING message through the packed codec.
+ *
+ * Packs a PING, unpacks it again and checks that the sequence number survives.
+ *
+ * @return 0 on success; 1 when packing fails, 2 when unpacking fails, 3 when the
+ *         decoded sequence number differs.
+ */
 static int irr_codec_selfcheck(void)
 {
     irr_msg_t msg;

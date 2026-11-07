@@ -1,7 +1,13 @@
+/**
+ * @file persist.c
+ * @brief Implementation of the durable device-state snapshot (see persist.h).
+ */
+
 #include "shared/data/persist.h"
 
 #include <string.h>
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -10,29 +16,34 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
 
+/** @brief Store a little-endian 64-bit value. */
 static void put_u64(uint8_t *p, uint64_t v)
 {
     put_u32(p, (uint32_t)(v & 0xFFFFFFFFu));
     put_u32(p + 4, (uint32_t)(v >> 32));
 }
 
+/** @brief Load a little-endian 64-bit value. */
 static uint64_t get_u64(const uint8_t *p)
 {
     return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32);
 }
 
+/** @brief Fill a state with safe defaults. */
 void irr_persist_state_default(irr_persist_state_t *s)
 {
     memset(s, 0, sizeof(*s));
     s->identity_valid = false;
 }
 
+/** @brief Pack the state into its fixed blob. */
 uint16_t irr_persist_pack(const irr_persist_state_t *s, uint8_t *out,
                           uint16_t out_size)
 {
@@ -61,6 +72,7 @@ uint16_t irr_persist_pack(const irr_persist_state_t *s, uint8_t *out,
     return IRR_PERSIST_BLOB_SIZE;
 }
 
+/** @brief Unpack and validate a state blob. */
 bool irr_persist_unpack(const uint8_t *in, uint16_t in_len, irr_persist_state_t *s)
 {
     if (in_len < IRR_PERSIST_BLOB_SIZE) {
@@ -82,6 +94,7 @@ bool irr_persist_unpack(const uint8_t *in, uint16_t in_len, irr_persist_state_t 
     return true;
 }
 
+/** @brief Durably save the state through the two-slot store. */
 int irr_persist_save(irr_config_store_t *store, const irr_persist_state_t *s)
 {
     uint8_t blob[IRR_PERSIST_BLOB_SIZE];
@@ -92,6 +105,7 @@ int irr_persist_save(irr_config_store_t *store, const irr_persist_state_t *s)
     return irr_config_store_commit(store, IRR_PERSIST_VERSION, blob, len);
 }
 
+/** @brief Durably load the state; defaults on media loss. */
 int irr_persist_load(irr_config_store_t *store, irr_persist_state_t *s)
 {
     irr_persist_state_default(s);
@@ -110,7 +124,7 @@ int irr_persist_load(irr_config_store_t *store, irr_persist_state_t *s)
     return irr_persist_unpack(blob, len, s) ? 0 : -1;
 }
 
-/* Target self-check: save then load a snapshot round-trips. */
+/** @brief Target self-check: save then load a snapshot round-trips. */
 int irr_persist_selfcheck(void)
 {
     static uint8_t backing[2u * IRR_CONFIG_SLOT_SIZE];

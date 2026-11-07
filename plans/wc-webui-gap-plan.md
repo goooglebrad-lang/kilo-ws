@@ -1,14 +1,14 @@
 # WC (TIS/FIS) Web UI — Gap and Unimplemented-Requirements Plan
 
 Status: **implemented in S30** (see `plans/wc-webui-implementation-plan.md` and
-`implementing.md` S30). This document records (a) the gap analysis of the five
-requested product-WebUI behaviors against the `input_documents/` requirements,
+`docs/implementing.md` S30). This document records (a) the gap analysis of the five
+requested product-WebUI behaviors against the `requirements/input_documents/` requirements,
 and (b) a sweep of the input documents for other requirements that were not yet
 implemented in the project at the time of writing, with concrete next steps. It
-supersedes nothing; it supplements `plans/API.md`, `plans/ARCHITECTURE.md` and
-`implementing.md`.
+supersedes nothing; it supplements `docs/API.md`, `docs/ARCHITECTURE.md` and
+`docs/implementing.md`.
 
-"FIS" in the request is the **TIS Web FrontEnd** (`input_documents/ui_draft.md:2`,
+"FIS" in the request is the **TIS Web FrontEnd** (`requirements/input_documents/ui_draft.md:2`,
 `webui/index.html:5`, `webui/js/i18n.js` brand string), served on port 8080 by
 `apps/sim_wc_server` (the simulator UI `testui/` is on 8081 and is out of scope
 here).
@@ -29,7 +29,7 @@ here).
   only `topo.pcs[0]` VCs are scanned (`rs485_network.cpp:47-59`).
 - The `WateringLoop` C++ class exists and runs in headless scenarios
   (`controllers/wc/ccu/watering_loop.h`) but is **not** wired to the live HTTP
-  surface (recorded in `implementing.md` S29 outcome).
+  surface (recorded in `docs/implementing.md` S29 outcome).
 
 ---
 
@@ -145,7 +145,7 @@ aggregate RS-485 health, and no exchange statistics (`system.md:58`). The plan
 
 ---
 
-## Part B — other `input_documents` requirements not implemented
+## Part B — other `requirements/input_documents` requirements not implemented
 
 ### B1. Environmental conditions / sensor readings in the FIS (not implemented)
 
@@ -226,7 +226,7 @@ to the maintenance primitives and gated by exclusive maintenance ownership
 
 ### B8. End-to-end scheduled/moisture watering wired to the live HTTP surface (not implemented)
 
-**Source.** `system.md:69`; `implementing.md` S29 "the schedule-driven watering
+**Source.** `system.md:69`; `docs/implementing.md` S29 "the schedule-driven watering
 loop is not yet wired into the live HTTP surface".
 
 **Gap.** `WateringLoop` runs only in headless scenarios; the WebUI

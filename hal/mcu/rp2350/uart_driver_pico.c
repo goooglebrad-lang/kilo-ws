@@ -1,5 +1,6 @@
-/*
- * RP2350 (Pico 2 W) RS-485 UART driver, Pico SDK + IRQ-filled RX ring.
+/**
+ * @file uart_driver_pico.c
+ * @brief RP2350 (Pico 2 W) RS-485 UART driver, Pico SDK + IRQ-filled RX ring.
  *
  * Pins are the compile-time defaults chosen for the CCU; they must be confirmed
  * against the CCU schematic before silicon bring-up:
@@ -33,6 +34,9 @@ static volatile uint16_t g_rx_tail;
 static bool g_initialized;
 static bool g_de;
 
+/**
+ * @brief Drain the UART RX FIFO into the ring, dropping bytes on overrun.
+ */
 static void ccu_uart_irq(void)
 {
     while (uart_is_readable(CCU_UART)) {
@@ -46,6 +50,9 @@ static void ccu_uart_irq(void)
     }
 }
 
+/**
+ * @brief One-time UART, pin, RX interrupt and DE setup.
+ */
 static void ccu_init(void)
 {
     if (g_initialized) {
@@ -69,6 +76,11 @@ static void ccu_init(void)
     uart_set_irq_enables(CCU_UART, false, true);
 }
 
+/**
+ * @brief Drive the RS-485 DE line and remember its state.
+ * @param ctx     Unused.
+ * @param assert  true to assert DE, false to release it.
+ */
 static void ccu_set_de(void *ctx, bool assert)
 {
     (void)ctx;
@@ -76,6 +88,11 @@ static void ccu_set_de(void *ctx, bool assert)
     g_de = assert;
 }
 
+/**
+ * @brief Report whether the UART is still shifting out, releasing DE once idle.
+ * @param ctx  Unused.
+ * @return     true while the transmitter is busy.
+ */
 static bool ccu_tx_busy(void *ctx)
 {
     (void)ctx;
@@ -89,6 +106,11 @@ static bool ccu_tx_busy(void *ctx)
     return false;
 }
 
+/**
+ * @brief Block until the transmitter is writable, then send one byte.
+ * @param ctx  Unused.
+ * @param b    Byte to transmit.
+ */
 static void ccu_tx_byte(void *ctx, uint8_t b)
 {
     (void)ctx;
@@ -97,12 +119,22 @@ static void ccu_tx_byte(void *ctx, uint8_t b)
     uart_putc_raw(CCU_UART, (char)b);
 }
 
+/**
+ * @brief Report the number of bytes currently in the RX ring.
+ * @param ctx  Unused.
+ * @return     Buffered byte count.
+ */
 static size_t ccu_rx_available(void *ctx)
 {
     (void)ctx;
     return (size_t)((g_rx_head + CCU_RX_RING_BYTES - g_rx_tail) % CCU_RX_RING_BYTES);
 }
 
+/**
+ * @brief Pop one byte from the RX ring.
+ * @param ctx  Unused.
+ * @return     Oldest buffered byte, or 0 when the ring is empty.
+ */
 static uint8_t ccu_rx_read(void *ctx)
 {
     (void)ctx;
@@ -114,6 +146,9 @@ static uint8_t ccu_rx_read(void *ctx)
     return b;
 }
 
+/**
+ * @brief Driver vtable bound to the single CCU UART instance.
+ */
 static const irr_uart_driver_t g_driver = {
     NULL,
     ccu_set_de,
@@ -123,6 +158,9 @@ static const irr_uart_driver_t g_driver = {
     ccu_rx_read,
 };
 
+/**
+ * @brief Return the platform UART driver, initializing it on first use.
+ */
 const irr_uart_driver_t *irr_platform_uart_driver(void)
 {
     ccu_init();

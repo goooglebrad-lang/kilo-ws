@@ -1,4 +1,20 @@
-# SC065 — Low-flow symptom is hydraulic: no automatic reserve-pump trial.
+# SC065 - Low flow no reserve
+#
+# Summary: Low-flow symptom is hydraulic: no automatic reserve-pump trial.
+# Setup: fixture `default`, seed 13, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 1600 ms: set (signal=flow_lps, value=0)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 7 (within 10000 ms)
+#   never: pc.pump_sel eq 1
+#
+# Cross-reference: SC065; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC065
 config: default

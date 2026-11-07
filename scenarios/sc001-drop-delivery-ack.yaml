@@ -1,5 +1,24 @@
-# SC001 — Drop the delivery ACK: the delivery completes exactly once, the
-# outcome is reconciled after the ACK is lost, and it is never re-delivered.
+# SC001 - Drop delivery ACK
+#
+# Summary: A lost delivery ACK: the delivery still completes exactly once, its
+# outcome is reconciled after the ACK is lost, and it is never
+# re-delivered.
+# Setup: fixture `default`, seed 95, duration 6000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 3500 ms: wc.link (device=pc, up=0)
+#   at 4200 ms: wc.link (device=pc, up=1)
+#
+# Expectation:
+#   finally: wc.done eq 1
+#   finally: wc.volume eq 5000
+#   never: wc.aborted eq 1
+#
+# Cross-reference: SC001; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC001
 config: default

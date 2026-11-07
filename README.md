@@ -4,29 +4,42 @@ A portable, deterministic irrigation controller stack: four MCU roles (WC CCU,
 WC PSU, PC, VC), a host-side deterministic simulator, and two lightweight Web
 UIs (product WC UI + simulator UI). The work is driven by
 `plans/irrigation-system-plan.md`; the step-by-step build record is
-`implementing.md`.
+`docs/implementing.md`.
 
-- **Where to start reading**: `plans/ARCHITECTURE.md` (overview) and
-  `FILE-INDEX.md` (file/function index).
-- **What was built so far**: `implementing.md` (S01–S38).
+- **Where to start reading**: `docs/ARCHITECTURE.md` (overview),
+  `docs/SYSTEM-DESIGN.md` (internals) and `docs/FILE-INDEX.md` (file/function
+  index).
+- **What was built so far**: `docs/implementing.md` (S01–S39).
 - **Known limitations**: `docs/blocked-features.md`.
+- **Original requirements**: `requirements/input_documents/` and
+  `requirements/gpt_requirements.md`.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `plans/` | The canonical plan + supplementary docs (architecture, modules, storage, API, testing) |
+| `requirements/` | Source requirements (`input_documents/`) and `gpt_requirements.md` analysis |
+| `plans/` | Execution plans (requirements, scenarios, steps, follow-up and modernization work) |
+| `docs/` | As-built reference docs (architecture, system design, modules, storage, API, testing, index, implementation record, budgets, limitations) |
 | `shared/comm/` | Portable C11 codec/CRC/link/JSON/HTTP plus the on-wire node & master runtime (`stream_parser`, `node_runtime`, `master_runtime`, `bus_byte_link`) |
 | `shared/data/` | Portable C11 durable-storage stack (media, records, history, update) |
 | `shared/control/` | Portable C11 control primitives (time, units, scheduler, moisture, …) |
+| `shared/net/` | Portable C11 transport-agnostic HTTP/SSE core |
 | `controllers/` | Role application logic: PC/VC (C11), WC CCU/PSU (C++17), WC API |
 | `sim/` | Host-only C++17 simulator (world model, deterministic engine, scenario runner, simulator API) |
 | `hal/` | Hardware abstraction (host adapters, MCU startup, FreeRTOS configs) |
 | `firmware/` | Cross-compiled target ELF definitions and linker scripts |
-| `apps/` | Host executables (`sim_wc_server`) |
+| `apps/` | Host executables (`sim_wc_server`, shared static-file serving) |
+| `cmake/` | CMake helpers: warnings, Unity, target deps, size gate, Arm toolchain |
+| `tools/` | Repository tooling (`minify.py` for the Web UI asset pipeline) |
 | `tests/` | Unit, integration and RTOS tests |
 | `webui/`, `testui/` | Static product / simulator Web UI assets |
 | `configs/`, `scenarios/` | YAML fixtures and behavioral scenarios |
+| `.github/` | CI workflow (`ci.yml`) |
+
+Root scripts: `rebuild.sh` (host/target build), `rebuild.doc.sh` (Doxygen docs),
+`start.sh` / `stop.sh` (merged WC + simulator server lifecycle). Generated trees
+(`build/`, `.run/`) are not committed.
 
 ## Quick start
 
@@ -54,7 +67,7 @@ Run a YAML behavioral scenario against a fixture:
 
 - Exit code `0` = all assertions passed, `1` = assertion failed, `2` = schema/parse error.
 - The machine-readable report is written to `<id>.json` and echoed to stdout.
-- Options: `--config-dir <dir>` (default `configs`), `--workdir <dir>` (default `.`).
+- Options: `--config-dir <dir>` (default `configs`), `--workdir <dir>` (default `<exe-dir>/../scenario-runs`, e.g. `build/host/scenario-runs`).
 
 ### 2. WC product API (main Web UI backend)
 
@@ -131,7 +144,7 @@ The Web UI is a single-page hash router with nine sections:
   activate.
 
 All mutations are `POST` and identifiers ride in the JSON body or query string
-(no path parameters); see `plans/API.md` for the full route/JSON contract.
+(no path parameters); see `docs/API.md` for the full route/JSON contract.
 
 ### 3. Simulator API (debug/test Web UI)
 
@@ -151,7 +164,7 @@ curl -X POST http://127.0.0.1:8081/api/v1/topology/pc \
 ```
 
 The two listeners (8080 vs 8081) share one process and one in-memory topology.
-See `plans/API.md` for the full route/JSON contract.
+See `docs/API.md` for the full route/JSON contract.
 
 The simulator UI is a two-panel page: the left panel shows the configurable
 device tree (a mandatory **WC** → **PCs** → four irrigation **lines** each →
@@ -175,7 +188,26 @@ server rejects foreign/null origins, cross-site fetch metadata and browser-simpl
 body media types before mutation routing. JSON and binary clients without Origin,
 and existing bodyless command clients, remain supported. Wildcard CORS has been
 removed. This is local containment, not authentication: trusted-Host/session-token
-policy and nonblocking I/O remain GP-26 work. Listeners remain loopback-only.
+policy and nonblocking I/O remain GP-26 work. Listeners bind `127.0.0.1` by
+default; a configurable bind address (`--bind`, and `BIND` in `start.sh`) lets the
+UI/API be reached from another device on the LAN (see §4).
+
+### 4. Connecting from another device (LAN)
+
+Both listeners bind `127.0.0.1` by default (local only). To reach the WC and
+simulator UIs from a second notebook on the same network, bind the server to the
+LAN:
+
+```sh
+./build/host/bin/sim_wc_server --bind 0.0.0.0        # all interfaces
+# or: BIND=0.0.0.0 ./start.sh
+```
+
+Then open `http://<host-lan-ip>:8080/` (WC) and `http://<host-lan-ip>:8081/`
+(simulator) from the other device. The product UI uses a relative API base
+(`webui/js/api.js`), so no frontend change is needed. This is local containment,
+not authentication: same-origin mutation checks still apply, but
+trusted-Host/session-token hardening (GP-26) remains pending.
 
 ## Build instructions
 
@@ -280,7 +312,7 @@ task once the verdict is known, rather than `vTaskEndScheduler()`. The FreeRTOS
 V11.1.0 POSIX port's scheduler shutdown has a race that can deadlock the test;
 keep this convention in new `irr_add_rtos_test` cases.
 
-See `plans/TESTING.md` for the full matrix of which test covers which behavior.
+See `docs/TESTING.md` for the full matrix of which test covers which behavior.
 
 ## Test scenario editing
 
@@ -320,7 +352,7 @@ assertions:
 ```
 
 Action types: `pc.start/stop/renew/reset`, `vc.command/reset`, `fault.inject/clear`,
-`set`, `world.add_water`. See `plans/TESTING.md` §6 for the full observation,
+`set`, `world.add_water`. See `docs/TESTING.md` §6 for the full observation,
 action and signal vocabulary.
 
 **Config fixture** (`configs/<name>.yaml`):
@@ -352,18 +384,30 @@ Rules: inputs/assertions may only reference observations present in the fixture
 (or, for runtime scenarios, the `pc.*`/`vc.*`/`world.*` observations); duplicate
 IDs, unknown fields, invalid units, unknown signals and out-of-range values are
 rejected by the strict parser. Assertions use `at_ms`/`within_ms` (never ambiguous
-ticks). See `plans/TESTING.md` for details.
+ticks). See `docs/TESTING.md` for details.
 
 ## Documentation index
 
 - `plans/irrigation-system-plan.md` — canonical plan (requirements, scenarios, steps).
-- `plans/GUIDE.md` — hub + table of contents for the supplementary docs.
-- `plans/ARCHITECTURE.md` — layering, module map, language split, time model.
-- `plans/MODULES.md` — per-module reference with public APIs.
-- `plans/STORAGE.md` — durable-storage stack and on-media formats.
-- `plans/BUILD.md` — CMake targets, toolchains, warnings, dependencies.
-- `plans/API.md` — WC + simulator HTTP/JSON/SSE contract.
-- `plans/TESTING.md` — test suites, how to add tests, scenario authoring.
-- `FILE-INDEX.md` — file and function index for fast navigation.
-- `implementing.md` — step-by-step implementation record (S01–S38).
+- `docs/GUIDE.md` — hub + table of contents for the supplementary docs.
+- `docs/ARCHITECTURE.md` — layering, module map, language split, time model, diagrams.
+- `docs/SYSTEM-DESIGN.md` — detailed design: shared sources, per-controller internals,
+  storage/log/history methods, diagnostics, protocols, algorithms.
+- `docs/MODULES.md` — per-module reference with public APIs.
+- `docs/STORAGE.md` — durable-storage stack and on-media formats.
+- `docs/BUILD.md` — CMake targets, toolchains, warnings, dependencies, tools/scripts.
+- `docs/API.md` — WC + simulator HTTP/JSON/SSE contract.
+- `docs/TESTING.md` — test suites, how to add tests, scenario authoring.
+- `docs/FILE-INDEX.md` — directory map + file and function index for fast navigation.
+- `docs/implementing.md` — step-by-step implementation record (S01–S39).
+- `requirements/input_documents/` — original source requirements.
+- `requirements/gpt_requirements.md` — requirement analysis, decisions and proposed requirements.
+- `docs/capability-matrix.md` — fixed parts, pin/peripheral matrix and commissioning register.
+- `docs/resource-budgets.md` — buffer, stack, firmware and storage budgets.
+- `docs/memory-partitions.md` — flash/SRAM regions and measured usage.
+- `docs/standalone-diagnostic-cli.md` — standalone diagnostic CLI contract.
 - `docs/blocked-features.md` — unsupported/deferred/blocked register.
+- `plans/documentation-plan.md` — documentation-system plan.
+
+Generated API documentation (Doxygen) is built with `./rebuild.doc.sh` into
+`build/docs/doxygen/html/`.

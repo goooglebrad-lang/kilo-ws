@@ -1,17 +1,23 @@
 #ifndef IRR_SHARED_CONTROL_TIME_H
 #define IRR_SHARED_CONTROL_TIME_H
 
-/*
- * Time contracts shared by the portable controller core and the simulator.
+/**
+ * @file time.h
+ * @brief Two-clock time contract shared by the portable controller core and the
+ *        simulator.
  *
  * Two distinct notions of time are used and never conflated:
- *  - Monotonic microseconds (irr_time_us): a virtual monotonic clock used for
- *    leases, deadlines, event ordering and actuator safety. It never jumps and
- *    is never derived from wall-clock time.
- *  - Calendar time (irr_calendar_t): UTC wall-clock time with a validity flag
- *    and a configured local offset. Calendar time drives schedules only; it
- *    can be invalid (no RTC sync), jump forwards/backwards, and cannot extend
- *    an actuator lease.
+ *
+ * - **Monotonic microseconds** (@ref irr_time_us): a virtual monotonic clock
+ *   used for leases, deadlines, event ordering and actuator safety. It never
+ *   jumps and is never derived from wall-clock time.
+ * - **Calendar time** (@ref irr_calendar_t): UTC wall-clock time with a
+ *   validity flag and a configured local offset. Calendar time drives
+ *   schedules only; it can be invalid (no RTC sync), jump forwards/backwards,
+ *   and can never extend an actuator lease.
+ *
+ * All arithmetic is saturating: a computed deadline can never wrap to a
+ * negative or past value (see @ref IRR_TIME_NEVER).
  */
 
 #include <stdint.h>
@@ -21,41 +27,82 @@
 extern "C" {
 #endif
 
-/* Monotonic virtual time in microseconds. */
+/**
+ * @brief Monotonic virtual time in microseconds.
+ *
+ * Used for every safety-relevant duration: leases, delivery deadlines, permit
+ * expiry and event ordering.
+ */
 typedef int64_t irr_time_us;
 
-/* Reserved value meaning "no deadline / never". */
+/**
+ * @brief Reserved value meaning "no deadline / never".
+ *
+ * Saturating addition clamps to this value, so it is the maximum representable
+ * monotonic instant.
+ */
 #define IRR_TIME_NEVER INT64_MAX
 
-/* Calendar (UTC wall-clock) time with validity and local offset. */
+/**
+ * @brief Calendar (UTC wall-clock) time with validity and local offset.
+ *
+ * Drives schedules only. A consumer must check @ref irr_calendar_t::valid
+ * before treating the fields as authoritative; an invalid calendar cannot
+ * extend an actuator lease.
+ */
 typedef struct {
-    uint16_t year;           /* 1..9999 */
-    uint8_t month;           /* 1..12 */
-    uint8_t day;             /* 1..31 */
-    uint8_t hour;            /* 0..23 */
-    uint8_t minute;          /* 0..59 */
-    uint8_t second;          /* 0..59 */
-    uint16_t millis;         /* 0..999 */
-    bool valid;              /* false when RTC/time sync is unavailable */
-    int16_t utc_offset_min;  /* configured local UTC offset, minutes */
+    uint16_t year;           /**< 1..9999 */
+    uint8_t month;           /**< 1..12 */
+    uint8_t day;             /**< 1..31 */
+    uint8_t hour;            /**< 0..23 */
+    uint8_t minute;          /**< 0..59 */
+    uint8_t second;          /**< 0..59 */
+    uint16_t millis;         /**< 0..999 */
+    bool valid;              /**< false when RTC/time sync is unavailable */
+    int16_t utc_offset_min;  /**< configured local UTC offset, minutes */
 } irr_calendar_t;
 
-/*
- * Saturating monotonic addition. Clamps to IRR_TIME_NEVER on overflow so a
- * computed deadline can never wrap to a negative/past value.
+/**
+ * @brief Saturating monotonic addition.
+ *
+ * @param base      Starting monotonic instant (microseconds).
+ * @param delta_us  Signed delta to add.
+ * @return          @p base + @p delta_us, clamped to @ref IRR_TIME_NEVER on
+ *                  overflow so a computed deadline can never wrap negative.
+ *
+ * @note Used for every deadline computation; callers do not need to check for
+ *       overflow themselves.
  */
 irr_time_us irr_time_add_us(irr_time_us base, int64_t delta_us);
 
-/*
- * Saturating duration between two monotonic instants (end - start), never
- * negative: returns 0 when end <= start.
+/**
+ * @brief Saturating duration between two monotonic instants (end - start).
+ *
+ * @param start  Earlier (or later) instant.
+ * @param end    Later (or earlier) instant.
+ * @return       Non-negative duration in microseconds; 0 when @p end <= @p start.
  */
 irr_time_us irr_time_between(irr_time_us start, irr_time_us end);
 
-/* Compare two monotonic instants: <0, 0, >0. */
+/**
+ * @brief Compare two monotonic instants.
+ *
+ * @param a  First instant.
+ * @param b  Second instant.
+ * @return   <0 if @p a < @p b, 0 if equal, >0 if @p a > @p b.
+ */
 int irr_time_compare(irr_time_us a, irr_time_us b);
 
-/* True when a monotonic deadline is still in the future (or equal). */
+/**
+ * @brief Test whether a monotonic deadline has been reached.
+ *
+ * @param deadline  Absolute monotonic deadline.
+ * @param now       Current monotonic instant.
+ * @return          true when @p deadline <= @p now (the deadline is due).
+ *
+ * @note Expiry wins at the exact boundary: a lease/deadline is due when it
+ *       equals @p now.
+ */
 bool irr_time_is_due(irr_time_us deadline, irr_time_us now);
 
 #ifdef __cplusplus

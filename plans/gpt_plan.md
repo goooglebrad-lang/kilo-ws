@@ -2,7 +2,7 @@
 
 Date: 2026-11-04. Application baseline inspected: `e73a765`.
 
-Inputs: [`../gpt_requirements.md`](../gpt_requirements.md), [`../audit.md`](../audit.md), the original `input_documents/` requirements, existing plans, and current source interfaces. Requirements use GR-01 through GR-48; proposed acceptance scenarios use GS-01 through GS-46; audit findings use F01 through F45. Tasks in this document use GP-01 through GP-40.
+Inputs: [`../requirements/gpt_requirements.md`](../requirements/gpt_requirements.md), [`../audit.md`](../audit.md), the original `requirements/input_documents/` requirements, existing plans, and current source interfaces. Requirements use GR-01 through GR-48; proposed acceptance scenarios use GS-01 through GS-46; audit findings use F01 through F45. Tasks in this document use GP-01 through GP-40.
 
 **Status: implementation-ready proposal, not an implementation record.** All tasks start NOT STARTED. Writing this plan does not approve unresolved commissioning values or establish hardware readiness. This document supersedes older task ordering where it conflicts with the refined requirements; it does not erase their design history. Only this plan is added by the current planning task.
 
@@ -29,7 +29,7 @@ Implementation rules:
 - Each task is a small series of reviewable changes, not necessarily one commit. Commit only when separately requested by the user. Put regressions beside the fix; a merged change must not intentionally leave the normal suite failing.
 - Record red-before/green-after evidence locally for reproduced defects. A temporary expected-failure test must carry a task ID and cannot count as acceptance.
 - New files listed below are proposed paths, not existing modules. Prefer extending an existing module when its responsibility remains cohesive; do not create duplicate abstractions with the same owner.
-- Update CMake source lists and `FILE-INDEX.md` with every actual module addition. Update relevant API/storage/architecture contracts when their implementation lands, not months afterward.
+- Update CMake source lists and `docs/FILE-INDEX.md` with every actual module addition. Update relevant API/storage/architecture contracts when their implementation lands, not months afterward.
 - No fabricated healthy production readings, guessed calibration, automatic arming on discovery, requested-volume success, or host-only shortcuts in system acceptance.
 - Existing application file data is a concrete migration concern. Preserve it through explicit versioned conversion or fail safely with an export/recommission procedure. Do not build general compatibility layers without a real consumer.
 - Safety stop is independent of durable-store availability, HTTP, history, UI and notifications. A failed commit may prevent START; it must never prevent STOP.
@@ -37,7 +37,7 @@ Implementation rules:
 
 ## 2. Decisions to Freeze Before Integration
 
-GP-01 records acceptance or revision of D01-D15 in `gpt_requirements.md`. The following choices make this plan concrete without inventing physical limits.
+GP-01 records acceptance or revision of D01-D15 in `requirements/gpt_requirements.md`. The following choices make this plan concrete without inventing physical limits.
 
 | Decision | Planned implementation |
 | --- | --- |
@@ -265,7 +265,7 @@ Each task specifies hard dependencies. Higher-numbered independent tasks may pro
 
 **Depends:** none. **Maps:** D01-D15, CP-01-CP-20; GR-01, GR-03, GR-20-GR-30, GR-48.
 
-**Files:** `docs/capability-matrix.md`, `docs/resource-budgets.md`, `docs/blocked-features.md`, `plans/ARCHITECTURE.md`; proposed `configs/capabilities.yaml` only if a machine-readable source will actually drive validation/tests.
+**Files:** `docs/capability-matrix.md`, `docs/resource-budgets.md`, `docs/blocked-features.md`, `docs/ARCHITECTURE.md`; proposed `configs/capabilities.yaml` only if a machine-readable source will actually drive validation/tests.
 
 1. Record each proposed decision as adopted, revised or open; do not silently change original safety policy.
 2. Define one-PC/32-VC and PC-only profiles, available sensor/actuator evidence and memory limits. Reject unsupported multi-PC configurations explicitly in the baseline.
@@ -596,7 +596,7 @@ Each task specifies hard dependencies. Higher-numbered independent tasks may pro
 
 This task delivers the service/router contract and non-history routes. GP-27/GP-28 subsequently implement its typed-history port; until then those routes report unavailable. That follow-on integration is not a dependency of GP-25.
 
-**Files:** proposed `controllers/wc/api/wc_service.h` and `controllers/wc/ccu/wc_service.cpp`; `wc_api.{h,c}`, `wc_api_util.h`, API tests, `plans/API.md`.
+**Files:** proposed `controllers/wc/api/wc_service.h` and `controllers/wc/ccu/wc_service.cpp`; `wc_api.{h,c}`, `wc_api_util.h`, API tests, `docs/API.md`.
 
 1. Replace `wc_host_model_t`/world-source actuator mutation with service requests/snapshots. Host world read hooks survive only on simulator API; product routes see controller knowledge.
 2. Implement Section 3.8 v2 endpoints, structured errors, explicit target/operation ID/idempotency/revision and request-status query. Wrong-target STOP cannot act on current arbitrary delivery.
@@ -751,7 +751,7 @@ This task delivers the service/router contract and non-history routes. GP-27/GP-
 
 **Depends:** GP-23, GP-24, GP-27-GP-33, GP-35. **Maps:** F24-F26, F45; GR-43-GR-47.
 
-**Files:** `scenarios/`, `configs/{default,standalone,maximum}.yaml`, runner/test registration, proposed `tests/requirements.json` and validation tool, `plans/TESTING.md`.
+**Files:** `scenarios/`, `configs/{default,standalone,maximum}.yaml`, runner/test registration, proposed `tests/requirements.json` and validation tool, `docs/TESTING.md`.
 
 1. Preserve useful direct-module scenarios under component labels; replace proxy system claims with shared-runtime/bus/world tests. Include default two-VC mixed network, PC-only and PC-plus-32-VC fixtures.
 2. Implement GS-01-GS-46 as applicable case families, parameterizing fault phase, target, quality, reset boundary and timing rather than merely adding filenames.
@@ -778,7 +778,7 @@ This task delivers the service/router contract and non-history routes. GP-27/GP-
 
 **Depends:** GP-01-GP-37 applicable mandatory work. **Maps:** all M requirements; GR-04, GR-31-GR-36, GR-47-GR-48 in particular.
 
-**Files:** data migration tooling/fixtures, deployment scripts, `README.md`, `FILE-INDEX.md`, `implementing.md`, architecture/API/storage/build/testing docs, capability/resource/blocked registers.
+**Files:** data migration tooling/fixtures, deployment scripts, `README.md`, `docs/FILE-INDEX.md`, `docs/implementing.md`, architecture/API/storage/build/testing docs, capability/resource/blocked registers.
 
 1. Execute Section 5 migration/rollout tests with old state images and mixed protocol versions; archive raw originals and never auto-arm migrated unknown mappings/calibration/budgets.
 2. Verify existing schematic/rail/pin/clock/media facts and all applicable CP values; measure full-inventory bus/DE/IRQ latency, pulse capture, pressure/control/stop/overshoot and stack high water.

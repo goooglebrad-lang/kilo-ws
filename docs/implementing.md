@@ -5,6 +5,66 @@ verified results. After verification, remove implemented substeps from
 `plans/gpt_remaining.md`; keep only outstanding implementation, integration and
 qualification there. Historical entries below describe the state at their date.
 
+## 2026-11-07 GP-10 Durable Media Layout and Region Views
+
+- Added `shared/data/layout_manifest.{h,c}`, an immutable, versioned, redundant
+  layout manifest over two caller-selected 512-byte slots. The explicit
+  little-endian schema records generation, media geometry (kind/size/erase unit)
+  and up to eight disjoint regions with per-region essential/optional flags and a
+  byte-journal role. FRAM/NOR/SD geometries are supported honestly; MCU 4 KB pages
+  and 512-byte slots are rejected, and the byte-journal role requires FRAM/erase 1.
+  Bounds, alignment, unit divisibility, duplicate IDs and overlap (including both
+  metadata slots) are validated. CRC24 detects damage, not rollback or authenticity.
+- Recovery never falls back to an older slot: a CRC-valid but schema-incompatible,
+  structural-invalid or conflicting redundant copy is a hard fence, a torn tail
+  fences rather than selecting an older prefix, and two fully erased slots return
+  EMPTY with `provision_allowed` instead of auto-formatting. Provisioning is
+  first-write-only; refresh is CAS-gated (mandatory current generation), re-verifies
+  the live slot and validates the inactive slot before erasing it, so a valid-but-
+  incompatible backup introduced after recovery is preserved as evidence rather
+  than silently overwritten. Commit erases the inactive slot, syncs, writes, syncs
+  and read-backs all 512 bytes before publishing a new active generation.
+- Added `shared/data/media_region.{h,c}`, a bounded borrowed view of one verified
+  manifest region. It pins the parent media identity (ops/ctx/backing, kind, size,
+  erase unit and the backend incarnation stamp), the persisted generation and the
+  verification epoch. Every read/write/erase/sync re-verifies that identity before
+  forwarding, preserves the parent's storage physics (alignment, program direction,
+  fault injection) and bounds-checks against the region length. It owns no descriptor
+  or buffer. A journal bound to a view cannot append past its manifest region.
+- Storage identity is fail-closed: layout captures the media incarnation, and media
+  verification epochs are drawn from a process-global monotonic source, so closing/
+  reopening the same file media object at the same address, replacing a parent, or
+  re-initializing the store while a view borrows it all leave the old view invalid
+  rather than silently retargeting it. Rebinding is explicit and only after
+  dependents are stopped; there is no implicit re-enable, arming or migration.
+- Host durability is exercised without treating close() as the boundary: a forked
+  child creates a manifest plus a journal region, writes a checkpoint, acknowledges,
+  and is then `SIGKILL`ed; the parent reopens the file, recovers the manifest and
+  reads the acknowledged record back. This confirms forced termination after an
+  acknowledged durable commit retains it, bounded to file-backed FRAM geometry.
+- An independent review raised three fail-closed gaps (same-address reopen, live
+  inactive-slot corruption, and store re-initialization resurrecting a stale view).
+  The first two were already covered; the third was closed by the global epoch
+  source. Regressions were added for all three, plus the SIGKILL round trip.
+- Verification: full host build and CTest pass 185/185 (71 unit, 8 integration,
+  102 scenario, 4 RTOS entries). The manifest suite (14 cases) covers 512 refresh
+  and first-provision torn-write positions, malformed/newer/conflicting copies,
+  geometry, capacity/roles, CAS/exhaustion, media identity, post-write sync/read
+  ambiguity and live incompatible-backup preservation; the region suite (8 cases)
+  covers binding/bounds/physics/errors/rebind/reopen/reinit/journal bounds.
+  Cross-compiled firmware gates pass unchanged in effect (325628 text / 296980 BSS,
+  43% configured RAM headroom). Host/target sizes: manifest snapshot 168/168 B,
+  store 248/232 B, workspace 1024/1024 B, region view 176/136 B. No downloads, new
+  build trees, target heap or `/tmp` growth (still 559 MiB used / 396 MiB available).
+  Prior GP-07/GP-08/GP-09 edits remain intact.
+- GP-10 remains open for product routing: the host still serves configuration from
+  RAM-backed `config_store`/settings requiring explicit `persist_save`, the 3.4 MiB
+  SD backing array remains, and there is no documented state directory, `--ephemeral`
+  migration alias, or `start.sh`/`stop.sh` SIGKILL escalation. The manifest is
+  immutable and unused by the live owners; an SD-aligned append backend and full
+  product geometry/partition accounting are not claimed. No manifest authenticity,
+  rollback or layout migration is provided.
+
 ## 2026-11-07 GP-09 Typed Configuration and Mutation Boundaries
 
 - Added `shared/data/config_service.{h,c}`, a single-threaded, caller-owned
@@ -888,7 +948,7 @@ build commands.
 - Warning policy split: project core gets `-Wall -Wextra -Wpedantic -Wconversion
   -Wshadow -Wundef -Wformat=2 -Wnull-dereference`; test executables get the base set;
   vendor (Unity) gets its own flags.
-- CI workflow `.github/workflows/ci.yml`; docs in `docs/build.md`.
+- CI workflow `.github/workflows/ci.yml`; docs in `docs/BUILD.md`.
 
 ### Gate verification
 
@@ -1020,7 +1080,9 @@ assertions), parsed by a pinned `yaml-cpp` with a headless runner.
   event parser (yaml-cpp silently keeps the last duplicate otherwise).
 - `sim/scenario/runner.{h,cpp}` — deterministic observation timeline + assertion
   evaluation + JSON report.
-- `irrigation-sim` CLI — exit 0 (pass), 1 (assertion failure), 2 (schema error).
+- `irrigation-sim` CLI — exit 0 (pass), 1 (assertion failure), 2 (schema error);
+  writes the JSON report to `--workdir` (default `<exe-dir>/../scenario-runs`,
+  e.g. `build/host/scenario-runs`, so it never lands in the repo root).
 - yaml-cpp pinned at 0.8.0 (host-only; not linked into targets).
 - Named fixtures `configs/{default,standalone,maximum}.yaml` (maximum = 32 VC);
   example scenarios under `scenarios/`.
@@ -1030,7 +1092,7 @@ assertions), parsed by a pinned `yaml-cpp` with a headless runner.
 - Invalid schema rejected (schema version, unknown fields/units, duplicate keys,
   duplicate IDs, bad references, outlet range) — `test_config` passes.
 - Failed assertion → nonzero exit (1); missing/parse error → exit 2; pass → 0.
-- Per-case storage isolation (`workdir/<id>.json`) and repeat-run determinism.
+- Per-case storage isolation (`<workdir>/<id>.json`) and repeat-run determinism.
 - `always`/`never`/`eventually_within` semantics covered by `test_scenario`.
 - ASan+UBSan build passes all 6 tests.
 
@@ -1636,7 +1698,7 @@ catalog reconciliation and handover documentation.
 - `build/reports/s20-traceability.md` — 96-case matrix (78 VERIFIED, 18 PARTIAL).
 - `build/reports/s20-acceptance.md` — clean rebuild, sanitizer, target memory.
 - `tests/integration/test_concurrent.c` — concurrent WC + simulator listeners.
-- `docs/blocked-features.md` (S17-S19 additions) and `docs/build.md` (server execs).
+- `docs/blocked-features.md` (S17-S19 additions) and `docs/BUILD.md` (server execs).
 
 ### Gate verification
 
@@ -1770,8 +1832,8 @@ from `file://` and the UIs showed "unreachable".
 ### Goal
 
 Rebuild `webui/` into the five-section product UI (Dashboard, Control, Diagnostics,
-Configuration, History) described by `input_documents/webui.md` and
-`input_documents/ui_draft.md`, extend the WC host API so the UI is functional
+Configuration, History) described by `requirements/input_documents/webui.md` and
+`requirements/input_documents/ui_draft.md`, extend the WC host API so the UI is functional
 end-to-end, and add backend + UI acceptance tests. Locked constraints: no build
 step (ordered classic `<script>` tags, `file://`-safe), all mutations `POST` with
 identifiers in the JSON body/query (the router is exact-match, no path parameters),
@@ -1798,7 +1860,7 @@ and an in-memory host model (never fabricated device reads).
   `tests/integration/test_wc_api.c` (per-route happy path, mutation→GET round-trip,
   400/404 paths, pagination, export), `tests/integration/test_concurrent.c`
   (control-vs-checkrun serialization).
-- **Docs**: `plans/API.md` route/schema table updated; `README.md` manual-run
+- **Docs**: `docs/API.md` route/schema table updated; `README.md` manual-run
   section describes the five sections; `docs/blocked-features.md` records the
   Playwright fallback (Node still absent).
 
@@ -1877,10 +1939,10 @@ lwIP and the cyw43 WiFi driver instead of the previous non-FreeRTOS placeholder.
 ### Goal
 
 Rebuild `testui/` into the two-panel device-tree / properties simulator described
-by `input_documents/simui.md`, back it with a new host-only in-memory topology +
+by `requirements/input_documents/simui.md`, back it with a new host-only in-memory topology +
 hydraulic pressure-propagation model, extend the simulator API to expose and mutate
 that model, and persist the configured structure to a JSON fixture. Update
-`README.md`, `implementing.md`, `plans/API.md` and `FILE-INDEX.md`.
+`README.md`, `docs/implementing.md`, `docs/API.md` and `docs/FILE-INDEX.md`.
 
 ### Results
 
@@ -1908,7 +1970,7 @@ that model, and persist the configured structure to a JSON fixture. Update
   pressure matrix, JSON round-trip, malformed/out-of-range rejection, file round-trip)
   and `tests/integration/test_simui_api.c` (route shape, mutation→GET round-trips,
   vc add/remove + 30-VC bound, unknown-id 404, malformed 400, save→load).
-- Docs: `plans/API.md` §2 (routes + fixture schema), `README.md` §3, `FILE-INDEX.md`,
+- Docs: `docs/API.md` §2 (routes + fixture schema), `README.md` §3, `docs/FILE-INDEX.md`,
   and this entry.
 
 ### Gate verification
@@ -1967,8 +2029,8 @@ two host servers into one process with two listeners.
 - Tests: `tests/unit/test_simui_wc_projection.cpp` (capacity clamp, pump, valve,
   degraded, empty-PC guard) and `tests/integration/test_wc_sim_bridge.c`
   (sim→WC capacity/pump/degraded, WC→sim pump/valve, unknown-valve 404).
-- Docs: `README.md`, `plans/API.md` (field-mapping table + bridge note),
-  `plans/ARCHITECTURE.md`, `plans/BUILD.md`, `docs/build.md`, `FILE-INDEX.md`,
+- Docs: `README.md`, `docs/API.md` (field-mapping table + bridge note),
+  `docs/ARCHITECTURE.md`, `docs/BUILD.md`, `docs/FILE-INDEX.md`,
   and this entry.
 
 ### Gate verification
@@ -2033,8 +2095,8 @@ the S27 physical-field projection, and give every sim VC a unique serial
   `test_wc_sim_bridge.c` (`test_sim_vc_add_to_wc_zones`, VC add on line 4 →
   `VC-0005` visible under zone 4). All additions live in existing executables,
   so the CTest count is unchanged.
-- Docs: `README.md`, `plans/API.md` (§1 zones schema + §2 topology projection),
-  `FILE-INDEX.md`, and this entry.
+- Docs: `README.md`, `docs/API.md` (§1 zones schema + §2 topology projection),
+  `docs/FILE-INDEX.md`, and this entry.
 
 ### Gate verification
 
@@ -2231,7 +2293,7 @@ giving `main.c` a real command loop to grow into.
   + CMSIS device/core headers, wired into the STM32 firmware targets and
   compiled for Cortex-M0+.
 - `hal/mcu/stm32g0/uart_driver_stm32g0.c` — real (polling, LL-only) RS-485 driver
-  over `irr_uart_driver_t`, pin-muxed from `input_documents/` (PC: USART1
+  over `irr_uart_driver_t`, pin-muxed from `requirements/input_documents/` (PC: USART1
   PA9/PA10/PA12; VC: USART1 PA2/PA3/PA1), selected per-target via
   `IRR_RS485_PINMAP_PC`/`IRR_RS485_PINMAP_VC`; strong `irr_platform_uart_driver()`.
   Not hardware-verified.
@@ -2734,7 +2796,7 @@ in `docs/blocked-features.md`.
 
 - Extracted the WebUI update plan into `plans/1793046562332-webui-update-plan.md`
   and replaced the inline copy in `plans/irrigation-system-plan.md` with a
-  pointer; `plans/GUIDE.md` now lists S01–S38 plus both new plan files.
+  pointer; `docs/GUIDE.md` now lists S01–S38 plus both new plan files.
 - Extracted the host static-file handler into `apps/static_files.{h,c}` (same
   gzip-sibling + `..` guard), shared by `sim_wc_server` and the new
   `tests/integration/test_webui_serve.c`. The test builds a minified dist tree
@@ -2994,3 +3056,38 @@ hardware qualification.
   Durable operation IDs/admission, ADMIT/DISPATCH_INTENT/result projection,
   manifests/generations/compaction, product storage routing and target media
   drivers remain open. GP-10, GP-11 and GP-18 are not declared complete.
+
+---
+
+## LAN Listen Increment (2026-11-07)
+
+Implements `plans/lan-listen-plan.md`: allow the WC and simulator servers to be
+reached from another device on the LAN instead of only `127.0.0.1`.
+
+- `hal/host/socket.{h,c}`: added `irr_socket_listen_addr(port, bind_addr)`, which
+  parses an IPv4 bind address with `inet_pton` and binds it (`127.0.0.1`,
+  `0.0.0.0`, or a specific address); an invalid/NULL address returns
+  `IRR_SOCKET_ERR`. `irr_socket_listen()` is now a `127.0.0.1` wrapper, so the
+  seven existing test call sites keep their loopback behavior.
+- `apps/sim_wc_server.cpp`: new `--bind <addr>` (default `127.0.0.1`) applied to
+  both listeners; the failure message and startup banner report the bind address
+  and note when it is `0.0.0.0`.
+- `start.sh`: `BIND` (default `0.0.0.0`) passed as `--bind`; when not loopback,
+  the host's primary IP (`hostname -I`) is printed with LAN URLs.
+  `BIND=127.0.0.1 ./start.sh` restores local-only.
+- Security posture unchanged: `shared/net/http.c:337` already enforces the
+  mutation same-origin/`Host`/`Sec-Fetch-Site` checks, so a LAN bind does not
+  reopen wildcard CORS. Trusted-Host/rebinding and session-token hardening remain
+  GP-26 work; this is opt-in exposure, not authentication.
+- Docs updated: `README.md` §4, `docs/GUIDE.md`, `docs/FILE-INDEX.md`, and the plan.
+
+Verification:
+
+- `cmake --build build/host --parallel`: passes, including the four cross-compiled
+  firmware images and their RAM/Flash size gates.
+- `ctest --test-dir build/host --output-on-failure --no-tests=error`: 185/185
+  pass. One fixed-port integration test (`test_wc_api`) flaked on the first run and
+  passed on rerun and in the subsequent full run.
+- Smoke: `--bind not-an-ip` exits 1 with a clear message; `--bind 0.0.0.0` answers
+  HTTP `200` for `/api/v1/status` and `/api/v1/world` on both `127.0.0.1` and the
+  host LAN IP; `start.sh` passes a shell syntax check.

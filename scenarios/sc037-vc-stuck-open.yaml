@@ -1,4 +1,21 @@
-# SC037 (VC) — Commanded open but mechanical feedback never confirms -> STUCK.
+# SC037-VC - VC stuck open
+#
+# Summary: SC037 (VC) — Commanded open but mechanical feedback never
+# confirms -> STUCK.
+# Setup: fixture `default`, seed 19, duration 2000 ms.
+#
+# Stimulus:
+#   at 0 ms: set (signal=vc.vc1.feedback_supported, value=1)
+#   at 0 ms: set (signal=vc.vc1.open_feedback, value=0)
+#   at 0 ms: vc.command (vc=vc1, cmd=open, arg_us=5000000)
+#
+# Expectation:
+#   eventually_within: vc.vc1.fault eq 1 (within 1000 ms)
+#   eventually_within: vc.vc1.state eq 5 (within 1000 ms)
+#
+# Cross-reference: SC037-VC; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC037-VC
 config: default

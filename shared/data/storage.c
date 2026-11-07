@@ -1,9 +1,15 @@
+/**
+ * @file storage.c
+ * @brief Implementation of the fixed-record storage probe (see storage.h).
+ */
+
 #include "shared/data/storage.h"
 
 #include <string.h>
 
 #include "shared/comm/crc24.h"
 
+/** @brief Initialise an empty store. */
 void irr_storage_init(irr_storage_t *s)
 {
     for (int i = 0; i < IRR_STORAGE_MAX_RECORDS; i++) {
@@ -11,6 +17,12 @@ void irr_storage_init(irr_storage_t *s)
     }
 }
 
+/**
+ * @brief Find a valid record by key.
+ * @param s    Store.
+ * @param key  Record key.
+ * @return     Record pointer, or NULL when absent.
+ */
 static irr_storage_record_t *find_slot(irr_storage_t *s, uint32_t key)
 {
     for (int i = 0; i < IRR_STORAGE_MAX_RECORDS; i++) {
@@ -21,6 +33,11 @@ static irr_storage_record_t *find_slot(irr_storage_t *s, uint32_t key)
     return NULL;
 }
 
+/**
+ * @brief Find an unused record slot.
+ * @param s  Store.
+ * @return   Record pointer, or NULL when full.
+ */
 static irr_storage_record_t *free_slot(irr_storage_t *s)
 {
     for (int i = 0; i < IRR_STORAGE_MAX_RECORDS; i++) {
@@ -31,6 +48,7 @@ static irr_storage_record_t *free_slot(irr_storage_t *s)
     return NULL;
 }
 
+/** @brief Store a full (codec) record. */
 bool irr_storage_put(irr_storage_t *s, uint32_t key, const uint8_t *data, uint8_t length)
 {
     if (length > IRR_STORAGE_RECORD_DATA) {
@@ -64,6 +82,7 @@ bool irr_storage_put(irr_storage_t *s, uint32_t key, const uint8_t *data, uint8_
     return true;
 }
 
+/** @brief Load a full (codec) record, verifying its CRC. */
 bool irr_storage_get(irr_storage_t *s, uint32_t key, uint8_t *data, uint8_t *length)
 {
     irr_storage_record_t *rec = find_slot(s, key);
@@ -90,6 +109,7 @@ bool irr_storage_get(irr_storage_t *s, uint32_t key, uint8_t *data, uint8_t *len
     return true;
 }
 
+/** @brief Store a 32-bit value on the min-serialization path. */
 bool irr_storage_put_u32(irr_storage_t *s, uint32_t key, uint32_t value)
 {
     uint8_t data[4];
@@ -100,6 +120,7 @@ bool irr_storage_put_u32(irr_storage_t *s, uint32_t key, uint32_t value)
     return irr_storage_put(s, key, data, 4);
 }
 
+/** @brief Load a 32-bit value from the min-serialization path. */
 bool irr_storage_get_u32(irr_storage_t *s, uint32_t key, uint32_t *value)
 {
     uint8_t data[4];

@@ -1,6 +1,35 @@
-# SC084 — Long history export: the ring stays bounded and cursor pagination
-# returns non-overlapping pages with correct continuation, so the data layer
-# behind the export/replay UI is correct.
+# SC084 - History pagination
+#
+# Summary: Long history export: the ring stays bounded and cursor pagination
+# returns every retained sample exactly once.
+# Setup: fixture `default`, seed 96, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: hist.init (capacity_ul=8)
+#   at 10 ms: hist.append (channel=0, flags=3, ts_epoch=100, value=10)
+#   at 20 ms: hist.append (channel=0, flags=3, ts_epoch=101, value=20)
+#   at 30 ms: hist.append (channel=0, flags=3, ts_epoch=102, value=30)
+#   at 40 ms: hist.append (channel=0, flags=3, ts_epoch=103, value=40)
+#   at 50 ms: hist.append (channel=0, flags=3, ts_epoch=104, value=50)
+#   at 60 ms: hist.append (channel=0, flags=3, ts_epoch=105, value=60)
+#   at 70 ms: hist.append (channel=0, flags=3, ts_epoch=106, value=70)
+#   at 80 ms: hist.append (channel=0, flags=3, ts_epoch=107, value=80)
+#   at 90 ms: query.range (channel=0, start_epoch=100, end_epoch=108,
+#     out_len=3)
+#   at 100 ms: query.range (channel=0, start_epoch=100, end_epoch=108,
+#     out_len=3, cursor=3)
+#   at 110 ms: query.range (channel=0, start_epoch=100, end_epoch=108,
+#     out_len=3, cursor=6)
+#
+# Expectation:
+#   finally: hist.count eq 8
+#   finally: query.range_count eq 2
+#   finally: query.next_cursor eq 8
+#   finally: query.last_value eq 80
+#
+# Cross-reference: SC084; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC084
 config: default

@@ -1,7 +1,18 @@
+/**
+ * @file budget.c
+ * @brief Implementation of the bounded water-budget admission ledger (see budget.h).
+ */
+
 #include "shared/control/budget.h"
 
 #include <string.h>
 
+/**
+ * @brief Find the ledger entry for an operation ID.
+ * @param b   Ledger.
+ * @param id  Operation ID.
+ * @return    Entry pointer, or NULL when absent/invalid.
+ */
 static irr_budget_entry_t *find_entry(irr_budget_t *b, irr_operation_id_t id)
 {
     if (b == NULL || id == 0u) return NULL;
@@ -10,6 +21,7 @@ static irr_budget_entry_t *find_entry(irr_budget_t *b, irr_operation_id_t id)
     return NULL;
 }
 
+/** @brief Initialise the ledger with unknown inventory. */
 bool irr_budget_init(irr_budget_t *b, uint64_t capacity_ul, uint64_t reserve_ul)
 {
     if (b == NULL || capacity_ul == 0u || capacity_ul == UINT64_MAX ||
@@ -20,6 +32,7 @@ bool irr_budget_init(irr_budget_t *b, uint64_t capacity_ul, uint64_t reserve_ul)
     return true;
 }
 
+/** @brief Reconcile measured tank inventory; refuses while work is live. */
 irr_budget_status_t irr_budget_reconcile_tank(irr_budget_t *b, uint64_t water_ul)
 {
     if (b == NULL || water_ul > b->capacity_ul) return IRR_BUDGET_ARGUMENT;
@@ -31,6 +44,7 @@ irr_budget_status_t irr_budget_reconcile_tank(irr_budget_t *b, uint64_t water_ul
     return IRR_BUDGET_OK;
 }
 
+/** @brief Advance monotonic time and age out terminal entries. */
 irr_budget_status_t irr_budget_advance(irr_budget_t *b, irr_time_us now_us)
 {
     if (b == NULL) return IRR_BUDGET_ARGUMENT;
@@ -46,6 +60,7 @@ irr_budget_status_t irr_budget_advance(irr_budget_t *b, irr_time_us now_us)
     return IRR_BUDGET_OK;
 }
 
+/** @brief Rebase terminal timestamps after a validated external restore. */
 irr_budget_status_t irr_budget_rebase(irr_budget_t *b, irr_time_us now_us)
 {
     if (b == NULL) return IRR_BUDGET_ARGUMENT;
@@ -57,6 +72,7 @@ irr_budget_status_t irr_budget_rebase(irr_budget_t *b, irr_time_us now_us)
     return IRR_BUDGET_OK;
 }
 
+/** @brief Volume available for new admissions (reserve and live work deducted). */
 uint64_t irr_budget_spendable(const irr_budget_t *b)
 {
     if (b == NULL || !b->tank_known || b->uncertain ||
@@ -71,6 +87,7 @@ uint64_t irr_budget_spendable(const irr_budget_t *b)
     return left;
 }
 
+/** @brief Reserve volume for an operation within water, cap and interval limits. */
 irr_budget_status_t irr_budget_reserve(irr_budget_t *b, irr_operation_id_t id,
     irr_zone_id_t zone, uint64_t volume_ul, uint64_t rolling_cap_ul,
     irr_time_us minimum_interval_us)
@@ -105,6 +122,7 @@ irr_budget_status_t irr_budget_reserve(irr_budget_t *b, irr_operation_id_t id,
     return IRR_BUDGET_OK;
 }
 
+/** @brief Record dispatch intent for a reserved operation. */
 irr_budget_status_t irr_budget_dispatch(irr_budget_t *b, irr_operation_id_t id)
 {
     irr_budget_entry_t *e = find_entry(b, id);
@@ -113,6 +131,7 @@ irr_budget_status_t irr_budget_dispatch(irr_budget_t *b, irr_operation_id_t id)
     return IRR_BUDGET_OK;
 }
 
+/** @brief Cancel and fully refund a reservation made before dispatch intent. */
 irr_budget_status_t irr_budget_cancel(irr_budget_t *b, irr_operation_id_t id)
 {
     irr_budget_entry_t *e = find_entry(b, id);
@@ -121,6 +140,7 @@ irr_budget_status_t irr_budget_cancel(irr_budget_t *b, irr_operation_id_t id)
     return IRR_BUDGET_OK;
 }
 
+/** @brief Settle a dispatched operation with measured volume plus uncertainty. */
 irr_budget_status_t irr_budget_settle(irr_budget_t *b, irr_operation_id_t id,
     uint64_t measured_ul, uint64_t additional_uncertain_ul)
 {

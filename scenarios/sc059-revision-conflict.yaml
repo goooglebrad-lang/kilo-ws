@@ -1,6 +1,25 @@
-# SC059 — Two web clients / revision conflict (data layer): a conflicting
-# revision commit is rejected and falls back to the safe unarmed state; a
-# subsequent valid revision reconnects and re-arms.
+# SC059 - Revision conflict
+#
+# Summary: Two clients create a conflicting revision: the stale write is rejected
+# instead of overwriting the newer committed revision.
+# Setup: fixture `default`, seed 97, duration 60 ms.
+#
+# Stimulus:
+#   at 0 ms: rev.init
+#   at 0 ms: rev.stage (version=5, updatable=1)
+#   at 0 ms: rev.fault (field=tear_write_after, value=2)
+#   at 0 ms: rev.commit
+#   at 20 ms: rev.stage (version=6, updatable=1)
+#   at 30 ms: rev.commit
+#
+# Expectation:
+#   eventually_within: rev.commit_result lt 0 (within 20 ms)
+#   finally: rev.armed eq 1
+#   finally: rev.revision eq 6
+#
+# Cross-reference: SC059; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC059
 config: default

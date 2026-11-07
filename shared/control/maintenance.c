@@ -1,7 +1,18 @@
+/**
+ * @file maintenance.c
+ * @brief Implementation of the maintenance workflow (see maintenance.h).
+ */
+
 #include "shared/control/maintenance.h"
 
 #include <string.h>
 
+/**
+ * @brief Saturating unsigned 64-bit addition.
+ * @param a  First operand.
+ * @param b  Second operand.
+ * @return   Sum, clamped to UINT64_MAX.
+ */
 static uint64_t u64_sat_add(uint64_t a, uint64_t b)
 {
     if (UINT64_MAX - a < b) {
@@ -10,6 +21,7 @@ static uint64_t u64_sat_add(uint64_t a, uint64_t b)
     return a + b;
 }
 
+/** @brief Initialise maintenance state with a full tank. */
 void irr_maint_init(irr_maintenance_t *m, uint64_t capacity_ul)
 {
     memset(m, 0, sizeof(*m));
@@ -17,6 +29,7 @@ void irr_maint_init(irr_maintenance_t *m, uint64_t capacity_ul)
     m->available_ul = capacity_ul; /* starts full */
 }
 
+/** @brief Begin a bounded fill/blow-out; rejects conflicts and bad limits. */
 bool irr_maint_begin(irr_maintenance_t *m, irr_maint_op_t op, uint64_t limit_ul)
 {
     if (m->op != IRR_MAINT_OP_NONE) {
@@ -31,6 +44,7 @@ bool irr_maint_begin(irr_maintenance_t *m, irr_maint_op_t op, uint64_t limit_ul)
     return true;
 }
 
+/** @brief Apply bounded volume to the active operation. */
 bool irr_maint_apply(irr_maintenance_t *m, uint64_t volume_ul)
 {
     if (m->op == IRR_MAINT_OP_NONE) {
@@ -55,6 +69,7 @@ bool irr_maint_apply(irr_maintenance_t *m, uint64_t volume_ul)
     return true;
 }
 
+/** @brief End the active maintenance operation and clear its bounds. */
 void irr_maint_end(irr_maintenance_t *m)
 {
     m->op = IRR_MAINT_OP_NONE;
@@ -62,6 +77,7 @@ void irr_maint_end(irr_maintenance_t *m)
     m->op_limit_ul = 0;
 }
 
+/** @brief Reconcile a refill and clear the empty-tank fault above 5% capacity. */
 bool irr_tank_refill(irr_maintenance_t *m, uint64_t refill_ul)
 {
     uint64_t space = m->capacity_ul - m->available_ul;
@@ -76,6 +92,7 @@ bool irr_tank_refill(irr_maintenance_t *m, uint64_t refill_ul)
     return true;
 }
 
+/** @brief Reset selected service counters; lifetime volume is always retained. */
 void irr_maint_reset_counters(irr_maintenance_t *m, bool reset_cycles,
                               bool reset_runtime)
 {
@@ -89,6 +106,7 @@ void irr_maint_reset_counters(irr_maintenance_t *m, bool reset_cycles,
     /* lifetime_volume_ul is retained. */
 }
 
+/** @brief Enter ready-for-power-off only after both stop and flush completed. */
 bool irr_maint_ready_poweroff(irr_maintenance_t *m, bool stop_done,
                               bool flush_done)
 {
@@ -98,6 +116,7 @@ bool irr_maint_ready_poweroff(irr_maintenance_t *m, bool stop_done,
     return m->ready_for_power_off;
 }
 
+/** @brief Record consumed water, updating cumulative and available volume. */
 void irr_maint_record_consumption(irr_maintenance_t *m, uint64_t volume_ul)
 {
     m->lifetime_consumed_ul = u64_sat_add(m->lifetime_consumed_ul, volume_ul);

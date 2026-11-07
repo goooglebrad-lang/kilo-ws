@@ -1,5 +1,27 @@
-# SC88 — Load a standalone program then disconnect: disconnect/loading alone
-# never enables AUTO; explicit enable is required before AUTO authority.
+# SC088 - Standalone handover
+#
+# Summary: Load a standalone program then disconnect: disconnect/loading
+# alone ...
+# Setup: fixture `default`, seed 46, duration 300 ms.
+#
+# Stimulus:
+#   at 0 ms: sa.load (recur=daily, hour=6, minute=0, window_minutes=30,
+#     volume_ul=5000)
+#   at 50 ms: sa.mode (mode=auto)
+#   at 100 ms: sa.readback (match=1)
+#   at 150 ms: sa.mode (mode=auto)
+#   at 200 ms: sa.enable
+#   at 250 ms: sa.mode (mode=auto)
+#
+# Expectation:
+#   finally: sa.valid eq 1
+#   finally: sa.enabled eq 1
+#   finally: sa.mode eq 1
+#   finally: sa.mode_rejected eq 2
+#
+# Cross-reference: SC088; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC088
 config: default

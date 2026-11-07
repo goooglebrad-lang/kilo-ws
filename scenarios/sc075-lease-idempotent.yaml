@@ -1,5 +1,22 @@
-# SC75 — Lost replies while renewals reach the device: duplicate lease
-# renewals are idempotent and never extend output.
+# SC075 - Lease idempotent
+#
+# Summary: Lost replies while renewals reach the device: duplicate lease renewals
+# are idempotent and do not extend the lease twice.
+# Setup: fixture `default`, seed 67, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: lease.init
+#   at 0 ms: lease.renew (value=7)
+#   at 50 ms: lease.renew (value=7)
+#   at 100 ms: lease.renew (value=8)
+#
+# Expectation:
+#   finally: lease.renew_count eq 2
+#   finally: lease.duplicate_renew eq 1
+#
+# Cross-reference: SC075; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC075
 config: default

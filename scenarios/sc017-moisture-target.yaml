@@ -1,4 +1,28 @@
-# SC017 — Target reached after soak: the campaign terminates, no further dose.
+# SC017 - Moisture target
+#
+# Summary: Target reached after soak: the campaign terminates, no further
+# dose.
+# Setup: fixture `default`, seed 37, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: moist.init (volume_ul=5000, daily_cap_ul=15000,
+#     max_sample_age_us=1000000, campaign_cap_ul=15000, max_campaign_doses=3,
+#     dry_threshold=300, wet_threshold=600, soak_minutes=0 # component target-
+#     state fixture; elapsed soak is unit-tested)
+#   at 0 ms: moist.window (window=1)
+#   at 0 ms: moist.reading (reading=100, quality=2)
+#   at 0 ms: clock.set (epoch=0)
+#   at 50 ms: moist.record
+#   at 100 ms: clock.set (epoch=1800)
+#   at 50 ms: moist.reading (reading=700, quality=2)
+#
+# Expectation:
+#   finally: moist.state eq 2
+#   finally: moist.dose_now eq 0
+#
+# Cross-reference: SC017; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC017
 config: default

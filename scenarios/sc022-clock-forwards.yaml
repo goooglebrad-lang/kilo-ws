@@ -1,5 +1,23 @@
-# SC022 — Clock jumps forward: missed occurrences are skipped and counted, not
-# replayed.
+# SC022 - Clock forwards
+#
+# Summary: Clock jumps forward: missed occurrences are skipped and counted,
+# not ...
+# Setup: fixture `default`, seed 35, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=daily, hour=6, minute=0, window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767247800)
+#   at 50 ms: sched.claim
+#   at 100 ms: clock.set (epoch=1767507000)
+#   at 150 ms: sched.advance
+#
+# Expectation:
+#   finally: sched.missed_count eq 2
+#   finally: sched.due eq 1
+#
+# Cross-reference: SC022; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC022
 config: default

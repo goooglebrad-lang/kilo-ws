@@ -1,4 +1,51 @@
-# SC08 — 32 VCs present: unique deterministic bindings with no duplicates.
+# SC008 - 32 VC discovery
+#
+# Summary: 32 VCs present: unique deterministic bindings with no duplicates.
+# Setup: fixture `default`, seed 66, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: disc.add (value=1)
+#   at 0 ms: disc.add (value=2)
+#   at 0 ms: disc.add (value=3)
+#   at 0 ms: disc.add (value=4)
+#   at 0 ms: disc.add (value=5)
+#   at 0 ms: disc.add (value=6)
+#   at 0 ms: disc.add (value=7)
+#   at 0 ms: disc.add (value=8)
+#   at 0 ms: disc.add (value=9)
+#   at 0 ms: disc.add (value=10)
+#   at 0 ms: disc.add (value=11)
+#   at 0 ms: disc.add (value=12)
+#   at 0 ms: disc.add (value=13)
+#   at 0 ms: disc.add (value=14)
+#   at 0 ms: disc.add (value=15)
+#   at 0 ms: disc.add (value=16)
+#   at 0 ms: disc.add (value=17)
+#   at 0 ms: disc.add (value=18)
+#   at 0 ms: disc.add (value=19)
+#   at 0 ms: disc.add (value=20)
+#   at 0 ms: disc.add (value=21)
+#   at 0 ms: disc.add (value=22)
+#   at 0 ms: disc.add (value=23)
+#   at 0 ms: disc.add (value=24)
+#   at 0 ms: disc.add (value=25)
+#   at 0 ms: disc.add (value=26)
+#   at 0 ms: disc.add (value=27)
+#   at 0 ms: disc.add (value=28)
+#   at 0 ms: disc.add (value=29)
+#   at 0 ms: disc.add (value=30)
+#   at 0 ms: disc.add (value=31)
+#   at 0 ms: disc.add (value=32)
+#   at 50 ms: disc.assign
+#
+# Expectation:
+#   finally: disc.status eq 0
+#   finally: disc.assigned eq 32
+#   finally: disc.duplicate_count eq 0
+#
+# Cross-reference: SC008; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC008
 config: default

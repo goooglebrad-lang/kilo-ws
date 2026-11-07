@@ -1,10 +1,13 @@
 #ifndef IRR_SIM_SCENARIO_RUNTIME_H
 #define IRR_SIM_SCENARIO_RUNTIME_H
 
-/*
- * Scenario runtime (host-only): drives the *real* controller cores against the
- * world model so a file-driven scenario exercises actual behavior rather than a
- * synthetic observation timeline.
+/**
+ * @file runtime.h
+ * @brief Scenario runtime (host-only).
+ *
+ * Drives the *real* controller cores against the world model so a file-driven
+ * scenario exercises actual behavior rather than a synthetic observation
+ * timeline.
  *
  * The runtime instantiates the PC, VC and (optionally) WC CCU controllers
  * declared by the fixture, feeds them the world state (tank, flow pulses) plus
@@ -54,55 +57,105 @@ extern "C" {
 
 namespace irr {
 
+/**
+ * @brief Runtime state for one scenario execution.
+ *
+ * Instantiates the fixture's controllers and world model, applies timed
+ * actions, advances virtual time and records named observations.
+ */
 class ScenarioRuntime {
 public:
+    /**
+     * @brief Per-VC controller instance and its input-signal overrides.
+     */
     struct VcInstance {
-        std::string id;
-        irr_vc_t vc;
-        irr_vc_outputs_t out{};
-        bool feedback_supported = false;
-        bool open_feedback = false;
-        bool closed_feedback = false;
-        bool coil_ok = true;
-        bool supply_ok = true;
-        bool sensor_valid = true;
+        std::string id;                /**< device id from the fixture */
+        irr_vc_t vc;                   /**< VC controller state */
+        irr_vc_outputs_t out{};        /**< last VC outputs */
+        bool feedback_supported = false; /**< input: feedback sensing available */
+        bool open_feedback = false;    /**< input: open feedback asserted */
+        bool closed_feedback = false;  /**< input: closed feedback asserted */
+        bool coil_ok = true;           /**< input: coil health */
+        bool supply_ok = true;         /**< input: supply voltage health */
+        bool sensor_valid = true;      /**< input: sensor validity */
     };
 
-    /* Build controllers + world from the fixture. Returns false with error(). */
+    /**
+     * @brief Build controllers and world from the fixture.
+     * @param cfg  Parsed configuration fixture.
+     * @return     true after initialisation (the current implementation has no
+     *             failure path).
+     */
     bool init(const Config &cfg);
 
-    /* Apply a timed action at the current virtual time. */
+    /**
+     * @brief Apply a timed action at the current virtual time.
+     * @param a       Action to apply.
+     * @return        true when applied (some actions are accepted as no-ops
+     *                when their controller is absent); false with @ref error()
+     *                set when the action is rejected.
+     */
     bool apply(const Action &action);
 
-    /* Advance controllers and physics by dt_us (bounded, e.g. 1 ms). */
+    /**
+     * @brief Advance controllers and physics by @p dt_us.
+     * @param dt_us  Virtual step in microseconds (bounded, e.g. 1 ms).
+     */
     void step(int64_t dt_us);
 
-    /* Read the last-recorded value of a named observation. */
+    /**
+     * @brief Read the last-recorded value of a named observation.
+     * @param name   Observation name.
+     * @param value  Receives the value when the observation is recorded.
+     * @return       true when @p name has a recorded value.
+     */
     bool observation(const std::string &name, int64_t &value) const;
 
-    /* True when `name` is an observation this runtime records. */
+    /**
+     * @brief Test whether @p name is an observation this runtime records.
+     * @param name  Observation name.
+     * @return      true when the name is known.
+     */
     static bool knownObservation(const std::string &name);
 
-    /* True when `name` is a settable input signal for the `set` action. */
+    /**
+     * @brief Test whether @p name is a settable input signal.
+     * @param name  Signal name.
+     * @return      true when the name may be used by the `set` action.
+     */
     static bool knownSignal(const std::string &name);
 
+    /**
+     * @brief Last error recorded by @ref init or @ref apply.
+     * @return    Error text; empty when no error is pending.
+     */
     const std::string &error() const { return error_; }
+
+    /**
+     * @brief Whether the fixture declared a PC device.
+     * @return    true when a PC controller was initialised.
+     */
     bool hasPc() const { return has_pc_; }
+
+    /**
+     * @brief Current virtual time.
+     * @return    Monotonic virtual time in microseconds.
+     */
     int64_t nowUs() const { return now_us_; }
 
 private:
-    void buildPcInputs(irr_pc_inputs_t &in);
-    void stepVc(VcInstance &vc);
-    void stepWc();
-    void stepControl();
-    void stepLoop();
-    void applyWcCommand(const irr::wc::WcCommand &cmd);
-    irr::wc::WateringCoordinator::Feedback buildWcFeedback();
-    VcInstance *findVc(const std::string &id);
-    uint32_t serialOf(const std::string &id, bool *found = nullptr) const;
-    void recordObservations();
-    bool setSignal(const std::string &name, int64_t value);
-    void ensureSupervisor();
+    void buildPcInputs(irr_pc_inputs_t &in); /**< Build PC inputs from overrides and world state. */
+    void stepVc(VcInstance &vc);             /**< Step one VC controller. */
+    void stepWc();                           /**< Step the WC watering coordinator. */
+    void stepControl();                      /**< Update scheduler/moisture observations. */
+    void stepLoop();                         /**< Step the end-to-end watering loop. */
+    void applyWcCommand(const irr::wc::WcCommand &cmd); /**< Apply a WC command to the cores. */
+    irr::wc::WateringCoordinator::Feedback buildWcFeedback(); /**< Collect delivery feedback. */
+    VcInstance *findVc(const std::string &id); /**< Find a VC instance by id. */
+    uint32_t serialOf(const std::string &id, bool *found = nullptr) const; /**< Map a device id to its serial. */
+    void recordObservations();               /**< Record controller/world outputs as observations. */
+    bool setSignal(const std::string &name, int64_t value); /**< Apply an input-signal override. */
+    void ensureSupervisor();                 /**< Lazily create the commissioning supervisor. */
 
     Config cfg_;
     std::string error_;
@@ -141,6 +194,13 @@ private:
     int64_t last_moist_dose_ul_ = 0;
 
     /* Scenario moisture source (single configured reading, harness-only). */
+    /**
+     * @brief Supply the configured moisture telemetry sample.
+     * @param ctx        ScenarioRuntime instance.
+     * @param vc_serial  Requesting sensor serial.
+     * @param now_us     Current virtual time (unused).
+     * @param out        Receives the telemetry sample.
+     */
     static void moistureSample(void *ctx, uint32_t vc_serial, irr_time_us now_us,
                                irr_telemetry_t *out);
 

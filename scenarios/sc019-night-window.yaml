@@ -1,5 +1,20 @@
-# SC019 — Night window crossing midnight: 00:15 on Jan 2 is still inside
-# Jan 1's 23:30 + 60 min window.
+# SC019 - Night window
+#
+# Summary: A night window that crosses midnight: 00:15 is still inside the previous
+# day's 23:30 window, so the occurrence is due.
+# Setup: fixture `default`, seed 33, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=daily, hour=23, minute=30, window_minutes=60)
+#   at 0 ms: clock.set (epoch=1767312900)
+#
+# Expectation:
+#   finally: sched.due eq 1
+#   finally: sched.occ_epoch eq 1767310200
+#
+# Cross-reference: SC019; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC019
 config: default

@@ -84,6 +84,49 @@ when STL headers are needed, and compile with
 
 All are fetched via `FetchContent` on first configure.
 
+## 8. Prerequisites
+
+Host build and tests:
+
+- Linux, CMake **3.20+**, a C11/C++17 compiler (GCC or Clang), Make or Ninja.
+- No network access is needed: Unity, yaml-cpp and FreeRTOS are vendored under
+  `third_party/` and consumed via `FETCHCONTENT_SOURCE_DIR_*` overrides.
+
+```sh
+# Debian/Ubuntu host toolchain
+sudo apt-get update
+sudo apt-get install -y cmake gcc g++ make
+
+# Optional: API documentation (see §9)
+sudo apt-get install -y doxygen graphviz
+```
+
+Cross-compiled targets additionally need the Arm GNU toolchain (resolved from
+`~/.local/arm-none-eabi-toolchain` first, then `/usr`) and the vendored Pico SDK
+under `third_party/pico-sdk` (tag 2.1.1 with `cyw43-driver` and `lwip`
+submodules initialized).
+
+## 9. Tooling and scripts
+
+| Tool / script | Purpose |
+| --- | --- |
+| `rebuild.sh [sim\|target]` | Clean configure + build (`sim` also runs CTest and the size summary); default `sim` |
+| `rebuild.doc.sh` | Configure/run the Doxygen `docs` target and print the HTML output path |
+| `start.sh` | Start the merged server (`sim_wc_server`) with persistence; opens WC (8080) and simulator (8081); `BIND`/`WC_PORT`/`SIM_PORT` env overrides |
+| `stop.sh` | Stop the merged server by PID/port |
+| `tools/minify.py` | Minify + gzip the Web UI asset trees into `build/host/{webui,testui}/*_dist/` (driven by the `webui_dist` CMake target; `IRR_WEBUI_MINIFY`) |
+| `cmake/size_check.cmake` | Post-build RAM/FLASH gate; fails a target when it overflows or RAM headroom < 20% |
+| `cmake/size_summary.cmake` | Reads `*.size.json` and prints the consolidated size report (`size-summary` target) |
+| `.github/workflows/ci.yml` | CI: install build tools, configure/build host Debug, run CTest, upload JUnit |
+
+CMake presets (`CMakePresets.json`): `sim` (host + firmware size gate) and
+`target` (cross-compiled firmware only). Typical flows:
+
+```sh
+./rebuild.sh                 # host build + tests + size gate
+./rebuild.sh target          # target firmware
+cmake --preset sim && cmake --build --preset sim && ctest --test-dir build/host --output-on-failure
+```
 
 ## S39 build notes
 

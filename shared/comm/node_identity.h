@@ -1,8 +1,10 @@
 #ifndef IRR_SHARED_COMM_NODE_IDENTITY_H
 #define IRR_SHARED_COMM_NODE_IDENTITY_H
 
-/*
- * Per-node RS-485 identity (serial + role + address) stored in local flash.
+/**
+ * @file node_identity.h
+ * @brief Per-node RS-485 identity (serial + role + address) stored in local
+ *        flash.
  *
  * Every PC/VC boots with a compile-time default identity and then, if a valid
  * record is present at a reserved flash offset, adopts the stored serial and
@@ -23,32 +25,57 @@
 extern "C" {
 #endif
 
-#define IRR_NODE_IDENTITY_MAGIC 0x4E444944u /* "NDID" */
+/** @brief Identity record magic ("NDID"). */
+#define IRR_NODE_IDENTITY_MAGIC 0x4E444944u
+/** @brief Encoded record size in bytes. */
 #define IRR_NODE_IDENTITY_SIZE 16u
-#define IRR_NODE_IDENTITY_REGION_SIZE 64u /* reserved flash region */
+/** @brief Reserved flash region size in bytes. */
+#define IRR_NODE_IDENTITY_REGION_SIZE 64u
 
+/** @brief Stored per-node identity record. */
 typedef struct {
-    uint32_t magic;
-    uint32_t serial;
-    uint8_t role;   /* irr_dev_role_t (VC=0, PC=1) */
-    uint8_t address;
-    uint8_t reserved[2];
-    uint32_t crc;   /* CRC24 over the preceding 12 bytes */
+    uint32_t magic;     /**< Identity magic. */
+    uint32_t serial;    /**< Device serial. */
+    uint8_t role;       /**< irr_dev_role_t (VC=0, PC=1). */
+    uint8_t address;    /**< RS-485 address. */
+    uint8_t reserved[2];/**< Padding. */
+    uint32_t crc;       /**< CRC-24 over the preceding 12 bytes. */
 } irr_node_identity_t;
 
-/* Fill a record with the magic + fields + integrity CRC. */
+/**
+ * @brief Fill a record with the magic, fields and integrity CRC.
+ * @param out      Record to fill.
+ * @param serial   Device serial.
+ * @param role     Device role.
+ * @param address  RS-485 address.
+ */
 void irr_node_identity_make(irr_node_identity_t *out, uint32_t serial,
                             uint8_t role, uint8_t address);
 
-/* Validate magic + CRC without touching media. */
+/**
+ * @brief Validate the magic and CRC without touching media.
+ * @param in  Record.
+ * @return    true when the record is intact.
+ */
 bool irr_node_identity_valid(const irr_node_identity_t *in);
 
-/* Read a record from flash at `offset`. Returns true when valid. */
+/**
+ * @brief Read and validate a record from flash.
+ * @param media   Backing media.
+ * @param offset  Record offset.
+ * @param out     Receives the record.
+ * @return        true when a valid record was read.
+ */
 bool irr_node_identity_load(const irr_media_t *media, uint32_t offset,
                             irr_node_identity_t *out);
 
-/* Write a record to flash at `offset` (erase + program for NOR). Returns true
- * on success. */
+/**
+ * @brief Write a record to flash (erase + program for NOR).
+ * @param media   Backing media.
+ * @param offset  Record offset.
+ * @param in      Record to write.
+ * @return        true on success.
+ */
 bool irr_node_identity_store(irr_media_t *media, uint32_t offset,
                              const irr_node_identity_t *in);
 

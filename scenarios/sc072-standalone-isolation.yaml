@@ -1,4 +1,23 @@
-# SC072 — Standalone PC without isolation locks out and requires manual intervention.
+# SC072 - Standalone isolation
+#
+# Summary: Standalone PC without isolation locks out and requires manual
+# intervention.
+# Setup: fixture `default`, seed 15, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: set (signal=standalone_mode, value=1)
+#   at 0 ms: set (signal=isolation_available, value=0)
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 10 (within 10000 ms)
+#   eventually_within: pc.needs_manual_intervention eq 1 (within 10000 ms)
+#   never: pc.dose_complete eq 1
+#
+# Cross-reference: SC072; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC072
 config: default

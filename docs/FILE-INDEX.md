@@ -5,13 +5,51 @@ Headers are the primary contract; `.c`/`.cpp` files implement them. This index
 mirrors the repository layout and is kept in sync by hand — when you add a file,
 add it here.
 
+## Directory map
+
+Every top-level folder with a one-line purpose. Detailed file-by-file entries
+follow below.
+
+| Directory | Purpose |
+| --- | --- |
+| `apps/` | Host executables (`sim_wc_server`, shared static-file serving) |
+| `build/` | Generated build trees (`host`, `target`, `sanitize`, `docs`); not committed |
+| `cmake/` | CMake helpers: warnings, Unity, target deps, size gate/summary, Arm toolchain |
+| `configs/` | YAML fixtures (`default`, `maximum`, `standalone`) and simulator topology JSON |
+| `controllers/` | Role application logic — PC/VC (C11), WC CCU/PSU (C++17), WC API |
+| `docs/` | As-built reference documents (architecture, modules, storage, API, testing, index) |
+| `docs/doxygen/` | Doxygen configuration for generated API docs |
+| `firmware/` | Cross-compiled target ELF definitions and linker regions |
+| `hal/` | Hardware abstraction: host adapters, MCU startup/drivers, FreeRTOS configs |
+| `plans/` | Planning and execution documents (canonical plan, gap/implementation plans) |
+| `requirements/` | Source requirements (`input_documents/`) and consolidated `gpt_requirements.md` |
+| `scenarios/` | Behavioral test scenarios (`sc*.yaml`) and timeline examples |
+| `shared/` | Portable C11 core: `comm`, `control`, `data`, `net` |
+| `sim/` | Host-only C++17 simulator (engine, world, scenario, api) |
+| `tests/` | Unit, integration and FreeRTOS RTOS tests |
+| `third_party/` | Vendored dependencies (Unity, yaml-cpp, FreeRTOS, Pico SDK, STM32G0 LL) |
+| `tools/` | Repository tooling (`minify.py` for the Web UI asset pipeline) |
+| `webui/` | Product WC Web UI static assets |
+| `testui/` | Simulator Web UI static assets |
+| `.github/` | CI workflow (`ci.yml`) |
+| `build/`, `.run/` | Generated/local runtime state (PID/log files); not committed |
+
+Root helper scripts: `rebuild.sh` (host/target build), `rebuild.doc.sh` (Doxygen
+docs), `start.sh` / `stop.sh` (merged WC + simulator server lifecycle).
+
 ## Top level
 
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Top-level build: host/sanitizer build, cross-compile early-return into `firmware/` |
-| `implementing.md` | Step-by-step implementation record (S01–S39) with gates and evidence |
 | `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
+| `docs/GUIDE.md` | Documentation hub: table of contents for `docs/` and `plans/` |
+| `docs/implementing.md` | Step-by-step implementation record (S01–S39) with gates and evidence |
+| `requirements/gpt_requirements.md` | Requirement analysis, decisions D01–D15, proposed GR requirements |
+| `docs/ARCHITECTURE.md`, `docs/SYSTEM-DESIGN.md`, `docs/MODULES.md`, `docs/STORAGE.md`, `docs/BUILD.md`, `docs/API.md`, `docs/TESTING.md` | As-built reference documents (see `docs/GUIDE.md`) |
+| `docs/capability-matrix.md`, `docs/resource-budgets.md`, `docs/memory-partitions.md`, `docs/blocked-features.md`, `docs/standalone-diagnostic-cli.md` | Hardware, budget, limitation and CLI registers |
+| `plans/lan-listen-plan.md`, `plans/documentation-plan.md` | LAN bind-address option; the documentation-system plan |
+| `rebuild.sh`, `rebuild.doc.sh`, `start.sh`, `stop.sh` | Build/test, Doxygen docs, and merged-server lifecycle scripts |
 
 ## `shared/comm/` — transport, codec, JSON, HTTP (C11, portable)
 
@@ -30,7 +68,9 @@ add it here.
 | `master_runtime.h/.c` | Portable master command loop (encode/queue + decode responses) | `irr_master_init/send/send_msg/receive` |
 | `bus_byte_link.h/.c` | `irr_byte_link_t` over the virtual `irr_bus_t` (host/sim) | `irr_bus_byte_link_init` |
 | `discovery.h/.c` | Bus discovery + address assignment | `irr_discovery_assign` |
-| `host_adapter.h/.c` | Host serial-adapter contract + virtual-bus adapter | `irr_virtual_adapter_init` |
+| `bus_service.h/.c` | Portable master-side bus service: one outstanding unicast transaction, class priority, bounded waits/retries, exact session/sequence/type correlation | `irr_bus_service_*` |
+| `node_identity.h/.c` | Per-node RS-485 identity (serial + role + address) persisted in local flash | `irr_node_identity_*` |
+| `pc_status_poll.h/.c` | Bounded PC_STATUS polling scheduler (one outstanding poll, session/sequence-correlated) | `irr_pc_status_poll_*` |
 | `wire_budget.h/.c` | Wire byte-budget computation | `irr_wire_budget_compute` |
 | `cli.h` | Standalone diagnostic CLI (header only) | — |
 
@@ -42,6 +82,8 @@ add it here.
 | `record.h/.c` | Explicit record encoding (magic/version/len/CRC24) | `irr_record_encode/decode`, `irr_record_encoded_size` |
 | `config_store.h/.c` | Two-slot torn-safe config commit | `irr_config_store_init/recover/commit/load` |
 | `config_service.h/.c` | GP-09 bounded typed config owner with required CAS, service IDs, disarmed recovery and explicit staging; product routing pending | `irr_config_service_init/recover/upsert/delete/snapshot`, `irr_config_zone_t`, `irr_config_snapshot_t` |
+| `layout_manifest.h/.c` | GP-10 immutable redundant region manifest with CAS refresh, hard incompatible fencing and explicit EMPTY provisioning | `irr_layout_store_init/recover/provision/refresh/find/readiness`, `irr_layout_region_t`, `irr_layout_snapshot_t` |
+| `media_region.h/.c` | GP-10 bounded borrowed view of one verified manifest region; pins generation/epoch/media identity and preserves storage physics | `irr_media_region_init/bind/valid/close` |
 | `revision.h/.c` | Config revision staging + unarmed fallback | `irr_revision_*` |
 | `append_log.h/.c` | Bounded linear append log | `irr_append_log_init/recover/append/read` |
 | `operation_store.h/.c` | Required identity/run guard, explicit provisioning, v2/v3 lifecycle and retained-history uncertainty; replay never restores ordinary authority | `irr_operation_store_require_identity/require_run_guard/provision_empty/open_run_guard/suspend_run`, `irr_operation_store_control_suspended`, lifecycle APIs |
@@ -150,7 +192,7 @@ add it here.
 
 | File | Purpose |
 | --- | --- |
-| `hal/host/socket.h/.c` | POSIX TCP socket adapter (host only) |
+| `hal/host/socket.h/.c` | POSIX TCP socket adapter (host only); configurable listener (`irr_socket_listen_addr`) + loopback connector |
 | `hal/include/byte_link.h` | `irr_byte_link_t` byte-link seam (UART/RS-485 vs virtual bus) |
 | `hal/include/uart_driver.h` | `irr_uart_driver_t` UART/RS-485 driver seam (DE, TX-busy, RX ring) |
 | `hal/include/hal.h` | Portable HAL seam: clock (`irr_hal_now_us`) + beat interval |
@@ -169,7 +211,7 @@ add it here.
 | `third_party/stm32g0/` | Vendored STM32G0 LL (USART/GPIO/RCC/DMA/PWR/UTILS) + CMSIS device/core headers |
 | `hal/mcu/{stm32g0,rp2350}/startup_*.c` | Target startup vectors |
 | `hal/mcu/mem.c`, `codec_exercise.h`, `link_exercise.h`, `node_exercise.h` | Skeleton self-check helpers (`irr_node_runtime_selfcheck`) |
-| `apps/sim_wc_server.cpp` | Merged WC (8080) + simulator (8081) HTTP server, single-threaded `select()` loop |
+| `apps/sim_wc_server.cpp` | Merged WC (8080) + simulator (8081) HTTP server, single-threaded `select()` loop; `--bind <addr>` listener |
 | `firmware/CMakeLists.txt` | Four target ELF definitions + linker regions |
 
 ## `tests/`
@@ -183,6 +225,8 @@ add it here.
 | `tests/unit/test_config_service.c` | Typed config CAS/no-op, stable-ID holes, scope preparation, binding/volume rules and all framed torn-write positions |
 | `tests/unit/test_config_apply.cpp` | Supported single-PC and explicit multi-PC/malformed/truncated topology refusal without partial watering plans |
 | `tests/unit/test_wc_config_faults.c` | White-box legacy settings/zone sync/readback fault fences without production fault-control endpoints |
+| `tests/unit/test_layout_manifest.c` | Manifest torn writes, malformed/conflicting copies, geometry, CAS/exhaustion, media identity and live incompatible-backup preservation |
+| `tests/unit/test_media_region.c` | Region binding/bounds, storage physics and error propagation, refresh/recovery rebind, reopen/reinit and journal-bounds fences |
 | `tests/rtos/` | FreeRTOS POSIX tests (`rtos_smoke`, `rtos_progress`, `rtos_overflow`, `rtos_stall`) |
 | `tests/CMakeLists.txt` | Test registration + `irr_add_*_test` helpers |
 

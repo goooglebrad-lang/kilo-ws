@@ -1,8 +1,8 @@
 # Module Reference
 
 Per-module reference for the portable core, controllers and simulator. For the
-quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
-`plans/STORAGE.md`.
+quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats use
+`docs/STORAGE.md`.
 
 ---
 
@@ -120,14 +120,21 @@ quick file/function lookup use `FILE-INDEX.md`; for the persistence formats use
 - `irr_bus_t` virtual bus with `add_node`, `send`, `step`, `inject_corruption`.
 - `irr_discovery_assign` resolves collisions and assigns addresses.
 
-### `host_adapter` / `wire_budget`
+### `bus_service` / `node_identity` / `pc_status_poll` / `wire_budget`
 
-- `irr_host_adapter_t` serial-adapter contract; `irr_virtual_adapter_init`.
+- `irr_bus_service_*` — master-side one-outstanding-transaction service with
+  class priority, bounded waits/pre-send retries, response turnaround, and exact
+  destination/source/session/sequence/type correlation. SAFETY requests preempt
+  lower-class work; a full queue is reported, never silently dropped.
+- `irr_node_identity_*` — per-node serial/role/address record in a reserved
+  flash region; a blank/corrupt record leaves compile-time defaults in effect.
+- `irr_pc_status_poll_*` — bounded PC_STATUS polling (one outstanding poll per
+  operation, correlated by session/sequence; exponential backoff).
 - `irr_wire_budget_compute` for bounded frame budgets.
 
 ---
 
-## `shared/data/` (persistence) — see also `plans/STORAGE.md`
+## `shared/data/` (persistence) — see also `docs/STORAGE.md`
 
 | Module | Role | Public API |
 | --- | --- | --- |

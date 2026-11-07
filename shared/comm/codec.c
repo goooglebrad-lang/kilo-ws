@@ -1,3 +1,8 @@
+/**
+ * @file codec.c
+ * @brief Implementation of the versioned packed binary codec (see codec.h).
+ */
+
 #include "shared/comm/codec.h"
 
 #include <string.h>
@@ -6,11 +11,13 @@
 
 /* ---- little-endian fixed-width helpers -------------------------------- */
 
+/** @brief Store an 8-bit value. */
 static void put_u8(uint8_t *p, uint8_t v)
 {
     p[0] = v;
 }
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFF);
@@ -19,11 +26,13 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
+/** @brief Store a little-endian signed 32-bit value. */
 static void put_i32(uint8_t *p, int32_t v)
 {
     put_u32(p, (uint32_t)v);
 }
 
+/** @brief Store a little-endian signed 64-bit value. */
 static void put_i64(uint8_t *p, int64_t v)
 {
     uint64_t u = (uint64_t)v;
@@ -32,6 +41,7 @@ static void put_i64(uint8_t *p, int64_t v)
     }
 }
 
+/** @brief Store a little-endian 64-bit value. */
 static void put_u64(uint8_t *p, uint64_t v)
 {
     for (int i = 0; i < 8; i++) {
@@ -39,22 +49,26 @@ static void put_u64(uint8_t *p, uint64_t v)
     }
 }
 
+/** @brief Load an 8-bit value. */
 static uint8_t get_u8(const uint8_t *p)
 {
     return p[0];
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/** @brief Load a little-endian signed 32-bit value. */
 static int32_t get_i32(const uint8_t *p)
 {
     return (int32_t)get_u32(p);
 }
 
+/** @brief Load a little-endian signed 64-bit value. */
 static int64_t get_i64(const uint8_t *p)
 {
     uint64_t u = 0;
@@ -64,6 +78,7 @@ static int64_t get_i64(const uint8_t *p)
     return (int64_t)u;
 }
 
+/** @brief Load a little-endian 64-bit value. */
 static uint64_t get_u64(const uint8_t *p)
 {
     uint64_t u = 0;
@@ -75,6 +90,7 @@ static uint64_t get_u64(const uint8_t *p)
 
 /* ---- byte budgets ------------------------------------------------------ */
 
+/** @brief Per-type payload byte budget (excluding header and CRC). */
 size_t irr_msg_payload_size(irr_msg_type_t type)
 {
     switch (type) {
@@ -109,6 +125,7 @@ size_t irr_msg_payload_size(irr_msg_type_t type)
     }
 }
 
+/** @brief Total encoded frame size for a type. */
 size_t irr_msg_packed_size(irr_msg_type_t type)
 {
     return IRR_CODEC_HEADER_SIZE + irr_msg_payload_size(type) + IRR_CODEC_CRC_SIZE;
@@ -116,6 +133,12 @@ size_t irr_msg_packed_size(irr_msg_type_t type)
 
 /* ---- encode ------------------------------------------------------------ */
 
+/**
+ * @brief Encode a type-specific payload.
+ * @param msg  Message.
+ * @param p    Destination payload buffer.
+ * @return     Payload bytes written.
+ */
 static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
 {
     switch (msg->type) {
@@ -177,6 +200,7 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
     }
 }
 
+/** @brief Encode a message into a buffer with header and CRC-24. */
 irr_codec_status_t irr_msg_pack(const irr_msg_t *msg, uint8_t *buf,
                                 size_t buf_size, size_t *out_len)
 {
@@ -207,6 +231,12 @@ irr_codec_status_t irr_msg_pack(const irr_msg_t *msg, uint8_t *buf,
 
 /* ---- decode ------------------------------------------------------------ */
 
+/**
+ * @brief Decode a type-specific payload.
+ * @param msg  Message whose type is set.
+ * @param p    Payload bytes.
+ * @return     @ref IRR_CODEC_OK or an error.
+ */
 static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
 {
     switch (msg->type) {
@@ -268,6 +298,7 @@ static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
     }
 }
 
+/** @brief Decode a byte-exact frame with version, length and CRC checks. */
 irr_codec_status_t irr_msg_unpack(const uint8_t *buf, size_t len, irr_msg_t *out)
 {
     if (len < IRR_CODEC_HEADER_SIZE + IRR_CODEC_CRC_SIZE) {

@@ -1,5 +1,20 @@
-# SC02 — Corrupt control frame: no actuation; the CRC error is detected and
-# the frame is rejected.
+# SC002 - Corrupt control frame
+#
+# Summary: Corrupt control frame: no actuation; the CRC error is detected
+# and ...
+# Setup: fixture `default`, seed 69, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: frame.pack (dst=1, src=0, session=1, seq=1)
+#   at 10 ms: frame.corrupt (value=2)
+#   at 20 ms: frame.unpack
+#
+# Expectation:
+#   finally: frame.unpack_status eq 3
+#
+# Cross-reference: SC002; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC002
 config: default

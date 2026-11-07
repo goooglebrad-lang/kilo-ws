@@ -1,9 +1,16 @@
+/**
+ * @file crc24.c
+ * @brief Implementation of the CRC-24/OpenPGP checksum (see crc24.h).
+ */
+
 #include "shared/comm/crc24.h"
 
+/** @brief CRC-24/OpenPGP generator polynomial. */
 #define IRR_CRC24_POLY 0x864CFBU
 #define IRR_CRC24_INIT 0xB704CEU
 #define IRR_CRC24_MASK 0xFFFFFFU
 
+/** @brief Compute the CRC-24/OpenPGP checksum of a byte buffer. */
 uint32_t irr_crc24(const uint8_t *data, size_t len)
 {
     uint32_t crc = IRR_CRC24_INIT;

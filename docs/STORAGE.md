@@ -1,19 +1,18 @@
 # Durable Storage
 
-The persistence stack is layered: a media model at the bottom, then explicit
-record/commit primitives, then high-level history/query/persist/update services.
+The persistence stack is layered:
+
+```mermaid
+flowchart TB
+  H["history / query / persist / update<br/>(high-level services)"]
+  C["config_store / config_service / layout_manifest<br/>media_region / revision / append_log<br/>(commit and recovery)"]
+  R["record (magic/version/len/CRC24)<br/>(explicit encoding)"]
+  M["media (NOR / FRAM / SD / MCU flash + fault injection)<br/>(byte model)"]
+  H --> C --> R --> M
+```
+
 All formats are little-endian unless noted. CRC is the atomic commit point — a
 torn write fails the CRC and leaves the previous generation valid.
-
-```
-history / query / persist / update        (high-level services)
-        |
-config_store / revision / append_log      (commit & recovery)
-        |
-record (magic/version/len/CRC)            (explicit encoding)
-        |
-media (NOR / FRAM / SD / MCU flash)       (byte model + fault injection)
-```
 
 ## 1. `media` — media kinds and fault injection
 

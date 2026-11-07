@@ -60,7 +60,7 @@ The portable on-wire loop (`shared/comm/{stream_parser,node_runtime,master_runti
 target image, and `pc`/`vc` `main.c` poll it through the `irr_uart_driver_t`
 seam. The STM32G0 LL driver + CMSIS device/core headers are vendored
 (`third_party/stm32g0/`), and a real polling USART driver
-(`hal/mcu/stm32g0/uart_driver_stm32g0.c`) is pin-muxed from `input_documents/`
+(`hal/mcu/stm32g0/uart_driver_stm32g0.c`) is pin-muxed from `requirements/input_documents/`
 (PC: USART1 PA9/PA10/PA12; VC: USART1 PA2/PA3/PA1). What remains is on-wire
 hardware verification: the driver is unverified on silicon, runs on HSI16
 (no PLL), and has no measured DE-turnaround timing.

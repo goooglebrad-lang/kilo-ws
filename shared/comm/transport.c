@@ -1,12 +1,24 @@
+/**
+ * @file transport.c
+ * @brief Implementation of the virtual byte-timed bus (see transport.h).
+ */
+
 #include "shared/comm/transport.h"
 
 #include <string.h>
 
+/** @brief Initialise an empty bus. */
 void irr_bus_init(irr_bus_t *bus)
 {
     memset(bus, 0, sizeof(*bus));
 }
 
+/**
+ * @brief Find a populated node slot by address.
+ * @param bus   Bus.
+ * @param addr  Node address.
+ * @return      Node pointer, or NULL when absent.
+ */
 static irr_bus_node_t *find_node(irr_bus_t *bus, irr_bus_addr_t addr)
 {
     for (uint8_t i = 0; i < bus->node_count; i++) {
@@ -17,6 +29,7 @@ static irr_bus_node_t *find_node(irr_bus_t *bus, irr_bus_addr_t addr)
     return NULL;
 }
 
+/** @brief Add a node at an address; returns its index or -1. */
 int irr_bus_add_node(irr_bus_t *bus, irr_bus_addr_t addr)
 {
     if (bus->node_count >= IRR_BUS_MAX_NODES) {
@@ -33,11 +46,13 @@ int irr_bus_add_node(irr_bus_t *bus, irr_bus_addr_t addr)
     return (int)idx;
 }
 
+/** @brief Look up a node by address. */
 irr_bus_node_t *irr_bus_node(irr_bus_t *bus, irr_bus_addr_t addr)
 {
     return find_node(bus, addr);
 }
 
+/** @brief Test whether no node is mid-transmission. */
 bool irr_bus_idle(const irr_bus_t *bus)
 {
     for (uint8_t i = 0; i < bus->node_count; i++) {
@@ -48,6 +63,7 @@ bool irr_bus_idle(const irr_bus_t *bus)
     return true;
 }
 
+/** @brief Queue a frame for transmission from one node. */
 bool irr_bus_send(irr_bus_t *bus, irr_bus_addr_t addr, const uint8_t *data,
                   uint8_t len)
 {
@@ -62,6 +78,7 @@ bool irr_bus_send(irr_bus_t *bus, irr_bus_addr_t addr, const uint8_t *data,
     return true;
 }
 
+/** @brief Abort an in-flight transmission (models a truncated frame). */
 void irr_bus_abort_tx(irr_bus_t *bus, irr_bus_addr_t addr)
 {
     irr_bus_node_t *n = find_node(bus, addr);
@@ -71,11 +88,17 @@ void irr_bus_abort_tx(irr_bus_t *bus, irr_bus_addr_t addr)
     }
 }
 
+/** @brief Inject a corrupt byte into the next single-transmitter slot. */
 void irr_bus_inject_corruption(irr_bus_t *bus)
 {
     bus->corrupt_next = true;
 }
 
+/**
+ * @brief Reset every non-transmitting listener at the start of a frame.
+ * @param bus     Bus.
+ * @param tx_idx  Transmitter node index to skip, or -1.
+ */
 static void reset_listeners(irr_bus_t *bus, int tx_idx)
 {
     for (uint8_t i = 0; i < bus->node_count; i++) {
@@ -89,6 +112,7 @@ static void reset_listeners(irr_bus_t *bus, int tx_idx)
     }
 }
 
+/** @brief Advance the bus by one byte slot, delivering or colliding bytes. */
 void irr_bus_step(irr_bus_t *bus)
 {
     /* Count active transmitters. */

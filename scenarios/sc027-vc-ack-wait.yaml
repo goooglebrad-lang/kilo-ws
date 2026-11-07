@@ -1,6 +1,21 @@
-# SC027 — VC-open ACK never arrives: the pump waits, never starts.
-# The VC is commissioned with position feedback but the mechanical open never
-# confirms, so the coordinator holds in AwaitVcAck and the PC never primes.
+# SC027 - VC ACK wait
+#
+# Summary: VC-open ACK never arrives: the pump waits, never starts.
+# Setup: fixture `default`, seed 22, duration 3000 ms.
+#
+# Stimulus:
+#   at 0 ms: set (signal=vc.vc1.feedback_supported, value=1)
+#   at 0 ms: set (signal=vc.vc1.open_feedback, value=0)
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#
+# Expectation:
+#   eventually_within: wc.phase eq 2 (within 2000 ms)
+#   never: pc.pump_on eq 1
+#
+# Cross-reference: SC027; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC027
 config: default

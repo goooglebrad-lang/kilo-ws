@@ -1,4 +1,20 @@
-# SC23 — RTC invalid: calendar watering is inhibited.
+# SC023 - Rtc invalid
+#
+# Summary: RTC invalid: calendar watering is inhibited.
+# Setup: fixture `default`, seed 41, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=daily, hour=6, minute=0, window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767247800)
+#   at 0 ms: clock.valid (value=0)
+#
+# Expectation:
+#   never: sched.due eq 1
+#   finally: sched.due eq 0
+#
+# Cross-reference: SC023; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC023
 config: default

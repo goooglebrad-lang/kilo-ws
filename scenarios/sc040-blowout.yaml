@@ -1,4 +1,21 @@
-# SC40 — Blow-out with air setup: bounded maintenance, no dose accounting.
+# SC040 - Blowout
+#
+# Summary: Blow-out with air setup: bounded maintenance, no dose accounting.
+# Setup: fixture `default`, seed 43, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: maint.init (capacity_ul=100000)
+#   at 0 ms: maint.begin (op=blowout, limit_ul=50000)
+#   at 50 ms: maint.apply (volume_ul=50000)
+#
+# Expectation:
+#   finally: maint.commissioned_ul eq 0
+#   finally: maint.lifetime_consumed_ul eq 0
+#   finally: maint.op_applied_ul eq 50000
+#
+# Cross-reference: SC040; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC040
 config: default

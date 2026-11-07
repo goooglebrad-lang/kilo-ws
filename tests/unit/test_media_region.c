@@ -159,6 +159,27 @@ static void test_parent_replacement_and_close_do_not_retarget_a_view(void)
     for (size_t i = 0; i < sizeof(replacement); ++i) TEST_ASSERT_EQUAL_HEX8(0xff, replacement[i]);
 }
 
+static void test_store_reinit_cannot_resurrect_a_stale_view(void)
+{
+    provision(IRR_MEDIA_FRAM, 1);
+    irr_media_region_t r;
+    irr_media_region_init(&r);
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_OK, irr_media_region_bind(&r, &layout, 10));
+    TEST_ASSERT_TRUE(irr_media_region_valid(&r));
+    /* Re-initializing the store while a view borrows it is forbidden. Even if a
+     * caller does it, a fresh verification epoch must not reproduce the pinned
+     * value, so the old view stays unavailable rather than silently retargeting. */
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_store_init(&layout, &media, 0, 512));
+    TEST_ASSERT_FALSE(irr_media_region_valid(&r));
+    uint8_t value = 1;
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_ERR_UNAVAILABLE, irr_media_write(&r.media, 0, &value, 1));
+    TEST_ASSERT_EQUAL_INT(IRR_LAYOUT_OK, irr_layout_recover(&layout, &workspace));
+    TEST_ASSERT_FALSE(irr_media_region_valid(&r));
+    irr_media_region_close(&r);
+    TEST_ASSERT_EQUAL_INT(IRR_MEDIA_OK, irr_media_region_bind(&r, &layout, 10));
+    TEST_ASSERT_TRUE(irr_media_region_valid(&r));
+}
+
 static void test_journal_append_cannot_escape_its_manifest_region(void)
 {
     provision(IRR_MEDIA_FRAM, 1);
@@ -191,6 +212,7 @@ int main(void)
     RUN_TEST(test_refresh_and_recovery_require_explicit_rebinding);
     RUN_TEST(test_ambiguous_write_fences_views_even_when_old_generation_recovers);
     RUN_TEST(test_parent_replacement_and_close_do_not_retarget_a_view);
+    RUN_TEST(test_store_reinit_cannot_resurrect_a_stale_view);
     RUN_TEST(test_journal_append_cannot_escape_its_manifest_region);
     return UNITY_END();
 }

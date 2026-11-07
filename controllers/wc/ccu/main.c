@@ -1,3 +1,13 @@
+/**
+ * @file main.c
+ * @brief WC/CCU firmware entry point (RP2350 / Pico 2 W).
+ *
+ * Runs the boot self-checks, commissions a provisional device inventory, and
+ * drives the watering loop over the RS-485 bus. PC_STATUS polling is
+ * intentionally disabled until a single-master transaction arbiter exists;
+ * unsolicited PC status is ignored (fail closed).
+ */
+
 /* WC/CCU firmware entry point (RP2350 / Pico 2 W).
  *
  * Links the full target stack — Pico SDK + cyw43 + lwIP + FreeRTOS — together
@@ -52,11 +62,17 @@ extern int irr_update_selfcheck(void);
 /* Config-from-flash seam: true when durable config was loaded and validated.
  * Provided by the flash driver at hardware bring-up; weak default fails open
  * (boot check 2 records failed). */
+/**
+ * @brief Config-from-flash seam; weakly defaults to "not loaded".
+ */
 __attribute__((weak)) bool irr_platform_config_load(void)
 {
     return false;
 }
 
+/**
+ * @brief Run the linked component self-checks.
+ */
 static void run_selfchecks(void)
 {
     (void)irr_codec_selfcheck();
@@ -71,12 +87,21 @@ static void run_selfchecks(void)
     (void)irr_update_selfcheck();
 }
 
+/**
+ * @brief Read the SDK monotonic hardware timer in microseconds.
+ * @return Current monotonic time in microseconds.
+ */
 static uint64_t ccu_now_us(void)
 {
     return time_us_64(); /* SDK monotonic hardware timer; no 32-bit RTOS tick wrap */
 }
 
 /* Serial -> bus address lookup against the commissioned inventory. */
+/**
+ * @brief Look up a serial's bus address.
+ * @param serial  Device serial.
+ * @return        Bus address, or 0 when unknown.
+ */
 static uint8_t addr_for(uint32_t serial)
 {
     return (uint8_t)irr_ccu_runtime_address(serial);
@@ -84,6 +109,13 @@ static uint8_t addr_for(uint32_t serial)
 
 /* Discovery learns inventory only. Discovery is not authorization to actuate;
  * arming requires a separate validated commissioning action. */
+/**
+ * @brief Discover responders and add them to the inventory.
+ *
+ * Discovery learns inventory only; it is not authorization to actuate.
+ *
+ * @param master  Bus master.
+ */
 static void discover_and_commission(irr_master_t *master)
 {
     uint32_t vc_dest = 1;
@@ -121,10 +153,14 @@ static void discover_and_commission(irr_master_t *master)
 /* ------------------------------------------------------------------------- */
 
 /* Published to the local-UI/diagnostics surface when one is wired. */
-static volatile uint32_t g_http_ready;   /* 0 = not wired/not connected */
-static volatile uint32_t g_psu_wired;    /* 0 = PSU UART not wired */
-static volatile uint32_t g_storage_ready;/* 0 = no durable medium attached */
+static volatile uint32_t g_http_ready;   /**< 0 = not wired/not connected */
+static volatile uint32_t g_psu_wired;    /**< 0 = PSU UART not wired */
+static volatile uint32_t g_storage_ready;/**< 0 = no durable medium attached */
 
+/**
+ * @brief Bus-master task: boot checks, discovery, and the watering tick loop.
+ * @param params  Unused.
+ */
 static void bus_master_task(__unused void *params)
 {
     (void)params;
@@ -278,6 +314,10 @@ static void bus_master_task(__unused void *params)
     }
 }
 
+/**
+ * @brief HTTP task placeholder; never advertises readiness.
+ * @param params  Unused.
+ */
 static void http_task(__unused void *params)
 {
     (void)params;
@@ -289,6 +329,10 @@ static void http_task(__unused void *params)
     }
 }
 
+/**
+ * @brief PSU task placeholder; exchanges nothing and never fabricates state.
+ * @param params  Unused.
+ */
 static void psu_task(__unused void *params)
 {
     (void)params;
@@ -300,6 +344,10 @@ static void psu_task(__unused void *params)
     }
 }
 
+/**
+ * @brief Storage task: publishes the live operation-store availability.
+ * @param params  Unused.
+ */
 static void storage_task(__unused void *params)
 {
     (void)params;
@@ -313,6 +361,9 @@ static void storage_task(__unused void *params)
     }
 }
 
+/**
+ * @brief FreeRTOS stack-overflow hook; traps by spinning forever.
+ */
 void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 {
     (void)xTask;
@@ -321,6 +372,9 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
     }
 }
 
+/**
+ * @brief Initialize the platform and start the CCU task set.
+ */
 int main(void)
 {
     stdio_init_all();

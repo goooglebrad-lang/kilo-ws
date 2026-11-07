@@ -1,14 +1,15 @@
 #ifndef IRR_SHARED_CONTROL_SCHEDULER_H
 #define IRR_SHARED_CONTROL_SCHEDULER_H
 
-/*
- * Recurrence scheduler (S13), shared C11 with explicit contexts.
+/**
+ * @file scheduler.h
+ * @brief Recurrence scheduler (S13), shared C11 with explicit contexts.
  *
  * Recurrence rules (daily / weekday mask / every-N-days anchored to a start /
- * monthly day-of-month) are evaluated against UTC civil time. Occurrences are claimed by their epoch
- * in memory; persistence and restoration are the caller's responsibility.
- * A backwards clock change cannot re-claim; a forwards jump skips (and counts)
- * missed occurrences rather than replaying them.
+ * monthly day-of-month) are evaluated against UTC civil time. Occurrences are
+ * claimed by their epoch in memory; persistence and restoration are the
+ * caller's responsibility. A backwards clock change cannot re-claim; a forward
+ * jump skips (and counts) missed occurrences rather than replaying them.
  *
  * Supported scheduler time domain: non-negative UTC epoch seconds (1970-01-01
  * onward). Negative epochs have no calendar contract here and are rejected by
@@ -25,85 +26,172 @@
 extern "C" {
 #endif
 
+/** @brief Recurrence rule kinds. */
 typedef enum {
-    IRR_RECUR_NONE = 0,
-    IRR_RECUR_DAILY = 1,
-    IRR_RECUR_WEEKLY = 2,
-    IRR_RECUR_N_DAYS = 3,
-    IRR_RECUR_MONTHLY = 4
+    IRR_RECUR_NONE = 0,    /**< No recurrence selected. */
+    IRR_RECUR_DAILY = 1,   /**< Every day at the configured time. */
+    IRR_RECUR_WEEKLY = 2,  /**< Selected weekdays at the configured time. */
+    IRR_RECUR_N_DAYS = 3,  /**< Every N days anchored to a start day. */
+    IRR_RECUR_MONTHLY = 4  /**< Monthly on a day-of-month. */
 } irr_recur_kind_t;
 
+/** @brief A recurrence rule. */
 typedef struct {
-    irr_recur_kind_t kind;
-    uint8_t weekday_mask;    /* WEEKLY: bit0=Monday .. bit6=Sunday */
-    uint16_t n_days;         /* N_DAYS: interval, >=1 */
-    uint8_t day_of_month;    /* MONTHLY: 1..31; > month length clamps to last day */
-    int64_t anchor_epoch;    /* N_DAYS: non-negative anchor day, no earlier fires */
-    uint8_t hour;            /* occurrence time-of-day (UTC), 0..23 */
-    uint8_t minute;          /* 0..59 */
-    uint16_t window_minutes; /* delivery window starting at hour:minute */
+    irr_recur_kind_t kind;   /**< Rule kind. */
+    uint8_t weekday_mask;    /**< WEEKLY: bit0=Monday .. bit6=Sunday. */
+    uint16_t n_days;         /**< N_DAYS: interval, >=1. */
+    uint8_t day_of_month;    /**< MONTHLY: 1..31; clamped to month length. */
+    int64_t anchor_epoch;    /**< N_DAYS: non-negative anchor day. */
+    uint8_t hour;            /**< Occurrence time-of-day (UTC), 0..23. */
+    uint8_t minute;          /**< Occurrence minute, 0..59. */
+    uint16_t window_minutes; /**< Delivery window starting at hour:minute. */
 } irr_recurrence_t;
 
-/* Civil <-> epoch (UTC) arithmetic. Only non-negative epoch seconds have a
- * scheduler contract; years before 1970 produce negative epochs outside it. */
+/**
+ * @brief Convert a UTC calendar to epoch seconds.
+ *
+ * Only non-negative epoch seconds have a scheduler contract; years before 1970
+ * produce negative epochs outside it.
+ *
+ * @param c  Calendar (UTC).
+ * @return   Epoch seconds.
+ */
 int64_t irr_calendar_to_epoch(const irr_calendar_t *c);
+
+/**
+ * @brief Convert epoch seconds to a UTC calendar.
+ * @param epoch  Epoch seconds.
+ * @param c      Receives the calendar.
+ */
 void irr_epoch_to_calendar(int64_t epoch, irr_calendar_t *c);
 
-/* Weekday index for a UTC epoch: 0=Monday .. 6=Sunday. */
+/**
+ * @brief Weekday index for a UTC epoch.
+ * @param epoch  Epoch seconds.
+ * @return       0=Monday .. 6=Sunday.
+ */
 int irr_epoch_weekday(int64_t epoch);
 
-/* Number of days in a proleptic-Gregorian month (month 1..12). */
+/**
+ * @brief Number of days in a proleptic-Gregorian month.
+ * @param year   Year.
+ * @param month  Month (1..12).
+ * @return       Day count.
+ */
 int irr_days_in_month(int year, int month);
 
-/* True when the recurrence fires on the day containing epoch. */
+/**
+ * @brief Test whether the recurrence fires on the day containing @p epoch.
+ * @param r      Recurrence rule.
+ * @param epoch  Epoch seconds.
+ * @return       true when the rule fires that day.
+ */
 bool irr_recur_matches_day(const irr_recurrence_t *r, int64_t epoch);
 
-/* Selected recurrence must have explicit valid time/window and basis fields.
+/**
+ * @brief Validate a selected recurrence.
+ *
+ * Selected recurrence must have explicit valid time/window and basis fields.
  * N-day anchors are nonnegative civil-day anchors; no occurrence predates that
- * day. Unused basis fields do not affect validity. NONE is not a selected rule. */
+ * day. Unused basis fields do not affect validity. NONE is not a selected rule.
+ *
+ * @param r  Recurrence rule.
+ * @return   true when selected and every used field is valid.
+ */
 bool irr_recurrence_valid(const irr_recurrence_t *r);
 
-/* Occurrence epoch (day at hour:minute UTC) for a matching day, or -1. */
+/**
+ * @brief Occurrence epoch (day at hour:minute UTC) for a matching day.
+ * @param r      Recurrence rule.
+ * @param epoch  Any epoch within the matching day.
+ * @return       Occurrence epoch, or -1 when the day does not match.
+ */
 int64_t irr_recur_occurrence_epoch(const irr_recurrence_t *r, int64_t epoch);
 
-/* Day slots evaluated by one advance call (values below 3 are raised to 3 so
- * resumable progress is always possible). Large forward jumps resume from
- * scanned_through_epoch on later control ticks instead of being clamped. */
+/**
+ * @brief Day slots evaluated by one advance call.
+ *
+ * Values below 3 are raised to 3 so resumable progress is always possible.
+ * Large forward jumps resume from scanned_through_epoch on later control ticks
+ * instead of being clamped.
+ */
 #ifndef IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE
 #define IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE 64
 #endif
 
+/** @brief Scheduler state for one recurrence rule. */
 typedef struct {
-    irr_recurrence_t rule;
-    int64_t last_claimed_epoch;   /* -1 = nothing claimed yet */
-    int64_t scanned_through_epoch; /* -1 = nothing scanned yet (incremental watermark) */
-    int64_t pending_claim_epoch;  /* -1 = none; restored claim ahead of the scan */
-    uint32_t missed_count;
-    bool scan_incomplete;          /* a bounded advance still has work pending */
+    irr_recurrence_t rule;         /**< Active rule. */
+    int64_t last_claimed_epoch;    /**< -1 = nothing claimed yet. */
+    int64_t scanned_through_epoch; /**< -1 = nothing scanned yet. */
+    int64_t pending_claim_epoch;   /**< -1 = none; restored claim ahead of scan. */
+    uint32_t missed_count;         /**< Occurrences missed unclaimed. */
+    bool scan_incomplete;          /**< A bounded advance still has work pending. */
 } irr_scheduler_t;
 
+/**
+ * @brief Initialise a scheduler for a rule.
+ * @param s     Scheduler.
+ * @param rule  Recurrence rule.
+ */
 void irr_scheduler_init(irr_scheduler_t *s, const irr_recurrence_t *rule);
 
-/* Restore a persisted claim (e.g. after reboot). Watermarks only move forward;
- * repeated or stale restores never rewind counters. */
+/**
+ * @brief Restore a persisted claim (e.g. after reboot).
+ *
+ * Watermarks only move forward; repeated or stale restores never rewind
+ * counters.
+ *
+ * @param s                   Scheduler.
+ * @param last_claimed_epoch  Last claimed occurrence, or -1 for none.
+ */
 void irr_scheduler_restore(irr_scheduler_t *s, int64_t last_claimed_epoch);
 
-/* Advance to now, counting occurrences whose window closed unclaimed. */
+/**
+ * @brief Advance to now, counting occurrences whose window closed unclaimed.
+ * @param s          Scheduler.
+ * @param now_epoch  Current epoch seconds.
+ */
 void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch);
 
-/* Earliest open or future eligible window. Read-only, bounded work. False for
- * NULL scheduler, negative time, invalid rule, no representable result/close,
- * or a partial scan queried ahead of its frontier. Outputs (which may be
- * NULL) are unchanged on false. Windows closed at the scan frontier are
- * already missed; a deferred claim excludes only its exact occurrence. */
+/**
+ * @brief Earliest open or future eligible window.
+ *
+ * Read-only, bounded work. False for a NULL scheduler, negative time, invalid
+ * rule, no representable result/close, or a partial scan queried ahead of its
+ * frontier. Outputs (which may be NULL) are unchanged on false. Windows closed
+ * at the scan frontier are already missed; a deferred claim excludes only its
+ * exact occurrence.
+ *
+ * @param s                Scheduler.
+ * @param from_epoch       Earliest epoch to consider.
+ * @param occurrence_epoch Receives the occurrence epoch.
+ * @param window_close     Receives the window close epoch.
+ * @return                 true when an eligible window exists.
+ */
 bool irr_scheduler_next(const irr_scheduler_t *s, int64_t from_epoch,
                         int64_t *occurrence_epoch, int64_t *window_close);
 
-/* Is an unclaimed occurrence due now? Uses the same eligibility as next. */
+/**
+ * @brief Test whether an unclaimed occurrence is due now.
+ *
+ * Uses the same eligibility as @ref irr_scheduler_next.
+ *
+ * @param s                Scheduler.
+ * @param now_epoch        Current epoch seconds.
+ * @param occurrence_epoch Receives the occurrence epoch.
+ * @param window_close     Receives the window close epoch.
+ * @return                 true when an occurrence is due and unclaimed.
+ */
 bool irr_scheduler_due(const irr_scheduler_t *s, int64_t now_epoch,
                        int64_t *occurrence_epoch, int64_t *window_close);
 
-/* Claim an occurrence. Returns false when the epoch is stale/duplicate. */
+/**
+ * @brief Claim an occurrence.
+ * @param s                Scheduler.
+ * @param occurrence_epoch Occurrence epoch to claim.
+ * @return                 false when the epoch is stale or already claimed.
+ */
 bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch);
 
 #ifdef __cplusplus

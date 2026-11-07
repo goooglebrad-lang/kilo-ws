@@ -1,15 +1,34 @@
+/**
+ * @file config_service.c
+ * @brief Implementation of the durable zone-configuration owner (see
+ *        config_service.h).
+ */
+
 #include "shared/data/config_service.h"
 
 #include <string.h>
 
+/** @brief Configuration payload size. */
 #define SIZE IRR_CONFIG_SERVICE_PAYLOAD_SIZE
 _Static_assert(SIZE <= IRR_JOURNAL_MAX_PAYLOAD, "configuration fits journal");
 
+/**
+ * @brief Store a little-endian fixed-width unsigned value.
+ * @param p  Destination.
+ * @param v  Value.
+ * @param n  Byte width.
+ */
 static void put(uint8_t *p, uint64_t v, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) p[i] = (uint8_t)(v >> (8u * i));
 }
 
+/**
+ * @brief Load a little-endian fixed-width unsigned value.
+ * @param p  Source.
+ * @param n  Byte width.
+ * @return   Value.
+ */
 static uint64_t get(const uint8_t *p, unsigned n)
 {
     uint64_t v = 0;
@@ -17,6 +36,12 @@ static uint64_t get(const uint8_t *p, unsigned n)
     return v;
 }
 
+/**
+ * @brief Index of a zone by ID.
+ * @param s   Snapshot.
+ * @param id  Zone ID.
+ * @return    Index, or -1 when absent.
+ */
 static int index_of(const irr_config_snapshot_t *s, uint64_t id)
 {
     for (uint32_t i = 0; i < s->count; ++i)
@@ -24,6 +49,12 @@ static int index_of(const irr_config_snapshot_t *s, uint64_t id)
     return -1;
 }
 
+/**
+ * @brief Test whether two zones claim conflicting hydraulic bindings.
+ * @param a  First zone.
+ * @param b  Second zone.
+ * @return   true when the bindings conflict.
+ */
 static bool binding_conflict(const irr_config_zone_t *a, const irr_config_zone_t *b)
 {
     if (a->vc_serial != 0u && a->vc_serial == b->vc_serial) return true;
@@ -31,8 +62,13 @@ static bool binding_conflict(const irr_config_zone_t *a, const irr_config_zone_t
         (a->vc_serial == 0u || b->vc_serial == 0u || a->network != b->network);
 }
 
-/* Normalize unused fields, so padding and irrelevant policy data have no
- * bearing on equality or the durable representation. */
+/**
+ * @brief Normalize unused fields so they have no bearing on equality or storage.
+ *
+ * @param in  Input zone.
+ * @param z   Receives the normalized zone.
+ * @return    false when the zone is invalid or inconsistent.
+ */
 static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
 {
     if (in == NULL || in->id == 0u || in->id == UINT64_MAX ||
@@ -73,8 +109,17 @@ static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
     return true;
 }
 
-/* V1: header 8, id/revision 16, bindings 12, dose 8, recurrence 17,
- * moisture 44, runtime/volume ceiling 16. Moisture dose is reconstructed. */
+/**
+ * @brief Encode a zone configuration record.
+ *
+ * V1: header 8, id/revision 16, bindings 12, dose 8, recurrence 17, moisture
+ * 44, runtime/volume ceiling 16. Moisture dose is reconstructed.
+ *
+ * @param p    Destination payload.
+ * @param z    Zone.
+ * @param rev  Record revision.
+ * @param del  Encode a tombstone.
+ */
 static void encode(uint8_t *p, const irr_config_zone_t *z, uint64_t rev, bool del)
 {
     memset(p, 0, SIZE); p[0] = 1; p[1] = del ? 1u : 0u;
@@ -99,6 +144,15 @@ static void encode(uint8_t *p, const irr_config_zone_t *z, uint64_t rev, bool de
     put(p + 105, (uint64_t)z->max_runtime_us, 8); put(p + 113, z->volume_limit_ul, 8);
 }
 
+/**
+ * @brief Decode and canonically validate a zone configuration record.
+ * @param p    Payload bytes.
+ * @param len  Payload length.
+ * @param z    Receives the zone.
+ * @param rev  Receives the revision.
+ * @param del  Receives the tombstone flag.
+ * @return     true when the record is valid and canonical.
+ */
 static bool decode(const uint8_t *p, uint8_t len, irr_config_zone_t *z, uint64_t *rev, bool *del)
 {
     if (len != SIZE || p[0] != 1u || p[1] > 1u || p[7] != 0u ||
@@ -131,6 +185,7 @@ static bool decode(const uint8_t *p, uint8_t len, irr_config_zone_t *z, uint64_t
     return memcmp(p, canonical, SIZE) == 0;
 }
 
+/** @brief Initialise the configuration service. */
 void irr_config_service_init(irr_config_service_t *s, irr_media_t *media,
                              uint32_t base, uint32_t size, irr_config_validate_fn validate,
                              irr_config_prepare_fn prepare, void *ctx)
@@ -141,6 +196,7 @@ void irr_config_service_init(irr_config_service_t *s, irr_media_t *media,
     s->validate = validate; s->prepare = prepare; s->ctx = ctx;
 }
 
+/** @brief Replay the journal into a caller-owned staging snapshot. */
 irr_config_status_t irr_config_service_recover(irr_config_service_t *s,
                                                irr_config_snapshot_t *staging)
 {
@@ -187,12 +243,14 @@ irr_config_status_t irr_config_service_recover(irr_config_service_t *s,
     return IRR_CONFIG_OK;
 }
 
+/** @brief Copy the current snapshot. */
 bool irr_config_service_snapshot(const irr_config_service_t *s, irr_config_snapshot_t *out)
 {
     if (s == NULL || out == NULL || !s->snapshot.valid) return false;
     *out = s->snapshot; return true;
 }
 
+/** @brief Prepare, append and revision-bump one durable mutation. */
 static irr_config_status_t commit(irr_config_service_t *s, const irr_config_zone_t *old,
                                   const irr_config_zone_t *z, bool del)
 {
@@ -211,6 +269,7 @@ static irr_config_status_t commit(irr_config_service_t *s, const irr_config_zone
     return IRR_CONFIG_OK;
 }
 
+/** @brief Create or update a zone configuration under revision CAS. */
 irr_config_status_t irr_config_service_upsert(irr_config_service_t *s, const irr_config_zone_t *input,
     uint64_t expected, uint64_t *out_id, uint64_t *out_revision)
 {
@@ -242,6 +301,7 @@ irr_config_status_t irr_config_service_upsert(irr_config_service_t *s, const irr
     return IRR_CONFIG_OK;
 }
 
+/** @brief Delete a zone configuration under revision CAS. */
 irr_config_status_t irr_config_service_delete(irr_config_service_t *s, uint64_t id,
                                                uint64_t expected, uint64_t *out_revision)
 {

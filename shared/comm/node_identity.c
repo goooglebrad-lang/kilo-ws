@@ -1,9 +1,16 @@
+/**
+ * @file node_identity.c
+ * @brief Implementation of the stored per-node identity record (see
+ *        node_identity.h).
+ */
+
 #include "shared/comm/node_identity.h"
 
 #include <string.h>
 
 #include "shared/comm/crc24.h"
 
+/** @brief Fill a record with the magic, fields and integrity CRC. */
 void irr_node_identity_make(irr_node_identity_t *out, uint32_t serial,
                             uint8_t role, uint8_t address)
 {
@@ -15,6 +22,7 @@ void irr_node_identity_make(irr_node_identity_t *out, uint32_t serial,
     out->crc = irr_crc24((const uint8_t *)out, 12u);
 }
 
+/** @brief Validate the magic and CRC without touching media. */
 bool irr_node_identity_valid(const irr_node_identity_t *in)
 {
     uint32_t crc;
@@ -26,6 +34,7 @@ bool irr_node_identity_valid(const irr_node_identity_t *in)
     return crc == in->crc;
 }
 
+/** @brief Read and validate a record from flash. */
 bool irr_node_identity_load(const irr_media_t *media, uint32_t offset,
                             irr_node_identity_t *out)
 {
@@ -39,6 +48,7 @@ bool irr_node_identity_load(const irr_media_t *media, uint32_t offset,
     return irr_node_identity_valid(out);
 }
 
+/** @brief Write a record to flash (erase + program for NOR). */
 bool irr_node_identity_store(irr_media_t *media, uint32_t offset,
                              const irr_node_identity_t *in)
 {

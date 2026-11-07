@@ -1,24 +1,33 @@
+/**
+ * @file zone.c
+ * @brief Implementation of zone/scope identity validation (see zone.h).
+ */
+
 #include "shared/control/zone.h"
 
 #include <stddef.h>
 
+/** @brief Test whether an ID is a non-zero commissioned zone ID. */
 bool irr_zone_id_valid(irr_zone_id_t id)
 {
     return id != IRR_ZONE_ID_NONE;
 }
 
+/** @brief Test whether a scope is a defined level. */
 bool irr_scope_valid(irr_scope_t scope)
 {
     return scope == IRR_SCOPE_SYSTEM || scope == IRR_SCOPE_PC ||
            scope == IRR_SCOPE_LINE || scope == IRR_SCOPE_ZONE;
 }
 
+/** @brief Test whether a network type is defined. */
 bool irr_network_type_valid(irr_network_type_t type)
 {
     return type == IRR_NETWORK_NONE || type == IRR_NETWORK_PYRAMID ||
            type == IRR_NETWORK_TRUNK;
 }
 
+/** @brief Validate a zone identity including scope-specific bindings. */
 bool irr_zone_identity_valid(const irr_zone_identity_t *z)
 {
     if (z == NULL) {
@@ -42,6 +51,7 @@ bool irr_zone_identity_valid(const irr_zone_identity_t *z)
     return true;
 }
 
+/** @brief Target self-check for zone identity validation. */
 int irr_zone_selfcheck(void)
 {
     irr_zone_identity_t z;

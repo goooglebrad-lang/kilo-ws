@@ -1,3 +1,8 @@
+/**
+ * @file flash_identity_stm32g0.c
+ * @brief STM32G0 node-identity flash media (read-only).
+ */
+
 #include "shared/comm/node_identity.h"
 
 #include <stdbool.h>
@@ -18,6 +23,10 @@
 static irr_media_t g_identity_media;
 static bool g_identity_ready = false;
 
+/**
+ * @brief Return the flash media covering the node-identity record region.
+ * @note The media points at memory-mapped flash; the firmware only reads it.
+ */
 const irr_media_t *irr_platform_flash_media(void)
 {
     if (!g_identity_ready) {

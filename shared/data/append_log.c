@@ -1,9 +1,15 @@
+/**
+ * @file append_log.c
+ * @brief Implementation of the bounded append log (see append_log.h).
+ */
+
 #include "shared/data/append_log.h"
 
 #include <string.h>
 
 #include "shared/comm/crc24.h"
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFF);
@@ -12,17 +18,25 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/**
+ * @brief Media offset of a log slot.
+ * @param log   Log.
+ * @param slot  Slot index.
+ * @return      Byte offset.
+ */
 static uint32_t entry_off(const irr_append_log_t *log, uint32_t slot)
 {
     return log->base_off + slot * IRR_LOG_ENTRY_SIZE;
 }
 
+/** @brief Bind an append log to a media region. */
 void irr_append_log_init(irr_append_log_t *log, irr_media_t *media,
                          uint32_t base_off, uint32_t slot_count)
 {
@@ -34,6 +48,12 @@ void irr_append_log_init(irr_append_log_t *log, irr_media_t *media,
     log->count = 0;
 }
 
+/**
+ * @brief Decode and CRC-check one log entry.
+ * @param buf  Encoded entry.
+ * @param out  Receives the entry.
+ * @return     0 on success, -1 when invalid.
+ */
 static int decode_entry(const uint8_t *buf, irr_log_entry_t *out)
 {
     uint32_t expected = ((uint32_t)buf[14] << 16) |
@@ -53,6 +73,7 @@ static int decode_entry(const uint8_t *buf, irr_log_entry_t *out)
     return 0;
 }
 
+/** @brief Scan the log, retaining the leading contiguous valid run. */
 uint32_t irr_append_log_recover(irr_append_log_t *log)
 {
     uint8_t buf[IRR_LOG_ENTRY_SIZE];
@@ -76,6 +97,7 @@ uint32_t irr_append_log_recover(irr_append_log_t *log)
     return count;
 }
 
+/** @brief Append an entry with erase, write and CRC framing. */
 int irr_append_log_append(irr_append_log_t *log, uint8_t kind, const uint8_t *data,
                           uint8_t len)
 {
@@ -113,6 +135,7 @@ int irr_append_log_append(irr_append_log_t *log, uint8_t kind, const uint8_t *da
     return 0;
 }
 
+/** @brief Read and validate the index-th entry (0-based). */
 int irr_append_log_read(const irr_append_log_t *log, uint32_t index,
                         irr_log_entry_t *out)
 {

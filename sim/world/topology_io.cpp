@@ -1,3 +1,9 @@
+/**
+ * @file topology_io.cpp
+ * @brief Implementation of topology JSON (de)serialization and fixture I/O
+ *        (see topology_io.h).
+ */
+
 #include "sim/world/topology_io.h"
 
 #include <cstdio>
@@ -11,6 +17,7 @@ namespace {
 
 /* ---- shared helpers --------------------------------------------------- */
 
+/** @brief Set an optional diagnostic string and return false. */
 bool fail(std::string *err, const char *msg)
 {
     if (err != nullptr) {
@@ -19,11 +26,15 @@ bool fail(std::string *err, const char *msg)
     return false;
 }
 
-/* Field writer that emits a leading comma for every key after the first. */
+/** @brief Field writer that emits a leading comma for every key after the first. */
 struct FieldWriter {
-    irr_json_writer_t *w;
-    bool first;
+    irr_json_writer_t *w; /**< Underlying JSON writer. */
+    bool first;           /**< true until the first key has been emitted. */
+    /** @brief Bind to a writer; the first key is treated as first. */
     explicit FieldWriter(irr_json_writer_t *writer) : w(writer), first(true) {}
+    /**
+     * @brief Emit a comma when needed, then the key.
+     */
     void key(const char *k)
     {
         if (!first) {
@@ -35,6 +46,8 @@ struct FieldWriter {
 };
 
 /* Strict field readers: reject duplicate keys and parse failures. */
+
+/** @brief Read an int64 field, rejecting duplicates and parse failures. */
 bool field_i64(irr_json_reader_t *r, bool *seen, int64_t *out, std::string *err)
 {
     if (*seen) {
@@ -47,6 +60,7 @@ bool field_i64(irr_json_reader_t *r, bool *seen, int64_t *out, std::string *err)
     return true;
 }
 
+/** @brief Read a boolean field, rejecting duplicates and parse failures. */
 bool field_bool(irr_json_reader_t *r, bool *seen, bool *out, std::string *err)
 {
     if (*seen) {
@@ -59,6 +73,7 @@ bool field_bool(irr_json_reader_t *r, bool *seen, bool *out, std::string *err)
     return true;
 }
 
+/** @brief Read a string field, rejecting duplicates and parse failures. */
 bool field_str(irr_json_reader_t *r, bool *seen, char *out, size_t out_size,
                std::string *err)
 {
@@ -74,6 +89,7 @@ bool field_str(irr_json_reader_t *r, bool *seen, char *out, size_t out_size,
 
 /* ---- writer ----------------------------------------------------------- */
 
+/** @brief Write a WC object. */
 void write_wc(irr_json_writer_t *w, const WcState &wc)
 {
     irr_json_w_obj_begin(w);
@@ -125,6 +141,7 @@ void write_wc(irr_json_writer_t *w, const WcState &wc)
     irr_json_w_obj_end(w);
 }
 
+/** @brief Write a VC object. */
 void write_vc(irr_json_writer_t *w, const VcState &vc)
 {
     irr_json_w_obj_begin(w);
@@ -162,6 +179,7 @@ void write_vc(irr_json_writer_t *w, const VcState &vc)
     irr_json_w_obj_end(w);
 }
 
+/** @brief Map a network type to its wire string. */
 const char *network_type_str(NetworkType t)
 {
     switch (t) {
@@ -175,6 +193,7 @@ const char *network_type_str(NetworkType t)
     }
 }
 
+/** @brief Parse a wire network-type string into a NetworkType. */
 bool parse_network_type(const char *s, NetworkType *out)
 {
     if (strcmp(s, "line") == 0) {
@@ -192,6 +211,7 @@ bool parse_network_type(const char *s, NetworkType *out)
     return false;
 }
 
+/** @brief Write a line object including its VC array. */
 void write_line(irr_json_writer_t *w, const LineState &line)
 {
     irr_json_w_obj_begin(w);
@@ -216,6 +236,7 @@ void write_line(irr_json_writer_t *w, const LineState &line)
     irr_json_w_obj_end(w);
 }
 
+/** @brief Write a PC object including its line array. */
 void write_pc(irr_json_writer_t *w, const PcState &pc)
 {
     irr_json_w_obj_begin(w);
@@ -266,6 +287,7 @@ void write_pc(irr_json_writer_t *w, const PcState &pc)
     irr_json_w_obj_end(w);
 }
 
+/** @brief Render the whole topology through a bounded writer. */
 size_t write_into(const SimTopology &topo, char *buf, size_t cap)
 {
     if (cap == 0) {
@@ -300,6 +322,7 @@ size_t write_into(const SimTopology &topo, char *buf, size_t cap)
 
 /* ---- reader (strict) -------------------------------------------------- */
 
+/** @brief Strictly read the WC fault object. */
 bool read_wc_faults(irr_json_reader_t *r, WcState *wc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -329,6 +352,7 @@ bool read_wc_faults(irr_json_reader_t *r, WcState *wc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the WC datetime object with range checks. */
 bool read_datetime(irr_json_reader_t *r, WcState *wc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -381,6 +405,7 @@ bool read_datetime(irr_json_reader_t *r, WcState *wc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the WC schedule object with range checks. */
 bool read_schedule(irr_json_reader_t *r, WcState *wc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -412,6 +437,7 @@ bool read_schedule(irr_json_reader_t *r, WcState *wc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read a WC object. */
 bool read_wc(irr_json_reader_t *r, WcState *wc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -462,6 +488,7 @@ bool read_wc(irr_json_reader_t *r, WcState *wc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the VC fault object. */
 bool read_vc_faults(irr_json_reader_t *r, VcState *vc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -494,6 +521,7 @@ bool read_vc_faults(irr_json_reader_t *r, VcState *vc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read a VC object. */
 bool read_vc(irr_json_reader_t *r, VcState *vc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -553,6 +581,7 @@ bool read_vc(irr_json_reader_t *r, VcState *vc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the VC array, enforcing bounds and contiguity. */
 bool read_vcs(irr_json_reader_t *r, LineState *line, std::string *err)
 {
     if (!irr_json_begin_array(r)) {
@@ -577,6 +606,7 @@ bool read_vcs(irr_json_reader_t *r, LineState *line, std::string *err)
     return true;
 }
 
+/** @brief Strictly read a line object. */
 bool read_line(irr_json_reader_t *r, LineState *line, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -622,6 +652,7 @@ bool read_line(irr_json_reader_t *r, LineState *line, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the line array, enforcing exactly four lines. */
 bool read_lines(irr_json_reader_t *r, PcState *pc, std::string *err)
 {
     if (!irr_json_begin_array(r)) {
@@ -649,6 +680,7 @@ bool read_lines(irr_json_reader_t *r, PcState *pc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the PC fault object. */
 bool read_pc_faults(irr_json_reader_t *r, PcState *pc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -686,6 +718,7 @@ bool read_pc_faults(irr_json_reader_t *r, PcState *pc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read a PC object. */
 bool read_pc(irr_json_reader_t *r, PcState *pc, std::string *err)
 {
     if (!irr_json_begin_object(r)) {
@@ -750,6 +783,7 @@ bool read_pc(irr_json_reader_t *r, PcState *pc, std::string *err)
     return true;
 }
 
+/** @brief Strictly read the PC array, enforcing bounds and contiguity. */
 bool read_pcs(irr_json_reader_t *r, SimTopology *topo, std::string *err)
 {
     if (!irr_json_begin_array(r)) {
@@ -779,11 +813,18 @@ bool read_pcs(irr_json_reader_t *r, SimTopology *topo, std::string *err)
 
 } /* namespace */
 
+/**
+ * @brief Serialize a complete topology into a bounded buffer.
+ *              overflow.
+ */
 size_t serializeTopology(const SimTopology &topo, char *buf, size_t cap)
 {
     return write_into(topo, buf, cap);
 }
 
+/**
+ * @brief Serialize a single WC object.
+ */
 size_t serializeWc(const WcState &wc, char *buf, size_t cap)
 {
     if (cap == 0) {
@@ -800,6 +841,9 @@ size_t serializeWc(const WcState &wc, char *buf, size_t cap)
     return w.len;
 }
 
+/**
+ * @brief Serialize a single PC object.
+ */
 size_t serializePc(const PcState &pc, char *buf, size_t cap)
 {
     if (cap == 0) {
@@ -816,6 +860,9 @@ size_t serializePc(const PcState &pc, char *buf, size_t cap)
     return w.len;
 }
 
+/**
+ * @brief Serialize a single line object.
+ */
 size_t serializeLine(const LineState &line, char *buf, size_t cap)
 {
     if (cap == 0) {
@@ -832,6 +879,9 @@ size_t serializeLine(const LineState &line, char *buf, size_t cap)
     return w.len;
 }
 
+/**
+ * @brief Serialize a single VC object.
+ */
 size_t serializeVc(const VcState &vc, char *buf, size_t cap)
 {
     if (cap == 0) {
@@ -848,6 +898,9 @@ size_t serializeVc(const VcState &vc, char *buf, size_t cap)
     return w.len;
 }
 
+/**
+ * @brief Parse a complete serialized topology.
+ */
 bool deserializeTopology(const char *json, size_t len, SimTopology *out,
                          std::string *err)
 {
@@ -896,6 +949,9 @@ bool deserializeTopology(const char *json, size_t len, SimTopology *out,
     return true;
 }
 
+/**
+ * @brief Load a topology from a fixture file.
+ */
 bool loadTopologyFile(SimTopology &topo, const std::string &path,
                       std::string *err)
 {
@@ -919,6 +975,9 @@ bool loadTopologyFile(SimTopology &topo, const std::string &path,
     return true;
 }
 
+/**
+ * @brief Save a topology to a fixture file.
+ */
 bool saveTopologyFile(const SimTopology &topo, const std::string &path,
                       std::string *err)
 {

@@ -1,5 +1,22 @@
-# SC073 — PC-only communication loss mid-delivery: WC aborts, VC closes, and the
-# PC stops locally (permit/deadline) without WC renewal.
+# SC073 - PC loss
+#
+# Summary: PC-only communication loss mid-delivery: WC aborts, VC closes,
+# and the ...
+# Setup: fixture `default`, seed 23, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 1000 ms: wc.link (device=pc, up=0)
+#
+# Expectation:
+#   eventually_within: wc.aborted eq 1 (within 12000 ms)
+#   eventually_within: pc.terminal_stopped eq 1 (within 12000 ms)
+#   finally: vc.vc1.valve_energized eq 0
+#
+# Cross-reference: SC073; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC073
 config: default

@@ -6,7 +6,7 @@ input documents; items marked **UNVERIFIED** await schematic confirmation and do
 not change the fixed parts.
 
 > GP-01 baseline (2026-11-04, revision `e73a765`). Decisions D01-D15 from
-> `gpt_requirements.md` are recorded as **adopted**; the commissioning register
+> `requirements/gpt_requirements.md` are recorded as **adopted**; the commissioning register
 > CP-01..CP-20 from the same document is owned below. No value marked
 > UNVERIFIED/UNKNOWN may be used as a safe default.
 
@@ -27,7 +27,7 @@ irrigation bus budget (PC + 32 VCs, excluding master/broadcast sentinels).
 | Decision | Adopted policy |
 | --- | --- |
 | D01 authority | Persist `WC_CONTROLLED` or `STANDALONE`; uncommissioned/invalid boots unarmed; diagnostics read-only. |
-| D02 self-test | Four domains: power/electronics, sensors, communications, hydraulics; minimal/medium/maximum as in `gpt_requirements.md`. |
+| D02 self-test | Four domains: power/electronics, sensors, communications, hydraulics; minimal/medium/maximum as in `requirements/gpt_requirements.md`. |
 | D03 moisture source | Only a commissioned soil-sensor binding governs moisture mode; PC air humidity is not a substitute. |
 | D04 rail map | PC=PWR1, VC=PWR2 (pending wiring verification before enabling rail controls). |
 | D05 pressure/pins | Verified interfaces/pins only; unresolved = measurement unavailable; dual-pressure only if both channels accessible. |

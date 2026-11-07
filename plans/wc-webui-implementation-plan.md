@@ -1,6 +1,6 @@
 # WC (TIS/FIS) Web UI — Detailed Implementation Plan
 
-Status: **implemented** (see `implementing.md` S30). This is the execution
+Status: **implemented** (see `docs/implementing.md` S30). This is the execution
 companion to `plans/wc-webui-gap-plan.md` (the gap analysis + requirement trace).
 Read that document first for the "why"; this one gives the "how" — exact files,
 types, routes, data flow and validation per task, ordered so each task builds on
@@ -296,7 +296,7 @@ New/extended tests to add per task (see each task's Validation):
 
 Constraint: all new sim/bridge code must remain **host-only** — verify no
 `Rs485Network`/new-route symbols appear in any target ELF (same gate as S28/S29,
-`implementing.md`).
+`docs/implementing.md`).
 
 ---
 

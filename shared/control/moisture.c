@@ -1,7 +1,13 @@
+/**
+ * @file moisture.c
+ * @brief Implementation of the bounded moisture campaign (see moisture.h).
+ */
+
 #include "shared/control/moisture.h"
 
 #include <string.h>
 
+/** @brief Validate every configuration field and their relationships. */
 bool irr_moisture_config_valid(const irr_moisture_config_t *cfg)
 {
     return cfg != NULL && cfg->dose_ul > 0u && cfg->daily_cap_ul != UINT64_MAX &&
@@ -14,6 +20,13 @@ bool irr_moisture_config_valid(const irr_moisture_config_t *cfg)
         cfg->max_campaign_doses != UINT32_MAX;
 }
 
+/**
+ * @brief Test whether a moisture sample is fresh, valid and past warm-up.
+ * @param m      Campaign context.
+ * @param t      Telemetry sample.
+ * @param now_us Current monotonic instant.
+ * @return       true when the sample may drive a decision.
+ */
 static bool moisture_valid(const irr_moisture_t *m, const irr_telemetry_t *t, irr_time_us now_us)
 {
     return t->quality == IRR_QUALITY_VALID && t->scale == 0 &&
@@ -24,11 +37,18 @@ static bool moisture_valid(const irr_moisture_t *m, const irr_telemetry_t *t, ir
           t->timestamp_us - m->warmup_started_us >= m->warmup_duration_us));
 }
 
+/**
+ * @brief Test whether the supplied instant is valid and monotonic.
+ * @param m      Campaign context.
+ * @param now_us Instant to check.
+ * @return       true when the instant may be used.
+ */
 static bool time_valid(const irr_moisture_t *m, irr_time_us now_us)
 {
     return now_us >= 0 && now_us != IRR_TIME_NEVER && now_us >= m->last_now_us;
 }
 
+/** @brief Initialise a campaign; an invalid configuration starts inhibited. */
 void irr_moisture_init(irr_moisture_t *m, const irr_moisture_config_t *cfg)
 {
     if (m == NULL) return;
@@ -41,6 +61,7 @@ void irr_moisture_init(irr_moisture_t *m, const irr_moisture_config_t *cfg)
     m->recovery_open = true;
 }
 
+/** @brief Restore validated aggregate evidence on a freshly initialised context. */
 bool irr_moisture_restore(irr_moisture_t *m, const irr_moisture_recovery_t *e,
                           irr_time_us now_us)
 {
@@ -87,6 +108,7 @@ bool irr_moisture_restore(irr_moisture_t *m, const irr_moisture_recovery_t *e,
     return true;
 }
 
+/** @brief Apply a new configuration, preserving longer pending timing bounds. */
 bool irr_moisture_reconfigure(irr_moisture_t *m, const irr_moisture_config_t *cfg,
                               irr_time_us now_us)
 {
@@ -104,6 +126,7 @@ bool irr_moisture_reconfigure(irr_moisture_t *m, const irr_moisture_config_t *cf
     return true;
 }
 
+/** @brief Re-arm the campaign after target/limit termination. */
 bool irr_moisture_rearm(irr_moisture_t *m, irr_time_us now_us)
 {
     if (m == NULL || !irr_moisture_config_valid(&m->cfg) || !time_valid(m, now_us) ||
@@ -118,6 +141,7 @@ bool irr_moisture_rearm(irr_moisture_t *m, irr_time_us now_us)
     return true;
 }
 
+/** @brief Evaluate the campaign and decide whether a bounded dose is due. */
 void irr_moisture_update(irr_moisture_t *m, const irr_moisture_inputs_t *in,
                          irr_moisture_outputs_t *out)
 {
@@ -195,6 +219,7 @@ void irr_moisture_update(irr_moisture_t *m, const irr_moisture_inputs_t *in,
     }
 }
 
+/** @brief Record a released dose and enter the post-soak wait. */
 bool irr_moisture_record_dose(irr_moisture_t *m, uint64_t dose_ul,
                               irr_time_us now_us)
 {
@@ -220,6 +245,7 @@ bool irr_moisture_record_dose(irr_moisture_t *m, uint64_t dose_ul,
     return true;
 }
 
+/** @brief Defer soak and bucket aging while admitted work is live. */
 bool irr_moisture_hold(irr_moisture_t *m, irr_time_us now_us)
 {
     if (m == NULL || m->state != IRR_MOISTURE_AWAITING_SOAK || !time_valid(m, now_us))
@@ -231,6 +257,7 @@ bool irr_moisture_hold(irr_moisture_t *m, irr_time_us now_us)
     return true;
 }
 
+/** @brief Explicitly terminate an idle campaign as target reached. */
 void irr_moisture_reach_target(irr_moisture_t *m)
 {
     if (m != NULL && m->state == IRR_MOISTURE_IDLE) {
@@ -240,6 +267,7 @@ void irr_moisture_reach_target(irr_moisture_t *m)
 }
 
 /* Target self-check: dry sensor inside the window releases one dose. */
+/** @brief Target self-check: a dry sensor inside the window releases one dose. */
 int irr_moisture_selfcheck(void)
 {
     irr_moisture_config_t c;

@@ -1,7 +1,13 @@
+/**
+ * @file master_runtime.c
+ * @brief Implementation of the portable master runtime (see master_runtime.h).
+ */
+
 #include "shared/comm/master_runtime.h"
 
 #include <string.h>
 
+/** @brief Initialise a master runtime (session 1, sequence 0). */
 void irr_master_init(irr_master_t *m, const irr_byte_link_t *link,
                      irr_link_addr_t addr)
 {
@@ -13,6 +19,15 @@ void irr_master_init(irr_master_t *m, const irr_byte_link_t *link,
     irr_stream_parser_init(&m->parser, IRR_MASTER_IDLE_GAP);
 }
 
+/**
+ * @brief Pack and transmit one frame with an explicit session/sequence token.
+ * @param m        Master state.
+ * @param dst      Destination address.
+ * @param msg      Message.
+ * @param session  Session token.
+ * @param seq      Sequence token.
+ * @return         Transmission outcome.
+ */
 static irr_master_tx_result_t master_send_with_token(
     irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
     uint16_t session, uint16_t seq)
@@ -52,6 +67,7 @@ static irr_master_tx_result_t master_send_with_token(
     return accepted == 0u ? IRR_MASTER_TX_REJECTED : IRR_MASTER_TX_PARTIAL;
 }
 
+/** @brief Send with a freshly allocated token, reporting the outcome. */
 irr_master_tx_result_t irr_master_send_msg_token_status(
     irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
     uint16_t *session, uint16_t *seq)
@@ -77,6 +93,7 @@ irr_master_tx_result_t irr_master_send_msg_token_status(
     return IRR_MASTER_TX_OK;
 }
 
+/** @brief Send with a freshly allocated token; returns true only on TX_OK. */
 bool irr_master_send_msg_token(irr_master_t *m, irr_link_addr_t dst,
                                const irr_msg_t *msg, uint16_t *session,
                                uint16_t *seq)
@@ -85,6 +102,7 @@ bool irr_master_send_msg_token(irr_master_t *m, irr_link_addr_t dst,
            IRR_MASTER_TX_OK;
 }
 
+/** @brief Retransmit an existing token, reporting the outcome. */
 irr_master_tx_result_t irr_master_send_msg_token_exact_status(
     irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
     uint16_t session, uint16_t seq)
@@ -92,6 +110,7 @@ irr_master_tx_result_t irr_master_send_msg_token_exact_status(
     return master_send_with_token(m, dst, msg, session, seq);
 }
 
+/** @brief Retransmit an existing token; returns true only on TX_OK. */
 bool irr_master_send_msg_token_exact(irr_master_t *m, irr_link_addr_t dst,
                                      const irr_msg_t *msg, uint16_t session,
                                      uint16_t seq)
@@ -100,12 +119,14 @@ bool irr_master_send_msg_token_exact(irr_master_t *m, irr_link_addr_t dst,
            IRR_MASTER_TX_OK;
 }
 
+/** @brief Send an arbitrary message. */
 bool irr_master_send_msg(irr_master_t *m, irr_link_addr_t dst,
                          const irr_msg_t *msg)
 {
     return irr_master_send_msg_token(m, dst, msg, NULL, NULL);
 }
 
+/** @brief Send a payloadless message of the given type. */
 bool irr_master_send(irr_master_t *m, irr_link_addr_t dst, irr_msg_type_t type)
 {
     irr_msg_t msg;
@@ -115,6 +136,7 @@ bool irr_master_send(irr_master_t *m, irr_link_addr_t dst, irr_msg_type_t type)
     return irr_master_send_msg(m, dst, &msg);
 }
 
+/** @brief Send a payloadless message and report its token. */
 bool irr_master_send_token(irr_master_t *m, irr_link_addr_t dst,
                            irr_msg_type_t type, uint16_t *session,
                            uint16_t *seq)
@@ -126,11 +148,13 @@ bool irr_master_send_token(irr_master_t *m, irr_link_addr_t dst,
     return irr_master_send_msg_token(m, dst, &msg, session, seq);
 }
 
+/** @brief Receive and decode one message. */
 bool irr_master_receive(irr_master_t *m, irr_msg_t *out)
 {
     return irr_master_receive_meta(m, out, NULL);
 }
 
+/** @brief Receive one message and report its source address. */
 bool irr_master_receive_from(irr_master_t *m, irr_msg_t *out,
                              irr_link_addr_t *src)
 {
@@ -144,6 +168,7 @@ bool irr_master_receive_from(irr_master_t *m, irr_msg_t *out,
     return true;
 }
 
+/** @brief Receive one message with source/session/sequence metadata. */
 bool irr_master_receive_meta(irr_master_t *m, irr_msg_t *out,
                              irr_master_rx_meta_t *meta)
 {

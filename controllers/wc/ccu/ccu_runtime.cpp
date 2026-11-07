@@ -1,3 +1,8 @@
+/**
+ * @file ccu_runtime.cpp
+ * @brief Implementation of the CCU application runtime and its C bridge.
+ */
+
 #include "controllers/wc/ccu/ccu_runtime.h"
 #include <cstring>
 
@@ -7,6 +12,16 @@
 namespace irr {
 namespace wc {
 
+/**
+ * @brief True when two regions on the same media object overlap.
+ * @param a       First media object.
+ * @param a_base  First region base offset.
+ * @param a_size  First region size.
+ * @param b       Second media object.
+ * @param b_base  Second region base offset.
+ * @param b_size  Second region size.
+ * @return        true when the regions alias on the same medium.
+ */
 static bool regionsOverlap(irr_media_t *a, uint32_t a_base, uint32_t a_size,
                             irr_media_t *b, uint32_t b_base, uint32_t b_size)
 {
@@ -15,6 +30,9 @@ static bool regionsOverlap(irr_media_t *a, uint32_t a_base, uint32_t a_size,
            static_cast<uint64_t>(b_base) < static_cast<uint64_t>(a_base) + a_size;
 }
 
+/**
+ * @brief Construct the runtime, coordinators, clock and boot checks.
+ */
 CcuRuntime::CcuRuntime()
     : sup_(cc_), wc_(cc_, sup_), loop_(cc_, sup_, wc_)
 {
@@ -45,6 +63,9 @@ CcuRuntime::CcuRuntime()
     boot_.start();
 }
 
+/**
+ * @brief Publish the trusted durable storage identity.
+ */
 bool CcuRuntime::configureStorageIdentity(const irr_operation_store_identity_t &identity)
 {
     if (!irr_operation_store_identity_valid(&identity)) return false;
@@ -57,6 +78,9 @@ bool CcuRuntime::configureStorageIdentity(const irr_operation_store_identity_t &
     return true;
 }
 
+/**
+ * @brief Attach and recover the durable operation journal.
+ */
 bool CcuRuntime::configureOperationStore(irr_media_t *media, uint32_t base_off,
                                           uint32_t region_size,
                                           irr_time_us now_us)
@@ -160,6 +184,9 @@ bool CcuRuntime::configureOperationStore(irr_media_t *media, uint32_t base_off,
     return ready;
 }
 
+/**
+ * @brief Explicit first-run control enable intent.
+ */
 bool CcuRuntime::beginControlRun(irr_time_us now_us)
 {
     if (now_us < 0 || now_us == IRR_TIME_NEVER || run_revoked_ ||
@@ -171,6 +198,9 @@ bool CcuRuntime::beginControlRun(irr_time_us now_us)
     return true;
 }
 
+/**
+ * @brief True while recovery still has commands to attempt.
+ */
 bool CcuRuntime::recoveryCommandsPending() const
 {
     for (uint32_t i = 0; i < recovery_count_; ++i)
@@ -178,6 +208,9 @@ bool CcuRuntime::recoveryCommandsPending() const
     return false;
 }
 
+/**
+ * @brief True when a serial maps to a known, unique, correctly-roled address.
+ */
 bool CcuRuntime::recoveryAddressKnown(uint32_t serial, DeviceRole role) const
 {
     const DeviceRecord *device = cc_.find(serial);
@@ -191,6 +224,9 @@ bool CcuRuntime::recoveryAddressKnown(uint32_t serial, DeviceRole role) const
     return true;
 }
 
+/**
+ * @brief Publish a recovery target as the current command context.
+ */
 void CcuRuntime::recoveryContext(uint32_t index)
 {
     const RecoveryTarget &target = recovery_targets_[index];
@@ -208,6 +244,9 @@ void CcuRuntime::recoveryContext(uint32_t index)
     recovery_order_.pc_permit_us = 0; /* no permission to START/RENEW */
 }
 
+/**
+ * @brief Match a status message against recovery targets.
+ */
 bool CcuRuntime::noteRecoveryStatus(uint32_t address, uint8_t message_type,
                                     irr_operation_id_t operation_id, bool settled, bool fault)
 {
@@ -228,6 +267,9 @@ bool CcuRuntime::noteRecoveryStatus(uint32_t address, uint8_t message_type,
     return matched;
 }
 
+/**
+ * @brief Advance recovery STOP/CLOSE attempts for retained targets.
+ */
 WcCommand CcuRuntime::stepRecovery(irr_time_us now_us)
 {
     if (now_us < recovery_last_us_ || now_us == IRR_TIME_NEVER) now_us = recovery_last_us_;
@@ -283,11 +325,17 @@ WcCommand CcuRuntime::stepRecovery(irr_time_us now_us)
     return WcCommand{};
 }
 
+/**
+ * @brief Record one boot-integrity check result.
+ */
 void CcuRuntime::recordBootCheck(uint32_t id, bool pass, irr_time_us now_us)
 {
     boot_.recordResult(id, pass, now_us);
 }
 
+/**
+ * @brief Derive live storage/gate checks and finalize readiness.
+ */
 bool CcuRuntime::bootReady(irr_time_us now_us)
 {
     /* Derive the storage check from the live store rather than trusting a
@@ -300,6 +348,9 @@ bool CcuRuntime::bootReady(irr_time_us now_us)
     return boot_.finalize(now_us);
 }
 
+/**
+ * @brief Configure clock authority limits and fixed offset.
+ */
 bool CcuRuntime::configureClock(irr_time_us max_holdover_us, uint64_t max_error_us,
                                 int16_t fixed_offset_min)
 {
@@ -320,6 +371,9 @@ bool CcuRuntime::configureClock(irr_time_us max_holdover_us, uint64_t max_error_
     return true;
 }
 
+/**
+ * @brief Apply a UTC time sample from the given source.
+ */
 bool CcuRuntime::syncClock(irr_clock_source_t source, const irr_calendar_t &utc,
                            irr_time_us now_us, uint64_t error_us, uint64_t drift_ppm)
 {
@@ -334,6 +388,9 @@ bool CcuRuntime::syncClock(irr_clock_source_t source, const irr_calendar_t &utc,
     return true;
 }
 
+/**
+ * @brief Attach the optional clock checkpoint region once.
+ */
 bool CcuRuntime::configureClockStore(irr_media_t *media, uint32_t base_off,
                                      uint32_t region_size)
 {
@@ -348,6 +405,9 @@ bool CcuRuntime::configureClockStore(irr_media_t *media, uint32_t base_off,
     return irr_clock_store_recover(&clock_store_, &clock_, &has_checkpoint);
 }
 
+/**
+ * @brief Produce an owner-level clock snapshot.
+ */
 bool CcuRuntime::clockSnapshot(irr_time_us now_us, irr_clock_snapshot_t &out) const
 {
     irr_clock_snapshot_t snapshot;
@@ -361,6 +421,9 @@ bool CcuRuntime::clockSnapshot(irr_time_us now_us, irr_clock_snapshot_t &out) co
     return true;
 }
 
+/**
+ * @brief Record a platform reset and invalidate clock context.
+ */
 void CcuRuntime::noteReset(uint32_t boot_id, irr_clock_reset_reason_t reason)
 {
     /* An initial platform report on an unclaimed factory asset is not an
@@ -376,6 +439,9 @@ void CcuRuntime::noteReset(uint32_t boot_id, irr_clock_reset_reason_t reason)
         clock_store_.ready = false;
 }
 
+/**
+ * @brief Apply source/role/phase filtering and operation correlation.
+ */
 bool CcuRuntime::acceptsStatusFrom(uint32_t address, uint8_t message_type,
                                    irr_operation_id_t operation_id) const
 {
@@ -425,6 +491,9 @@ bool CcuRuntime::acceptsStatusFrom(uint32_t address, uint8_t message_type,
            device->address == address;
 }
 
+/**
+ * @brief Stop the operation identified by @p id.
+ */
 CcuRuntime::StopOperationResult
 CcuRuntime::stopOperation(irr_operation_id_t id, irr_time_us now_us)
 {
@@ -442,6 +511,9 @@ CcuRuntime::stopOperation(irr_operation_id_t id, irr_time_us now_us)
                         : StopOperationResult::QueuedCancelled;
 }
 
+/**
+ * @brief Request safety-wide STOP_ALL dispatch.
+ */
 void CcuRuntime::abortAll(irr_time_us now_us)
 {
     run_revoked_ = true;
@@ -450,6 +522,9 @@ void CcuRuntime::abortAll(irr_time_us now_us)
     wc_.abortAll(now_us);
 }
 
+/**
+ * @brief Advance the watering loop by one tick.
+ */
 WcCommand CcuRuntime::step(irr_time_us now_us,
                            const WateringCoordinator::Feedback &fb,
                            MoistureSampleFn moisture_fn, void *moisture_ctx)
@@ -481,16 +556,27 @@ WcCommand CcuRuntime::step(irr_time_us now_us,
 
 /* ---- C bridge: single static instance, no heap ---- */
 
+/* Single static runtime instance behind the C bridge. */
 static irr::wc::CcuRuntime g_ccu_runtime;
 
 /* Reject timestamps that cannot fit the signed monotonic domain. Safety STOP
  * uses the last valid instant instead of failing, so an invalid caller time
  * cannot suppress an abort or make a queued cancellation non-durable. */
+/**
+ * @brief True when a caller timestamp fits the signed monotonic domain.
+ * @param now_us  Caller timestamp.
+ * @return        true when representable.
+ */
 static bool ccu_bridge_time_valid(uint64_t now_us)
 {
     return now_us < (uint64_t)IRR_TIME_NEVER;
 }
 
+/**
+ * @brief Clamp a caller timestamp to the last valid monotonic instant.
+ * @param now_us  Caller timestamp.
+ * @return        Valid monotonic instant.
+ */
 static irr_time_us ccu_bridge_safe_now(uint64_t now_us)
 {
     return ccu_bridge_time_valid(now_us)
@@ -500,21 +586,33 @@ static irr_time_us ccu_bridge_safe_now(uint64_t now_us)
 
 extern "C" {
 
+/**
+ * @brief Opaque runtime instance pointer.
+ */
 void *irr_ccu_runtime_instance(void)
 {
     return &g_ccu_runtime;
 }
 
+/**
+ * @brief Record a boot-integrity check result.
+ */
 void irr_ccu_runtime_record_boot(uint32_t id, bool pass, uint64_t now_us)
 {
     g_ccu_runtime.recordBootCheck(id, pass, (irr_time_us)now_us);
 }
 
+/**
+ * @brief Finalize and report boot readiness.
+ */
 bool irr_ccu_runtime_boot_ready(uint64_t now_us)
 {
     return g_ccu_runtime.bootReady((irr_time_us)now_us);
 }
 
+/**
+ * @brief Request an operation-scoped stop.
+ */
 int irr_ccu_runtime_stop_operation(uint64_t operation_id, uint64_t now_us)
 {
     if (!ccu_bridge_time_valid(now_us)) {
@@ -533,6 +631,9 @@ int irr_ccu_runtime_stop_operation(uint64_t operation_id, uint64_t now_us)
     }
 }
 
+/**
+ * @brief Request safety-wide STOP_ALL, clamping invalid timestamps.
+ */
 void irr_ccu_runtime_abort_all(uint64_t now_us)
 {
     /* Safety path: an invalid timestamp is clamped, never treated as a reason
@@ -540,6 +641,9 @@ void irr_ccu_runtime_abort_all(uint64_t now_us)
     g_ccu_runtime.abortAll(ccu_bridge_safe_now(now_us));
 }
 
+/**
+ * @brief Add a discovered device to the inventory.
+ */
 int irr_ccu_runtime_add_device(uint32_t serial, int role, uint32_t address)
 {
     if (serial == 0 || (role != 0 && role != 1) ||
@@ -551,6 +655,9 @@ int irr_ccu_runtime_add_device(uint32_t serial, int role, uint32_t address)
     return g_ccu_runtime.commissioning().addDevice(serial, r, address) ? 1 : 0;
 }
 
+/**
+ * @brief Bind a device to a destination.
+ */
 int irr_ccu_runtime_bind_destination(uint32_t serial, int destination)
 {
     return g_ccu_runtime.commissioning().bindDestination(serial, destination)
@@ -558,23 +665,35 @@ int irr_ccu_runtime_bind_destination(uint32_t serial, int destination)
                : 0;
 }
 
+/**
+ * @brief Arm a commissioned device.
+ */
 int irr_ccu_runtime_arm(uint32_t serial)
 {
     return g_ccu_runtime.commissioning().arm(serial) ? 1 : 0;
 }
 
+/**
+ * @brief Report link state for a device.
+ */
 int irr_ccu_runtime_note_link(uint32_t serial, int up, uint64_t now_us)
 {
     g_ccu_runtime.supervisor().noteLink(serial, up != 0, (irr_time_us)now_us);
     return 1;
 }
 
+/**
+ * @brief Look up a commissioned device's bus address.
+ */
 uint32_t irr_ccu_runtime_address(uint32_t serial)
 {
     irr::wc::DeviceRecord *d = g_ccu_runtime.commissioning().find(serial);
     return (d != nullptr) ? d->address : 0u;
 }
 
+/**
+ * @brief Check whether a status message may be accepted.
+ */
 bool irr_ccu_runtime_accepts_status_from(uint32_t address, uint8_t message_type,
                                          uint64_t operation_id)
 {
@@ -582,12 +701,18 @@ bool irr_ccu_runtime_accepts_status_from(uint32_t address, uint8_t message_type,
         address, message_type, (irr_operation_id_t)operation_id);
 }
 
+/**
+ * @brief Configure clock authority limits and offset.
+ */
 bool irr_ccu_runtime_configure_clock(int64_t max_holdover_us, uint64_t max_error_us,
                                     int16_t fixed_offset_min)
 {
     return g_ccu_runtime.configureClock(max_holdover_us, max_error_us, fixed_offset_min);
 }
 
+/**
+ * @brief Apply a UTC time sample.
+ */
 bool irr_ccu_runtime_sync_clock(int source, const irr_calendar_t *utc,
                                uint64_t now_us, uint64_t error_us, uint64_t drift_ppm)
 {
@@ -600,6 +725,9 @@ bool irr_ccu_runtime_sync_clock(int source, const irr_calendar_t *utc,
                                   static_cast<irr_time_us>(now_us), error_us, drift_ppm);
 }
 
+/**
+ * @brief Record a platform reset.
+ */
 void irr_ccu_runtime_note_reset(uint32_t boot_id, int reason)
 {
     irr_clock_reset_reason_t reset = IRR_CLOCK_RST_UNKNOWN;
@@ -608,23 +736,35 @@ void irr_ccu_runtime_note_reset(uint32_t boot_id, int reason)
     g_ccu_runtime.noteReset(boot_id, reset);
 }
 
+/**
+ * @brief Produce an owner-level clock snapshot.
+ */
 bool irr_ccu_runtime_clock_snapshot(uint64_t now_us, irr_clock_snapshot_t *out)
 {
     return out != nullptr && ccu_bridge_time_valid(now_us) &&
            g_ccu_runtime.clockSnapshot(static_cast<irr_time_us>(now_us), *out);
 }
 
+/**
+ * @brief Attach the optional clock checkpoint region.
+ */
 bool irr_ccu_runtime_configure_clock_store(irr_media_t *media, uint32_t base_off,
                                            uint32_t region_size)
 {
     return g_ccu_runtime.configureClockStore(media, base_off, region_size);
 }
 
+/**
+ * @brief True when the clock store is attached and ready.
+ */
 bool irr_ccu_runtime_clock_store_ready(void)
 {
     return g_ccu_runtime.clockStoreReady();
 }
 
+/**
+ * @brief Attach the durable operation journal.
+ */
 bool irr_ccu_runtime_configure_operation_store(irr_media_t *media,
                                                uint32_t base_off,
                                                uint32_t region_size,
@@ -637,6 +777,9 @@ bool irr_ccu_runtime_configure_operation_store(irr_media_t *media,
         media, base_off, region_size, static_cast<irr_time_us>(now_us));
 }
 
+/**
+ * @brief Publish the trusted storage identity.
+ */
 bool irr_ccu_runtime_configure_storage_identity(const uint8_t *identity, size_t len)
 {
     if (identity == nullptr || len != IRR_OPERATION_STORE_IDENTITY_BYTES) return false;
@@ -645,26 +788,41 @@ bool irr_ccu_runtime_configure_storage_identity(const uint8_t *identity, size_t 
     return g_ccu_runtime.configureStorageIdentity(supplied);
 }
 
+/**
+ * @brief True when the durable operation store is available.
+ */
 bool irr_ccu_runtime_operation_store_ready(void)
 {
     return g_ccu_runtime.operationStoreReady();
 }
 
+/**
+ * @brief Explicit first-run control enable intent.
+ */
 bool irr_ccu_runtime_begin_control_run(uint64_t now_us)
 {
     return ccu_bridge_time_valid(now_us) && g_ccu_runtime.beginControlRun((irr_time_us)now_us);
 }
 
+/**
+ * @brief True when control is suspended.
+ */
 bool irr_ccu_runtime_control_suspended(void)
 {
     return g_ccu_runtime.controlSuspended();
 }
 
+/**
+ * @brief True when interrupted work requires recovery.
+ */
 bool irr_ccu_runtime_recovery_required(void)
 {
     return g_ccu_runtime.recoveryRequired();
 }
 
+/**
+ * @brief Report a recovery-target status.
+ */
 bool irr_ccu_runtime_note_recovery_status(uint32_t address, uint8_t message_type,
                                           uint64_t operation_id, bool settled, bool fault)
 {
@@ -672,6 +830,9 @@ bool irr_ccu_runtime_note_recovery_status(uint32_t address, uint8_t message_type
                                             operation_id, settled, fault);
 }
 
+/**
+ * @brief Advance the runtime by one tick and report the bus command.
+ */
 int irr_ccu_runtime_tick(uint64_t now_us,
                          bool vc_open_ack, bool vc_closed_ack,
                          bool pc_terminal, bool pc_fault,

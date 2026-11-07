@@ -1,4 +1,24 @@
-# SC96 — LED priority: fault > provisioning > running > ready > off.
+# SC096 - Lamp priority
+#
+# Summary: LED priority: fault > provisioning > running > ready > off.
+# Setup: fixture `default`, seed 54, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: ui.init
+#   at 0 ms: ui.set (field=ready, value=1)
+#   at 50 ms: ui.set (field=running, value=1)
+#   at 100 ms: ui.set (field=provisioning, value=1)
+#   at 150 ms: ui.fault (value=1)
+#
+# Expectation:
+#   eventually_within: ui.led eq 3 (within 20 ms)
+#   eventually_within: ui.led eq 1 (within 80 ms)
+#   eventually_within: ui.led eq 4 (within 130 ms)
+#   finally: ui.led eq 2
+#
+# Cross-reference: SC096; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC096
 config: default

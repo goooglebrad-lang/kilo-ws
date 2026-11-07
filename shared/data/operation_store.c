@@ -1,15 +1,29 @@
+/**
+ * @file operation_store.c
+ * @brief Implementation of the durable operation admission store (see
+ *        operation_store.h).
+ */
+
 #include "shared/data/operation_store.h"
 
 #include <string.h>
 
+/** @brief Legacy v1 ADMIT payload size. */
 #define IRR_OP_STORE_V1_ADMIT_SIZE 62u
+/** @brief Current ADMIT payload size. */
 #define IRR_OP_STORE_ADMIT_SIZE 95u
+/** @brief DISPATCH_INTENT payload size. */
 #define IRR_OP_STORE_DISPATCH_SIZE 18u
+/** @brief Legacy terminal payload size. */
 #define IRR_OP_STORE_LEGACY_TERMINAL_SIZE 44u
+/** @brief Current terminal payload size. */
 #define IRR_OP_STORE_TERMINAL_SIZE 45u
+/** @brief IDENTITY payload size (tag + identity bytes). */
 #define IRR_OP_STORE_IDENTITY_SIZE (1u + IRR_OPERATION_STORE_IDENTITY_BYTES)
+/** @brief BOOT_RUN_GUARD payload size. */
 #define IRR_OP_STORE_RUN_GUARD_SIZE 17u
 
+/** @brief Validate a provisioned store identity. */
 bool irr_operation_store_identity_valid(const irr_operation_store_identity_t *identity)
 {
     if (identity == NULL) return false;
@@ -30,6 +44,7 @@ _Static_assert(IRR_OP_STORE_TERMINAL_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
 _Static_assert(IRR_OPERATION_STORE_ACTIVE_CAPACITY <= IRR_OPERATION_STORE_SLOTS,
                "active capacity exceeds store slots");
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -38,12 +53,14 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/** @brief Store a little-endian 64-bit value. */
 static void put_u64(uint8_t *p, uint64_t v)
 {
     for (int i = 0; i < 8; i++) {
@@ -51,6 +68,7 @@ static void put_u64(uint8_t *p, uint64_t v)
     }
 }
 
+/** @brief Load a little-endian 64-bit value. */
 static uint64_t get_u64(const uint8_t *p)
 {
     uint64_t v = 0;
@@ -60,21 +78,25 @@ static uint64_t get_u64(const uint8_t *p)
     return v;
 }
 
+/** @brief Store a monotonic time value. */
 static void put_time(uint8_t *p, irr_time_us v)
 {
     put_u64(p, (uint64_t)v);
 }
 
+/** @brief Load a monotonic time value. */
 static irr_time_us get_time(const uint8_t *p)
 {
     return (irr_time_us)get_u64(p);
 }
 
+/** @brief Test whether a monotonic instant is usable. */
 static bool time_is_valid(irr_time_us t)
 {
     return t >= 0 && t != IRR_TIME_NEVER;
 }
 
+/** @brief Validate a complete admission envelope. */
 static bool admission_valid(const irr_operation_admission_t *admission)
 {
     return admission != NULL && irr_operation_request_valid(&admission->request) &&
@@ -86,12 +108,14 @@ static bool admission_valid(const irr_operation_admission_t *admission)
          admission->reserved_ul >= admission->request.requested_volume_ul);
 }
 
+/** @brief Test whether an instant is inside the request window. */
 static bool inside_window(const irr_operation_request_t *request, irr_time_us now_us)
 {
     return (request->window_start_us == IRR_TIME_NEVER || now_us >= request->window_start_us) &&
         (request->window_close_us == IRR_TIME_NEVER || now_us < request->window_close_us);
 }
 
+/** @brief Test whether an outcome is terminal. */
 static bool terminal_outcome_valid(irr_operation_outcome_t outcome)
 {
     return outcome == IRR_OP_OUTCOME_SUCCESS ||
@@ -100,17 +124,20 @@ static bool terminal_outcome_valid(irr_operation_outcome_t outcome)
            outcome == IRR_OP_OUTCOME_UNCERTAIN;
 }
 
+/** @brief Test whether a phase may carry dispatch intent. */
 static bool dispatch_phase_valid(irr_operation_phase_t phase)
 {
     return phase == IRR_OP_PHASE_PREPARING || phase == IRR_OP_PHASE_OPENING ||
            phase == IRR_OP_PHASE_STARTING;
 }
 
+/** @brief Test whether an isolation-quality value is defined. */
 static bool isolation_quality_valid(uint8_t q)
 {
     return q <= (uint8_t)IRR_ISOLATION_MECHANICAL;
 }
 
+/** @brief Find a mutable entry by operation ID. */
 static irr_operation_store_entry_t *find_entry(irr_operation_store_t *store,
                                                irr_operation_id_t id)
 {
@@ -122,6 +149,7 @@ static irr_operation_store_entry_t *find_entry(irr_operation_store_t *store,
     return NULL;
 }
 
+/** @brief Find a const entry by operation ID. */
 static const irr_operation_store_entry_t *find_entry_const(
     const irr_operation_store_t *store, irr_operation_id_t id)
 {
@@ -133,6 +161,7 @@ static const irr_operation_store_entry_t *find_entry_const(
     return NULL;
 }
 
+/** @brief Find an unused entry slot. */
 static uint32_t find_free_slot(const irr_operation_store_t *store)
 {
     for (uint32_t i = 0; i < IRR_OPERATION_STORE_SLOTS; i++) {
@@ -143,6 +172,7 @@ static uint32_t find_free_slot(const irr_operation_store_t *store)
     return IRR_OPERATION_STORE_SLOTS;
 }
 
+/** @brief Find the oldest committed terminal slot for eviction. */
 static uint32_t find_oldest_terminal_slot(const irr_operation_store_t *store)
 {
     uint32_t slot = IRR_OPERATION_STORE_SLOTS;
@@ -158,6 +188,7 @@ static uint32_t find_oldest_terminal_slot(const irr_operation_store_t *store)
     return slot;
 }
 
+/** @brief Clear all entries and derived counters. */
 static void reset_entries(irr_operation_store_t *store)
 {
     memset(store->entries, 0, sizeof(store->entries));
@@ -166,6 +197,7 @@ static void reset_entries(irr_operation_store_t *store)
     store->recovery_latched = false;
 }
 
+/** @brief Classify whether a terminal result must latch recovery. */
 static bool terminal_requires_recovery(const irr_operation_store_entry_t *entry,
                                       const irr_operation_result_t *result,
                                       bool recovered_terminal)
@@ -178,6 +210,7 @@ static bool terminal_requires_recovery(const irr_operation_store_entry_t *entry,
         (entry->dispatch_intent && result->isolation_quality == IRR_ISOLATION_NONE);
 }
 
+/** @brief Encode one ADMIT payload. */
 static uint32_t encode_admit(uint8_t *out, const irr_operation_admission_t *admission,
                              irr_operation_id_t id, irr_time_us accepted_us)
 {
@@ -204,6 +237,7 @@ static uint32_t encode_admit(uint8_t *out, const irr_operation_admission_t *admi
     return IRR_OP_STORE_ADMIT_SIZE;
 }
 
+/** @brief Decode and validate an ADMIT payload (v1 or current). */
 static bool decode_admit(const uint8_t *payload, uint8_t len,
                          irr_operation_admission_t *admission, bool *binding_known,
                          irr_operation_id_t *id, irr_time_us *accepted_us)
@@ -257,6 +291,7 @@ static bool decode_admit(const uint8_t *payload, uint8_t len,
         inside_window(request, *accepted_us);
 }
 
+/** @brief Encode one DISPATCH_INTENT payload. */
 static uint32_t encode_dispatch(uint8_t *out, irr_operation_id_t id,
                                 irr_operation_phase_t phase, irr_time_us now_us)
 {
@@ -270,6 +305,7 @@ static uint32_t encode_dispatch(uint8_t *out, irr_operation_id_t id,
     return IRR_OP_STORE_DISPATCH_SIZE;
 }
 
+/** @brief Decode and validate a DISPATCH_INTENT payload. */
 static bool decode_dispatch(const uint8_t *payload, uint8_t len,
                             irr_operation_id_t *id,
                             irr_operation_phase_t *phase, irr_time_us *now_us)
@@ -286,6 +322,7 @@ static bool decode_dispatch(const uint8_t *payload, uint8_t len,
            time_is_valid(*now_us);
 }
 
+/** @brief Encode one TERMINAL payload. */
 static uint32_t encode_terminal(uint8_t *out,
                                 const irr_operation_result_t *result,
                                 bool recovered_terminal)
@@ -306,6 +343,7 @@ static uint32_t encode_terminal(uint8_t *out,
     return IRR_OP_STORE_TERMINAL_SIZE;
 }
 
+/** @brief Decode and validate a TERMINAL payload (legacy or current). */
 static bool decode_terminal(const uint8_t *payload, uint8_t len,
                             irr_operation_result_t *result, bool *recovered_terminal)
 {
@@ -332,6 +370,7 @@ static bool decode_terminal(const uint8_t *payload, uint8_t len,
            time_is_valid(result->finished_us);
 }
 
+/** @brief Replay one ADMIT record into the entry table. */
 static bool apply_admit(irr_operation_store_t *store, const uint8_t *payload,
                         uint8_t len, irr_operation_id_t *max_id)
 {
@@ -391,6 +430,7 @@ static bool apply_admit(irr_operation_store_t *store, const uint8_t *payload,
     return true;
 }
 
+/** @brief Replay one DISPATCH_INTENT record into the entry table. */
 static bool apply_dispatch(irr_operation_store_t *store, const uint8_t *payload,
                            uint8_t len)
 {
@@ -416,6 +456,7 @@ static bool apply_dispatch(irr_operation_store_t *store, const uint8_t *payload,
     return true;
 }
 
+/** @brief Replay one TERMINAL record into the entry table. */
 static bool apply_terminal(irr_operation_store_t *store, const uint8_t *payload,
                            uint8_t len)
 {
@@ -466,6 +507,7 @@ static bool apply_terminal(irr_operation_store_t *store, const uint8_t *payload,
     return true;
 }
 
+/** @brief Scan and strictly validate every journal record in order. */
 static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
 {
     uint8_t buf[IRR_JOURNAL_HEADER_SIZE + IRR_JOURNAL_MAX_PAYLOAD +
@@ -550,6 +592,7 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
     return IRR_OPERATION_STORE_OK;
 }
 
+/** @brief Reflect an append failure into the store status. */
 static irr_operation_store_status_t append_failure(
     irr_operation_store_t *store)
 {
@@ -562,6 +605,7 @@ static irr_operation_store_status_t append_failure(
     return store->status;
 }
 
+/** @brief Map a journal status to the operation-store status space. */
 static irr_operation_store_status_t map_journal_status(
     irr_journal_status_t status)
 {
@@ -580,6 +624,7 @@ static irr_operation_store_status_t map_journal_status(
     }
 }
 
+/** @brief Bind an operation store to a journal region. */
 void irr_operation_store_init(irr_operation_store_t *store, irr_media_t *media,
                               uint32_t base_off, uint32_t region_size)
 {
@@ -599,6 +644,7 @@ void irr_operation_store_init(irr_operation_store_t *store, irr_media_t *media,
     store->status = IRR_OPERATION_STORE_ERR_NOT_RECOVERED;
 }
 
+/** @brief Require a provisioned identity before recovery. */
 bool irr_operation_store_require_identity(irr_operation_store_t *store,
     const irr_operation_store_identity_t *expected)
 {
@@ -615,6 +661,7 @@ bool irr_operation_store_require_identity(irr_operation_store_t *store,
     return true;
 }
 
+/** @brief Provision an identity into a blank journal region. */
 irr_operation_store_status_t irr_operation_store_provision_empty(
     irr_media_t *media, uint32_t base_off, uint32_t region_size,
     const irr_operation_store_identity_t *identity)
@@ -636,6 +683,7 @@ irr_operation_store_status_t irr_operation_store_provision_empty(
     return IRR_OPERATION_STORE_OK;
 }
 
+/** @brief Require the boot-run guard before recovery. */
 bool irr_operation_store_require_run_guard(irr_operation_store_t *store)
 {
     if (store == NULL) return false;
@@ -649,12 +697,14 @@ bool irr_operation_store_require_run_guard(irr_operation_store_t *store)
     return true;
 }
 
+/** @brief Test whether control ownership is suspended. */
 bool irr_operation_store_control_suspended(const irr_operation_store_t *store)
 {
     return store == NULL || !store->ready ||
         (store->run_guard_required && (!store->run_guard_owned || store->run_guard_revoked));
 }
 
+/** @brief Immediately revoke the current owner claim in RAM. */
 void irr_operation_store_suspend_run(irr_operation_store_t *store)
 {
     if (store != NULL && store->run_guard_required) {
@@ -663,6 +713,7 @@ void irr_operation_store_suspend_run(irr_operation_store_t *store)
     }
 }
 
+/** @brief Make an explicit first-run claim on an identity-only journal. */
 irr_operation_store_status_t irr_operation_store_open_run_guard(
     irr_operation_store_t *store, irr_time_us now_us, uint64_t *out_run_id)
 {
@@ -686,6 +737,7 @@ irr_operation_store_status_t irr_operation_store_open_run_guard(
     return store->status;
 }
 
+/** @brief Recover the journal and classify recovered active work. */
 uint32_t irr_operation_store_recover(irr_operation_store_t *store)
 {
     if (store == NULL) {
@@ -731,6 +783,7 @@ uint32_t irr_operation_store_recover(irr_operation_store_t *store)
     return store->active_count;
 }
 
+/** @brief Number of recovered operations that may have actuated unrecorded. */
 uint32_t irr_operation_store_unreconciled_count(
     const irr_operation_store_t *store)
 {
@@ -750,12 +803,14 @@ uint32_t irr_operation_store_unreconciled_count(
     return count;
 }
 
+/** @brief Fail-closed actuation gate. */
 bool irr_operation_store_recovery_required(const irr_operation_store_t *store)
 {
     return store == NULL || !store->ready || store->recovery_latched ||
         irr_operation_store_unreconciled_count(store) != 0u;
 }
 
+/** @brief Durably admit the complete owner-resolved envelope. */
 irr_operation_store_status_t irr_operation_store_admit(
     irr_operation_store_t *store, const irr_operation_admission_t *admission,
     irr_time_us now_us, irr_operation_id_t *out_id,
@@ -860,6 +915,7 @@ irr_operation_store_status_t irr_operation_store_admit(
     return IRR_OPERATION_STORE_OK;
 }
 
+/** @brief Durably record dispatch intent before irreversible actuation. */
 irr_operation_store_status_t irr_operation_store_dispatch_intent(
     irr_operation_store_t *store, irr_operation_id_t id,
     irr_operation_phase_t phase, irr_time_us now_us,
@@ -930,6 +986,7 @@ irr_operation_store_status_t irr_operation_store_dispatch_intent(
     return IRR_OPERATION_STORE_OK;
 }
 
+/** @brief Durably commit one terminal result. */
 irr_operation_store_status_t irr_operation_store_finish(
     irr_operation_store_t *store, const irr_operation_result_t *result,
     irr_operation_view_t *out_view)
@@ -1017,6 +1074,7 @@ irr_operation_store_status_t irr_operation_store_finish(
     return IRR_OPERATION_STORE_OK;
 }
 
+/** @brief Copy the retained entry for an operation. */
 bool irr_operation_store_get(const irr_operation_store_t *store,
                              irr_operation_id_t id,
                              irr_operation_store_entry_t *out_entry)
@@ -1032,6 +1090,7 @@ bool irr_operation_store_get(const irr_operation_store_t *store,
     return true;
 }
 
+/** @brief Number of active operations. */
 uint32_t irr_operation_store_active_count(const irr_operation_store_t *store)
 {
     return store == NULL ? 0u : store->active_count;

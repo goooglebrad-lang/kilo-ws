@@ -1,5 +1,22 @@
-# SC11 — VC reboot: the session bumps, so an old-session command cannot reopen
-# the valve.
+# SC011 - VC reboot old command
+#
+# Summary: VC reboot: the session bumps, so an old-session command cannot
+# reopen ...
+# Setup: fixture `default`, seed 72, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: link.init
+#   at 0 ms: link.request (value=0)
+#   at 50 ms: link.new_session
+#   at 100 ms: link.accept (session=0, seq=1)
+#
+# Expectation:
+#   finally: link.rx_result eq 1
+#   finally: link.stats_stale eq 1
+#
+# Cross-reference: SC011; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC011
 config: default

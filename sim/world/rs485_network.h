@@ -1,14 +1,17 @@
 #ifndef IRR_SIM_WORLD_RS485_NETWORK_H
 #define IRR_SIM_WORLD_RS485_NETWORK_H
 
-/*
- * Host-only RS-485 network (S29): the WC master plus one *real* `irr_vc_t`
- * controller core per simulator VC, all on a shared `irr_bus_t`. This replaces
- * the S28 direct projection: the WC learns the device inventory by running the
- * discovery search over the bus (HELLO → serial + role → address assignment),
- * and commands the VCs (OPEN/CLOSE) through link frames over the same bus. The
- * sim feeds each core its peripheral inputs (sensors/feedback/coil/supply) from
- * the topology's `VcState` and reads the core's valve output back.
+/**
+ * @file rs485_network.h
+ * @brief Host-only RS-485 network (S29).
+ *
+ * The WC master plus one *real* `irr_vc_t` controller core per simulator VC,
+ * all on a shared `irr_bus_t`. This replaces the S28 direct projection: the WC
+ * learns the device inventory by running the discovery search over the bus
+ * (HELLO → serial + role → address assignment), and commands the VCs
+ * (OPEN/CLOSE) through link frames over the same bus. The sim feeds each core
+ * its peripheral inputs (sensors/feedback/coil/supply) from the topology's
+ * `VcState` and reads the core's valve output back.
  *
  * PCs are modeled as discoverable bus nodes (role=PC, serial, online, address)
  * but do not run a controller core on the bus; their pump/valve behavior stays
@@ -42,161 +45,296 @@ extern "C" {
 
 namespace irr {
 
-/* Low-level driver effects (rs485 Phase D, plan §4.1.1). Disabled by default.
- * The faults are per bus node and are applied by the host harness, never in
- * firmware. */
+/**
+ * @brief Low-level driver effects injected per bus node (rs485 Phase D).
+ *
+ * Disabled by default. The faults are applied by the host harness, never in
+ * firmware.
+ */
 struct DriverFaults {
-    bool overrun = false;              /* RX ring overrun: one frame error, then resync */
-    uint16_t de_turnaround_ticks = 0;  /* delay between request and DE turn-on */
-    uint16_t adc_latency_ticks = 0;    /* sensor value delayed by N beats (stale) */
-    bool teardrop = false;             /* response frame aborted on its last byte */
+    bool overrun = false;              /**< RX ring overrun: one frame error, then resync. */
+    uint16_t de_turnaround_ticks = 0;  /**< Delay between request and DE turn-on, ticks. */
+    uint16_t adc_latency_ticks = 0;    /**< Sensor value delayed by N beats (stale). */
+    bool teardrop = false;             /**< Response frame aborted on its last byte. */
 };
 
+/**
+ * @brief Simulated RS-485 network binding the WC master to real VC/PC node
+ *        cores.
+ *
+ * Discovery assigns bus addresses from the serials carried in HELLO_ACK;
+ * commands and telemetry then travel over the simulated bus.
+ */
 class Rs485Network {
 public:
-    /* Rebuild the bus + VC cores to match `topo` and run discovery. */
+    /**
+     * @brief Rebuild the bus and controller cores to match @p topo, then run
+     *        discovery.
+     * @param topo  Physical topology to mirror into bus nodes.
+     */
     void resync(const SimTopology &topo);
 
-    /* Feed each VC core its peripheral inputs and advance it one step. */
+    /**
+     * @brief Feed each core its peripheral inputs and advance it one step.
+     * @param topo    Physical topology supplying sensor/fault inputs.
+     * @param now_us  Current simulated time in microseconds.
+     */
     void step(const SimTopology &topo, int64_t now_us);
 
-    /* WC -> VC commands over the bus. Returns true when the valve changed. */
+    /**
+     * @brief Send an OPEN command to a VC over the bus.
+     * @param serial  VC serial (numeric form).
+     * @param now_us  Current simulated time in microseconds.
+     * @return        true when the command was delivered and the valve is open.
+     */
     bool applyOpen(uint32_t serial, int64_t now_us);
+    /**
+     * @brief Send a CLOSE command to a VC over the bus.
+     * @param serial  VC serial (numeric form).
+     * @param now_us  Current simulated time in microseconds.
+     * @return        true when the command was delivered and the valve is closed.
+     */
     bool applyClose(uint32_t serial, int64_t now_us);
 
-    /* WC -> PC delivery commands over the bus (full dose integration). */
+    /**
+     * @brief Send a PC START delivery command over the bus.
+     * @param serial        PC serial (numeric form).
+     * @param valve_index   Valve/line index for the delivery.
+     * @param volume_ul     Target volume in microliters.
+     * @param deadline_us   Absolute delivery deadline in microseconds.
+     * @param permit_us     Absolute permit expiry in microseconds.
+     * @param now_us        Current simulated time in microseconds.
+     * @param operation_id  Operation identifier to bind the delivery to.
+     * @return              true when the command exchange succeeded.
+     */
     bool applyPcStart(uint32_t serial, uint8_t valve_index, uint64_t volume_ul,
                       int64_t deadline_us, int64_t permit_us, int64_t now_us,
                       uint64_t operation_id);
+    /**
+     * @brief Send a PC STOP command over the bus.
+     * @param serial        PC serial (numeric form).
+     * @param operation_id  Operation identifier to stop.
+     * @param now_us        Current simulated time in microseconds.
+     * @return              true when the command exchange succeeded.
+     */
     bool applyPcStop(uint32_t serial, uint64_t operation_id, int64_t now_us);
+    /**
+     * @brief Send a PC RENEW (permit extension) command over the bus.
+     * @param serial        PC serial (numeric form).
+     * @param operation_id  Operation identifier to renew.
+     * @param renewal_seq   Monotonic renewal sequence number.
+     * @param permit_ms     Extended permit duration in milliseconds.
+     * @param now_us        Current simulated time in microseconds.
+     * @return              true when the command exchange succeeded.
+     */
     bool applyPcRenew(uint32_t serial, uint64_t operation_id,
                       uint32_t renewal_seq, uint32_t permit_ms,
                       int64_t now_us);
 
-    /* Read the PC's LEVEL sensor over the wire (TELEMETRY). Returns false when
-     * the node is absent, the reading is invalid, or the exchange failed. */
+    /**
+     * @brief Read the PC's LEVEL sensor over the wire (TELEMETRY).
+     * @param serial    PC serial (numeric form).
+     * @param now_us    Current simulated time in microseconds.
+     * @param level_ml  Optional destination for the level in milliliters.
+     * @return          false when the node is absent, the reading is invalid, or
+     *                  the exchange failed.
+     */
     bool readPcLevel(uint32_t serial, int64_t now_us, int64_t *level_ml);
 
-    /* Read the PC core's delivery state for the coordinator feedback loop.
-     * Returns false unless the core is bound to `operation_id`, so stale or
-     * unidentified state cannot advance a newer operation. The dose is usable
-     * only when dose_validity is IRR_VALIDITY_VALID. */
+    /**
+     * @brief Read the PC core's delivery state for the coordinator feedback
+     *        loop.
+     * @param serial          PC serial (numeric form).
+     * @param operation_id    Operation that must be bound to the core.
+     * @param terminal        Optional destination for the terminal-state flag.
+     * @param fault           Optional destination for the fault flag.
+     * @param dose_complete   Optional destination for the dose-complete flag.
+     * @param dose_ul         Optional destination for the measured dose in
+     *                        microliters.
+     * @param dose_validity   Optional destination for the measured-dose validity.
+     * @return                false unless the core is bound to @p operation_id,
+     *                        so stale state cannot advance a newer operation.
+     *
+     * @note The dose is usable only when @p dose_validity is
+     *       IRR_VALIDITY_VALID.
+     */
     bool pcFeedback(uint32_t serial, uint64_t operation_id, bool *terminal,
                     bool *fault, bool *dose_complete, uint64_t *dose_ul,
                     irr_validity_t *dose_validity);
 
-    /* Read a VC's observed soil moisture (percent) over the wire (TELEMETRY). */
+    /**
+     * @brief Read a VC's observed soil moisture over the wire (TELEMETRY).
+     * @param serial  VC serial (numeric form).
+     * @param now_us  Current simulated time in microseconds.
+     * @param pct     Optional destination for moisture in percent.
+     * @return        true on a valid reading, false otherwise.
+     */
     bool vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct);
-    /* Local simulated acquisition time, not the remote reply timestamp. */
+    /**
+     * @brief Read a VC's moisture telemetry with a local acquisition timestamp.
+     * @param serial  VC serial (numeric form).
+     * @param now_us  Current simulated time in microseconds.
+     * @param out     Destination telemetry.
+     * @return        true on a valid reading, false otherwise.
+     *
+     * @note The timestamp is the local simulated acquisition time, not the
+     *       remote reply timestamp.
+     */
     bool vcMoistureTelemetry(uint32_t serial, int64_t now_us, irr_telemetry_t *out);
 
-    /* Fill the WC topology snapshot from the discovered network. */
+    /**
+     * @brief Fill the WC topology snapshot from the discovered network.
+     * @param out  Destination snapshot.
+     * @return     true on success; false when @p out is null.
+     *
+     * @note The snapshot is derived only from the discovery result.
+     */
     bool snapshot(irr_wc_topology_t *out) const;
 
-    /* Reset pump runtime/cycles (reset_pumps) and/or exchange statistics
-     * (reset_diagnostics). */
+    /**
+     * @brief Reset accumulated statistics.
+     * @param reset_pumps        Reset per-PC pump runtime/cycles.
+     * @param reset_diagnostics  Reset exchange error/retry statistics.
+     */
     void resetStats(bool reset_pumps, bool reset_diagnostics);
 
-    /* Driver-fault injection (host harness). Returns false for an unknown
-     * serial. Safe to call without a resync. */
+    /**
+     * @brief Set a VC's driver-fault injection.
+     * @param serial  VC serial (numeric form).
+     * @param faults  Driver faults to apply.
+     * @return        false for an unknown serial.
+     *
+     * @note Safe to call without a resync.
+     */
     bool setVcDriverFaults(uint32_t serial, const DriverFaults &faults);
+    /**
+     * @brief Set a PC's driver-fault injection.
+     * @param serial  PC serial (numeric form).
+     * @param faults  Driver faults to apply.
+     * @return        false for an unknown serial.
+     *
+     * @note Safe to call without a resync.
+     */
     bool setPcDriverFaults(uint32_t serial, const DriverFaults &faults);
 
-    /* Mark a VC's moisture delivery as timed out (D11). */
+    /**
+     * @brief Mark a VC's moisture delivery as timed out (D11).
+     * @param serial  VC serial (numeric form).
+     */
     void setMoistureTimeout(uint32_t serial);
+    /**
+     * @brief Clear a VC's moisture-delivery timeout flag.
+     * @param serial  VC serial (numeric form).
+     */
     void clearMoistureTimeout(uint32_t serial);
 
+    /**
+     * @brief Test whether the network has been configured.
+     * @return true once resync() has configured the bus.
+     */
     bool configured() const { return ran_; }
 
 private:
     struct PcNode {
-        uint32_t serial = 0;
-        int pc_id = 0;
-        uint8_t address = 0;
-        bool present = false;
-        bool fault_rs485 = false;
-        bool fault_leak = false;
-        bool fault_config_storage = false;
-        bool fault_pump = false;
-        bool fault_valve = false;
-        bool fault_water_meter = false;
-        bool fault_flow = false;
-        bool fault_pressure_diff = false;
-        DriverFaults faults;
-        uint8_t active_pump = 0;   /* 0 auto, 1 main, 2 reserve */
-        uint32_t pump_cycles = 0;
-        uint32_t pump_runtime_s = 0;
-        int64_t delivered_ml = 0;
-        int64_t pressure1_pa = 0;
-        int64_t pressure2_pa = 0;
-        int32_t flow_ml_min = 0;
-        bool pump_was_on = false;
+        uint32_t serial = 0;           /**< Numeric PC serial. */
+        int pc_id = 0;                 /**< Topology PC id. */
+        uint8_t address = 0;           /**< Discovered bus address (0 = unassigned). */
+        bool present = false;          /**< Whether the node participates in discovery. */
+        bool fault_rs485 = false;      /**< RS-485 fault input. */
+        bool fault_leak = false;       /**< Leak fault input. */
+        bool fault_config_storage = false; /**< Config-storage fault input. */
+        bool fault_pump = false;       /**< Pump fault input. */
+        bool fault_valve = false;      /**< Valve fault input. */
+        bool fault_water_meter = false; /**< Water-meter fault input. */
+        bool fault_flow = false;       /**< No-flow fault input. */
+        bool fault_pressure_diff = false; /**< Derived pressure-difference diagnostic. */
+        DriverFaults faults;           /**< Driver-level fault injection. */
+        uint8_t active_pump = 0;       /**< 0 auto, 1 main, 2 reserve. */
+        uint32_t pump_cycles = 0;      /**< Accumulated pump start cycles. */
+        uint32_t pump_runtime_s = 0;   /**< Accumulated pump runtime in seconds. */
+        int64_t delivered_ml = 0;      /**< Lifetime delivered volume in milliliters. */
+        int64_t pressure1_pa = 0;      /**< Inlet pressure in pascals. */
+        int64_t pressure2_pa = 0;      /**< Outlet pressure in pascals. */
+        int32_t flow_ml_min = 0;       /**< Measured flow in milliliters per minute. */
+        bool pump_was_on = false;      /**< Previous-step pump state (cycle edge). */
 
-        irr_pc_t core{};
-        irr_pc_inputs_t in{};
-        irr_pc_outputs_t out{};
-        uint64_t flow_pulses = 0;
+        irr_pc_t core{};               /**< PC controller core. */
+        irr_pc_inputs_t in{};          /**< Core input snapshot. */
+        irr_pc_outputs_t out{};        /**< Core output snapshot. */
+        uint64_t flow_pulses = 0;      /**< Accumulated flow pulses. */
 
-        irr_node_t node{};
-        irr_byte_link_t link{};
-        irr_bus_byte_link_ctx_t link_ctx{};
-        irr_pc_node_ctx_t node_ctx{};
+        irr_node_t node{};             /**< Bus node runtime. */
+        irr_byte_link_t link{};        /**< Byte link binding. */
+        irr_bus_byte_link_ctx_t link_ctx{}; /**< Byte link context. */
+        irr_pc_node_ctx_t node_ctx{};  /**< PC node application context. */
     };
 
     struct VcNode {
-        uint32_t serial = 0;
-        int pc_id = 0;
-        int line_id = 0;
-        int vc_id = 0;
-        uint8_t address = 0;
-        bool present = false;
-        int64_t light_lux = 0;
-        int64_t temp_mc = 0;
-        int64_t moisture_pct = 0;
-        int64_t pressure_pa = 0;
-        bool light_valid = false;
-        bool temp_valid = false;
-        bool moisture_valid = false;
-        bool moisture_captured = false;
-        int64_t moisture_capture_us = 0;
-        bool pressure_valid = false;
-        bool fault_valve = false;
-        bool fault_pressure_sensor = false;
-        bool fault_temp_sensor = false;
-        bool fault_light_sensor = false;
-        bool fault_moisture_sensor = false;
-        bool fault_moisture_timeout = false;
-        DriverFaults faults;
-        static constexpr size_t kAdcRing = 16;
-        int64_t adc_moisture[kAdcRing] = {};
-        size_t adc_pos = 0;
-        size_t adc_count = 0;
-        irr_vc_t core{};
-        irr_vc_inputs_t in{};
-        irr_vc_outputs_t out{};
+        uint32_t serial = 0;           /**< Numeric VC serial. */
+        int pc_id = 0;                 /**< Owning topology PC id. */
+        int line_id = 0;               /**< Owning topology line id. */
+        int vc_id = 0;                 /**< VC id within the line. */
+        uint8_t address = 0;           /**< Discovered bus address (0 = unassigned). */
+        bool present = false;          /**< Whether the node participates in discovery. */
+        int64_t light_lux = 0;         /**< Light reading in lux. */
+        int64_t temp_mc = 0;           /**< Temperature in milli-degrees C. */
+        int64_t moisture_pct = 0;      /**< Soil moisture in percent. */
+        int64_t pressure_pa = 0;       /**< Pressure in pascals. */
+        bool light_valid = false;      /**< Light reading validity. */
+        bool temp_valid = false;       /**< Temperature reading validity. */
+        bool moisture_valid = false;   /**< Moisture reading validity. */
+        bool moisture_captured = false; /**< Whether a capture timestamp exists. */
+        int64_t moisture_capture_us = 0; /**< Local moisture acquisition timestamp. */
+        bool pressure_valid = false;   /**< Pressure reading validity. */
+        bool fault_valve = false;      /**< Valve fault input. */
+        bool fault_pressure_sensor = false; /**< Pressure-sensor fault input. */
+        bool fault_temp_sensor = false; /**< Temperature-sensor fault input. */
+        bool fault_light_sensor = false; /**< Light-sensor fault input. */
+        bool fault_moisture_sensor = false; /**< Moisture-sensor fault input. */
+        bool fault_moisture_timeout = false; /**< Moisture-delivery timeout flag. */
+        DriverFaults faults;           /**< Driver-level fault injection. */
+        static constexpr size_t kAdcRing = 16; /**< ADC delay ring size. */
+        int64_t adc_moisture[kAdcRing] = {}; /**< Delayed ADC moisture samples. */
+        size_t adc_pos = 0;            /**< Next ADC ring slot. */
+        size_t adc_count = 0;          /**< Number of valid ADC ring entries. */
+        irr_vc_t core{};               /**< VC controller core. */
+        irr_vc_inputs_t in{};          /**< Core input snapshot. */
+        irr_vc_outputs_t out{};        /**< Core output snapshot. */
 
-        irr_node_t node{};
-        irr_byte_link_t link{};
-        irr_bus_byte_link_ctx_t link_ctx{};
-        irr_vc_node_ctx_t node_ctx{};
+        irr_node_t node{};             /**< Bus node runtime. */
+        irr_byte_link_t link{};        /**< Byte link binding. */
+        irr_bus_byte_link_ctx_t link_ctx{}; /**< Byte link context. */
+        irr_vc_node_ctx_t node_ctx{};  /**< VC node application context. */
     };
 
     uint8_t line_network_type_[IRR_WC_MAX_LINES] = {
         IRR_WC_NET_PYRAMID, IRR_WC_NET_PYRAMID,
         IRR_WC_NET_PYRAMID, IRR_WC_NET_PYRAMID};
 
+    /** @brief Run HELLO/HELLO_ACK discovery and assign bus addresses. */
     void runDiscovery();
+    /** @brief Build a VC core's peripheral inputs from its topology state. */
     void buildInputs(VcNode &vc, const VcState &vs, int64_t now_us);
+    /** @brief Advance a VC core one step using the current inputs. */
     void advance(VcNode &vc, int64_t now_us);
+    /** @brief Copy sensor values and validity from topology into a VC node. */
     void copySensors(VcNode &vc, const VcState &vs);
+    /** @brief Send a bare VC command frame and drive the bus to dispatch. */
     bool sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us);
+    /** @brief Build a PC core's inputs from its topology state. */
     void buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us);
+    /** @brief Send a PC command message and drive the bus to dispatch. */
     bool sendPcCommand(PcNode &pc, const irr_msg_t &msg, int64_t now_us);
+    /** @brief Send a TELEMETRY request and collect the VC reply. */
     bool readTelemetry(VcNode &vc, int64_t now_us, irr_msg_telemetry_t *out);
+    /** @brief Find a VC node by numeric serial. */
     VcNode *findBySerial(uint32_t serial);
+    /** @brief Find a PC node by raw or role-qualified numeric serial. */
     PcNode *findPcBySerial(uint32_t serial);
+    /** @brief Find a VC's topology state by PC/line/VC id. */
     const VcState *findVcState(const SimTopology &topo, int pc_id, int line_id,
                                int vc_id) const;
+    /** @brief Find a PC's topology state by PC id. */
     const PcState *findPcState(const SimTopology &topo, int pc_id) const;
 
     irr_bus_t bus_{};
@@ -218,7 +356,7 @@ private:
     int64_t last_valid_response_age_us_ = -1;
     int64_t last_step_us_ = 0;
 
-    static constexpr int64_t kLeaseUs = 60000000; /* 60 s VC valve lease */
+    static constexpr int64_t kLeaseUs = 60000000; /**< 60 s VC valve lease, microseconds. */
 };
 
 } /* namespace irr */

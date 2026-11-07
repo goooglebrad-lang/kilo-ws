@@ -1,3 +1,8 @@
+/**
+ * @file runtime.cpp
+ * @brief Implementation of the scenario runtime (see runtime.h).
+ */
+
 #include "sim/scenario/runtime.h"
 
 #include <cstring>
@@ -10,6 +15,9 @@ namespace irr {
 
 namespace {
 
+/**
+ * @brief Build a telemetry sample with an explicit quality.
+ */
 irr_telemetry_t tele(int32_t value, int32_t scale, irr_quality_t q)
 {
     irr_telemetry_t t;
@@ -20,6 +28,9 @@ irr_telemetry_t tele(int32_t value, int32_t scale, irr_quality_t q)
     return t;
 }
 
+/**
+ * @brief Validate action fields and build a moisture configuration.
+ */
 bool moistureConfig(const Action &a, int64_t dose, irr_moisture_config_t &cfg)
 {
     if (dose <= 0 || a.daily_cap_ul < 0 || a.campaign_cap_ul <= 0 ||
@@ -40,6 +51,11 @@ bool moistureConfig(const Action &a, int64_t dose, irr_moisture_config_t &cfg)
     return irr_moisture_config_valid(&cfg);
 }
 
+/*
+ * Per-subsystem observation and input-signal name tables. Each function returns
+ * the suffixes accepted after its subsystem prefix (for example "pc." or
+ * "vc.<id>.").
+ */
 const std::vector<std::string> &pcObservations()
 {
     static const std::vector<std::string> v = {
@@ -255,6 +271,9 @@ const std::vector<std::string> &vcSignals()
     return v;
 }
 
+/**
+ * @brief Test whether a string vector contains @p s.
+ */
 bool contains(const std::vector<std::string> &v, const std::string &s)
 {
     for (const auto &e : v) {
@@ -267,6 +286,13 @@ bool contains(const std::vector<std::string> &v, const std::string &s)
 
 } // namespace
 
+/**
+ * @brief Build controllers and world from the fixture.
+ *
+ *             failure path).
+ *
+ * @note Establishes the IDLE observation baseline by stepping once at t = 0.
+ */
 bool ScenarioRuntime::init(const Config &cfg)
 {
     cfg_ = cfg;
@@ -276,6 +302,7 @@ bool ScenarioRuntime::init(const Config &cfg)
     vcs_.clear();
     has_pc_ = false;
 
+    /* Read a named numeric profile, falling back to a default. */
     auto prof = [&](const char *key, double dflt) -> double {
         auto it = cfg.profiles.find(key);
         return it != cfg.profiles.end() ? it->second : dflt;
@@ -363,6 +390,12 @@ bool ScenarioRuntime::init(const Config &cfg)
     return true;
 }
 
+/**
+ * @brief Apply a timed action at the current virtual time.
+ *
+ *           controller is absent); false with @ref error() set when the action
+ *           is rejected (unknown device, missing controller or invalid order).
+ */
 bool ScenarioRuntime::apply(const Action &a)
 {
     switch (a.type) {
@@ -1162,6 +1195,9 @@ bool ScenarioRuntime::apply(const Action &a)
     return true;
 }
 
+/**
+ * @brief Build PC inputs from signal overrides and current world state.
+ */
 void ScenarioRuntime::buildPcInputs(irr_pc_inputs_t &in)
 {
     bool pump_on = pc_out_.pump_on;
@@ -1196,6 +1232,9 @@ void ScenarioRuntime::buildPcInputs(irr_pc_inputs_t &in)
     in.now_us = now_us_;
 }
 
+/**
+ * @brief Step one VC controller with its configured inputs.
+ */
 void ScenarioRuntime::stepVc(VcInstance &v)
 {
     irr_vc_inputs_t in;
@@ -1213,6 +1252,9 @@ void ScenarioRuntime::stepVc(VcInstance &v)
     irr_vc_step(&v.vc, &in, &v.out);
 }
 
+/**
+ * @brief Find a VC instance by device id.
+ */
 ScenarioRuntime::VcInstance *ScenarioRuntime::findVc(const std::string &id)
 {
     for (auto &v : vcs_) {
@@ -1223,6 +1265,9 @@ ScenarioRuntime::VcInstance *ScenarioRuntime::findVc(const std::string &id)
     return nullptr;
 }
 
+/**
+ * @brief Map a device id to its stable WC serial.
+ */
 uint32_t ScenarioRuntime::serialOf(const std::string &id, bool *found) const
 {
     auto it = serial_by_id_.find(id);
@@ -1238,6 +1283,9 @@ uint32_t ScenarioRuntime::serialOf(const std::string &id, bool *found) const
     return 0;
 }
 
+/**
+ * @brief Collect delivery feedback from the active VC and PC.
+ */
 irr::wc::WateringCoordinator::Feedback ScenarioRuntime::buildWcFeedback()
 {
     irr::wc::WateringCoordinator::Feedback fb;
@@ -1265,6 +1313,9 @@ irr::wc::WateringCoordinator::Feedback ScenarioRuntime::buildWcFeedback()
     return fb;
 }
 
+/**
+ * @brief Apply a command produced by the WC coordinator to the real cores.
+ */
 void ScenarioRuntime::applyWcCommand(const irr::wc::WcCommand &cmd)
 {
     auto it = id_by_serial_.find(cmd.serial);
@@ -1327,6 +1378,9 @@ void ScenarioRuntime::applyWcCommand(const irr::wc::WcCommand &cmd)
     }
 }
 
+/**
+ * @brief Step the WC watering coordinator and apply its command.
+ */
 void ScenarioRuntime::stepWc()
 {
     if (!has_wc_) {
@@ -1347,6 +1401,12 @@ void ScenarioRuntime::stepWc()
     applyWcCommand(cmd);
 }
 
+/**
+ * @brief Update scheduler and moisture observations for the current step.
+ *
+ * @note Scheduler outputs are forced to zero when the calendar clock is
+ *       invalid.
+ */
 void ScenarioRuntime::stepControl()
 {
     int64_t occ = 0, close = 0;
@@ -1385,6 +1445,9 @@ void ScenarioRuntime::stepControl()
     }
 }
 
+/**
+ * @brief Supply the configured moisture telemetry sample.
+ */
 void ScenarioRuntime::moistureSample(void *ctx, uint32_t vc_serial,
                                      irr_time_us now_us, irr_telemetry_t *out)
 {
@@ -1395,6 +1458,9 @@ void ScenarioRuntime::moistureSample(void *ctx, uint32_t vc_serial,
         out->quality = IRR_QUALITY_UNSUPPORTED;
 }
 
+/**
+ * @brief Step the end-to-end watering loop and apply its command.
+ */
 void ScenarioRuntime::stepLoop()
 {
     if (!has_loop_) {
@@ -1416,6 +1482,11 @@ void ScenarioRuntime::stepLoop()
     applyWcCommand(cmd);
 }
 
+/**
+ * @brief Advance virtual time and step every controller and the physics.
+ *
+ * @note The loop path replaces the separate WC/control steps when enabled.
+ */
 void ScenarioRuntime::step(int64_t dt_us)
 {
     now_us_ += dt_us;
@@ -1468,6 +1539,9 @@ void ScenarioRuntime::step(int64_t dt_us)
     recordObservations();
 }
 
+/**
+ * @brief Record controller and world outputs into the observation map.
+ */
 void ScenarioRuntime::recordObservations()
 {
     if (has_pc_) {
@@ -1701,6 +1775,9 @@ void ScenarioRuntime::recordObservations()
     }
 }
 
+/**
+ * @brief Read the last-recorded value of a named observation.
+ */
 bool ScenarioRuntime::observation(const std::string &name, int64_t &value) const
 {
     auto it = obs_.find(name);
@@ -1711,6 +1788,9 @@ bool ScenarioRuntime::observation(const std::string &name, int64_t &value) const
     return true;
 }
 
+/**
+ * @brief Test whether @p name is an observation this runtime records.
+ */
 bool ScenarioRuntime::knownObservation(const std::string &name)
 {
     if (name.compare(0, 3, "pc.") == 0) {
@@ -1792,6 +1872,9 @@ bool ScenarioRuntime::knownObservation(const std::string &name)
     return false;
 }
 
+/**
+ * @brief Test whether @p name is a settable input signal.
+ */
 bool ScenarioRuntime::knownSignal(const std::string &name)
 {
     if (contains(pcSignals(), name)) {
@@ -1807,6 +1890,9 @@ bool ScenarioRuntime::knownSignal(const std::string &name)
     return false;
 }
 
+/**
+ * @brief Lazily create the commissioning supervisor.
+ */
 void ScenarioRuntime::ensureSupervisor()
 {
     if (!commission_supervisor_) {
@@ -1815,6 +1901,9 @@ void ScenarioRuntime::ensureSupervisor()
     }
 }
 
+/**
+ * @brief Apply an input-signal override.
+ */
 bool ScenarioRuntime::setSignal(const std::string &name, int64_t value)
 {
     bool b = value != 0;

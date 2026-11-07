@@ -1,9 +1,16 @@
+/**
+ * @file json.c
+ * @brief Implementation of the bounded JSON writer and strict reader (see
+ *        json.h).
+ */
+
 #include "shared/comm/json.h"
 
 #include <string.h>
 
 /* ---- writer ----------------------------------------------------------- */
 
+/** @brief Initialise a JSON writer over a caller-owned buffer. */
 void irr_json_writer_init(irr_json_writer_t *w, char *buf, size_t cap)
 {
     w->buf = buf;
@@ -12,6 +19,11 @@ void irr_json_writer_init(irr_json_writer_t *w, char *buf, size_t cap)
     w->overflow = false;
 }
 
+/**
+ * @brief Append one byte, flagging overflow when the buffer is full.
+ * @param w  Writer.
+ * @param c  Byte.
+ */
 static void w_put(irr_json_writer_t *w, char c)
 {
     if (w->len + 1u < w->cap) {
@@ -22,6 +34,11 @@ static void w_put(irr_json_writer_t *w, char c)
     }
 }
 
+/**
+ * @brief Append a NUL-terminated string.
+ * @param w  Writer.
+ * @param s  String.
+ */
 static void w_puts(irr_json_writer_t *w, const char *s)
 {
     for (; *s != '\0'; s++) {
@@ -29,11 +46,17 @@ static void w_puts(irr_json_writer_t *w, const char *s)
     }
 }
 
+/** @brief Append raw (already valid) JSON text. */
 void irr_json_w_raw(irr_json_writer_t *w, const char *s)
 {
     w_puts(w, s);
 }
 
+/**
+ * @brief Append a four-digit lowercase hexadecimal escape.
+ * @param w  Writer.
+ * @param v  Value.
+ */
 static void w_hex4(irr_json_writer_t *w, unsigned v)
 {
     const char *d = "0123456789abcdef";
@@ -43,6 +66,7 @@ static void w_hex4(irr_json_writer_t *w, unsigned v)
     w_put(w, d[v & 0xF]);
 }
 
+/** @brief Append a quoted, escaped JSON string. */
 void irr_json_w_string(irr_json_writer_t *w, const char *s)
 {
     w_put(w, '"');
@@ -78,6 +102,7 @@ void irr_json_w_string(irr_json_writer_t *w, const char *s)
     w_put(w, '"');
 }
 
+/** @brief Append a signed 64-bit integer. */
 void irr_json_w_int(irr_json_writer_t *w, int64_t v)
 {
     char tmp[24];
@@ -96,6 +121,7 @@ void irr_json_w_int(irr_json_writer_t *w, int64_t v)
     }
 }
 
+/** @brief Append an unsigned 64-bit integer. */
 void irr_json_w_uint(irr_json_writer_t *w, uint64_t v)
 {
     char tmp[24];
@@ -109,41 +135,49 @@ void irr_json_w_uint(irr_json_writer_t *w, uint64_t v)
     }
 }
 
+/** @brief Append a boolean. */
 void irr_json_w_bool(irr_json_writer_t *w, bool v)
 {
     w_puts(w, v ? "true" : "false");
 }
 
+/** @brief Append a JSON null. */
 void irr_json_w_null(irr_json_writer_t *w)
 {
     w_puts(w, "null");
 }
 
+/** @brief Append an object opening brace. */
 void irr_json_w_obj_begin(irr_json_writer_t *w)
 {
     w_put(w, '{');
 }
 
+/** @brief Append an object closing brace. */
 void irr_json_w_obj_end(irr_json_writer_t *w)
 {
     w_put(w, '}');
 }
 
+/** @brief Append an array opening bracket. */
 void irr_json_w_array_begin(irr_json_writer_t *w)
 {
     w_put(w, '[');
 }
 
+/** @brief Append an array closing bracket. */
 void irr_json_w_array_end(irr_json_writer_t *w)
 {
     w_put(w, ']');
 }
 
+/** @brief Append a member/item separator comma. */
 void irr_json_w_comma(irr_json_writer_t *w)
 {
     w_put(w, ',');
 }
 
+/** @brief Append a quoted object key and the following colon. */
 void irr_json_w_key(irr_json_writer_t *w, const char *key)
 {
     irr_json_w_string(w, key);
@@ -152,6 +186,7 @@ void irr_json_w_key(irr_json_writer_t *w, const char *key)
 
 /* ---- parser ----------------------------------------------------------- */
 
+/** @brief Initialise a strict JSON reader over a caller-owned buffer. */
 void irr_json_reader_init(irr_json_reader_t *r, const char *buf, size_t len)
 {
     r->p = buf;
@@ -161,12 +196,22 @@ void irr_json_reader_init(irr_json_reader_t *r, const char *buf, size_t len)
     r->first_item = true;
 }
 
+/**
+ * @brief Record a reader error and return false.
+ * @param r  Reader.
+ * @param e  Error to record.
+ * @return   false.
+ */
 static bool r_fail(irr_json_reader_t *r, irr_json_r_status_t e)
 {
     r->err = e;
     return false;
 }
 
+/**
+ * @brief Skip JSON whitespace.
+ * @param r  Reader.
+ */
 static void skip_ws(irr_json_reader_t *r)
 {
     while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' || *r->p == '\n' ||
@@ -175,6 +220,12 @@ static void skip_ws(irr_json_reader_t *r)
     }
 }
 
+/**
+ * @brief Consume the next non-whitespace character, requiring an exact match.
+ * @param r  Reader.
+ * @param c  Expected character.
+ * @return   true on match.
+ */
 static bool expect_char(irr_json_reader_t *r, char c)
 {
     skip_ws(r);
@@ -185,6 +236,11 @@ static bool expect_char(irr_json_reader_t *r, char c)
     return true;
 }
 
+/**
+ * @brief Decode one hexadecimal digit (0xFFFF when invalid).
+ * @param c  Character.
+ * @return   Digit value.
+ */
 static unsigned hex_val(char c)
 {
     if (c >= '0' && c <= '9') {
@@ -199,18 +255,21 @@ static unsigned hex_val(char c)
     return 0xFFFFu;
 }
 
+/** @brief Consume the root object's opening brace. */
 bool irr_json_begin_object(irr_json_reader_t *r)
 {
     r->first_member = true;
     return expect_char(r, '{');
 }
 
+/** @brief Consume an array's opening bracket. */
 bool irr_json_begin_array(irr_json_reader_t *r)
 {
     r->first_item = true;
     return expect_char(r, '[');
 }
 
+/** @brief Advance to the next array element (skipping commas). */
 bool irr_json_array_next(irr_json_reader_t *r)
 {
     skip_ws(r);
@@ -234,6 +293,7 @@ bool irr_json_array_next(irr_json_reader_t *r)
     return true;
 }
 
+/** @brief Verify the array's closing bracket. */
 bool irr_json_end_array(irr_json_reader_t *r)
 {
     if (r->err != IRR_JSON_R_OK || !expect_char(r, ']')) return false;
@@ -242,7 +302,13 @@ bool irr_json_end_array(irr_json_reader_t *r)
     return true;
 }
 
-/* Parse a JSON string literal; returns true and writes the decoded string. */
+/**
+ * @brief Parse a JSON string literal with escape processing.
+ * @param r         Reader.
+ * @param out       Receives the decoded string.
+ * @param out_size  Destination capacity.
+ * @return          true on success.
+ */
 static bool parse_string_lit(irr_json_reader_t *r, char *out, size_t out_size)
 {
     skip_ws(r);
@@ -349,6 +415,7 @@ static bool parse_string_lit(irr_json_reader_t *r, char *out, size_t out_size)
     return r_fail(r, IRR_JSON_R_ERR_MALFORMED); /* unterminated */
 }
 
+/** @brief Read the next member key without quotes. */
 bool irr_json_next_key(irr_json_reader_t *r, char *key, size_t key_size)
 {
     skip_ws(r);
@@ -375,11 +442,13 @@ bool irr_json_next_key(irr_json_reader_t *r, char *key, size_t key_size)
     return expect_char(r, ':');
 }
 
+/** @brief Read a string value at the current position. */
 bool irr_json_read_string(irr_json_reader_t *r, char *out, size_t out_size)
 {
     return parse_string_lit(r, out, out_size);
 }
 
+/** @brief Read an integer value at the current position. */
 bool irr_json_read_int(irr_json_reader_t *r, int64_t *out)
 {
     skip_ws(r);
@@ -411,6 +480,7 @@ bool irr_json_read_int(irr_json_reader_t *r, int64_t *out)
     return true;
 }
 
+/** @brief Read a boolean value at the current position. */
 bool irr_json_read_bool(irr_json_reader_t *r, bool *out)
 {
     skip_ws(r);
@@ -427,6 +497,7 @@ bool irr_json_read_bool(irr_json_reader_t *r, bool *out)
     return r_fail(r, IRR_JSON_R_ERR_BAD_TYPE);
 }
 
+/** @brief Read and consume a null value at the current position. */
 bool irr_json_read_null(irr_json_reader_t *r)
 {
     skip_ws(r);
@@ -437,6 +508,7 @@ bool irr_json_read_null(irr_json_reader_t *r)
     return r_fail(r, IRR_JSON_R_ERR_BAD_TYPE);
 }
 
+/** @brief Skip the current value without interpreting it. */
 void irr_json_skip_value(irr_json_reader_t *r)
 {
     skip_ws(r);
@@ -538,6 +610,7 @@ void irr_json_skip_value(irr_json_reader_t *r)
     r_fail(r, IRR_JSON_R_ERR_BAD_TYPE);
 }
 
+/** @brief Consume an object's closing brace (no end-of-input check). */
 bool irr_json_end_object_value(irr_json_reader_t *r)
 {
     if (r->err != IRR_JSON_R_OK || !expect_char(r, '}')) return false;
@@ -547,6 +620,7 @@ bool irr_json_end_object_value(irr_json_reader_t *r)
     return true;
 }
 
+/** @brief Verify the object close and that only whitespace remains. */
 bool irr_json_end_object(irr_json_reader_t *r)
 {
     if (!irr_json_end_object_value(r)) {
@@ -559,6 +633,7 @@ bool irr_json_end_object(irr_json_reader_t *r)
     return true;
 }
 
+/** @brief Report the reader's first error. */
 irr_json_r_status_t irr_json_reader_status(const irr_json_reader_t *r)
 {
     return r->err;

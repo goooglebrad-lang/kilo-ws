@@ -2,7 +2,7 @@
 
 ## 1. Scope and Readiness
 
-Reviewed against all six documents in `input_documents`: `system.md`, `wc.md`,
+Reviewed against all six documents in `requirements/input_documents`: `system.md`, `wc.md`,
 `pc.md`, `vc.md`, `webui.md`, and `ui_draft.md`. This is the canonical plan;
 the older copy under `.kilo/plans/` is not maintained.
 

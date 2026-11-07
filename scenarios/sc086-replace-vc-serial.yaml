@@ -1,6 +1,31 @@
-# SC086 — Replace a VC serial: historical identity and lifetime counters are
-# preserved, calibration/revision is reset, and the replacement must be
-# explicitly re-armed before it can water.
+# SC086 - Replace VC serial
+#
+# Summary: Replace a VC serial: historical identity and lifetime counters
+# are ...
+# Setup: fixture `default`, seed 81, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: comm.add (serial=10, role=1, address=100)
+#   at 0 ms: comm.bind (serial=10, destination=0)
+#   at 0 ms: comm.arm (serial=10)
+#   at 0 ms: comm.seed (serial=10, lifetime_volume_ul=123456,
+#     lifetime_cycles=7)
+#   at 10 ms: comm.replace (old_serial=10, new_serial=20, address=101)
+#   at 20 ms: comm.find (serial=20)
+#
+# Expectation:
+#   finally: comm.result eq 1
+#   finally: comm.count eq 2
+#   finally: comm.serial eq 20
+#   finally: comm.destination eq 0
+#   finally: comm.armed eq 0
+#   finally: comm.revision eq 0
+#   finally: comm.lifetime_volume eq 123456
+#   finally: comm.lifetime_cycles eq 7
+#
+# Cross-reference: SC086; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC086
 config: default

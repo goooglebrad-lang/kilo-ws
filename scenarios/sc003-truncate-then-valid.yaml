@@ -1,5 +1,23 @@
-# SC03 — Truncated frame then a valid frame: resynchronize and apply only the
-# valid request.
+# SC003 - Truncate then valid
+#
+# Summary: Truncated frame then a valid frame: resynchronize and apply only
+# the ...
+# Setup: fixture `default`, seed 70, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: frame.pack (dst=1, src=0, session=1, seq=1)
+#   at 10 ms: frame.truncate (value=4)
+#   at 20 ms: frame.unpack
+#   at 30 ms: frame.pack (dst=1, src=0, session=1, seq=1)
+#   at 40 ms: frame.unpack
+#
+# Expectation:
+#   eventually_within: frame.unpack_status eq 1 (within 30 ms)
+#   finally: frame.unpack_status eq 0
+#
+# Cross-reference: SC003; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC003
 config: default

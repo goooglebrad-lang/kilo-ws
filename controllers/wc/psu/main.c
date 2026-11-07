@@ -1,4 +1,6 @@
-/* PSU (power supply unit) safe-output main.
+/**
+ * @file main.c
+ * @brief PSU (power supply unit) safe-output main.
  *
  * On reset all downstream rails and the CCU supply are de-energized; the PSU
  * must run its supply checks and authorize rails before enabling them. The
@@ -18,8 +20,18 @@
 #include "hal/mcu/link_exercise.h"
 #include "hal/mcu/node_exercise.h"
 
+/** @brief Linker-retention self-check implemented by the C++ controller. */
 extern int irr_psu_selfcheck(void);
 
+/**
+ * @brief Populate one nominal control-step input sample.
+ *
+ * Every rail is reported at 12000 mV and 100 mA, with mains present and the
+ * CCU heartbeat healthy.
+ *
+ * @param in      Destination sample; fully overwritten.
+ * @param now_us  Monotonic instant of the sample, microseconds.
+ */
 static void fill_inputs(irr_psu_inputs_c_t *in, uint64_t now_us)
 {
     int i;
@@ -39,6 +51,14 @@ static void fill_inputs(irr_psu_inputs_c_t *in, uint64_t now_us)
     in->now_us = now_us;
 }
 
+/**
+ * @brief Application task: run the boot self-checks, then drive the PSU.
+ *
+ * The rail/CCU enable commands are not applied to hardware yet; the ADC inputs
+ * and rail drivers are completed at hardware bring-up.
+ *
+ * @param pvParameters  Unused.
+ */
 static void vApplicationTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -69,6 +89,10 @@ static void vApplicationTask(void *pvParameters)
     }
 }
 
+/**
+ * @brief FreeRTOS stack-overflow hook: disable interrupts and halt.
+ *
+ */
 void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 {
     (void)xTask;
@@ -79,9 +103,14 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 }
 
 /* Static task storage (configSUPPORT_DYNAMIC_ALLOCATION = 0). */
-static StaticTask_t g_app_tcb;
-static StackType_t g_app_stack[256];
+static StaticTask_t g_app_tcb;        /**< Static task control block. */
+static StackType_t g_app_stack[256];  /**< Static application task stack. */
 
+/**
+ * @brief Create the static application task and start the scheduler.
+ *
+ *         CPU halted if the scheduler returns.
+ */
 int main(void)
 {
     (void)xTaskCreateStatic(vApplicationTask, "psu_app", 256, NULL, 1,

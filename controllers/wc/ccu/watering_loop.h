@@ -1,6 +1,15 @@
 #ifndef IRR_CONTROLLERS_WC_CCU_WATERING_LOOP_H
 #define IRR_CONTROLLERS_WC_CCU_WATERING_LOOP_H
 
+/**
+ * @file watering_loop.h
+ * @brief End-to-end watering loop that ties decision primitives to the
+ *        delivery sequencer.
+ *
+ * Uses bounded member state only: no heap, no exceptions, no RTTI, no static
+ * locals. The same class runs on host tests and on the CCU target.
+ */
+
 /*
  * End-to-end watering loop (S13 integration), C++17 WC class.
  *
@@ -30,108 +39,262 @@ namespace wc {
 /* Bound single-channel soil source, independent of the watering VC. Preserve
  * its local capture timestamp/quality; reading a cache is not a new sample.
  * Missing/unsupported bindings must not return another zone's reading. */
+/**
+ * @brief Bound single-channel soil sampling callback.
+ *
+ * The callback must preserve the sample's local capture timestamp and quality;
+ * reading a cache is not a new sample. A missing or unsupported binding must
+ * not return another zone's reading.
+ *
+ * @param ctx            Caller context.
+ * @param sensor_serial  Explicit soil-sensor serial.
+ * @param now_us         Current monotonic instant.
+ * @param out            Receives the telemetry sample.
+ */
 typedef void (*MoistureSampleFn)(void *ctx, uint32_t sensor_serial,
                                  irr_time_us now_us, irr_telemetry_t *out);
 
+/**
+ * @brief One plan entry for an irrigation destination.
+ */
 struct WateringEntry {
-    int destination = -1;
-    uint32_t vc_serial = 0;
-    uint32_t pc_serial = 0;
-    uint8_t valve_index = 0;      /* PC outlet (0..3) for this entry's line */
-    uint64_t volume_ul = 0;      /* schedule dose (and manual dose) */
-    irr_time_us deadline_us = 0; /* per-delivery absolute deadline (delta) */
-    irr_time_us permit_us = 0;   /* PC permit (delta) */
+    int destination = -1;        /**< destination index */
+    uint32_t vc_serial = 0;      /**< destination VC serial, 0 for a VC-less line */
+    uint32_t pc_serial = 0;      /**< PC serial */
+    uint8_t valve_index = 0;      /**< PC outlet (0..3) for this entry's line */
+    uint64_t volume_ul = 0;      /**< schedule dose (and manual dose) */
+    irr_time_us deadline_us = 0; /**< per-delivery absolute deadline (delta) */
+    irr_time_us permit_us = 0;   /**< PC permit (delta) */
 
-    irr_recurrence_t schedule{};
-    bool schedule_enabled = false; /* moisture mode: eligibility gate only */
+    irr_recurrence_t schedule{}; /**< recurrence configuration */
+    bool schedule_enabled = false; /**< moisture mode: eligibility gate only */
 
-    irr_moisture_config_t moisture{};
-    bool moisture_enabled = false; /* selects moisture instead of schedule */
-    uint32_t moisture_sensor_serial = 0; /* explicit soil source; 0 = unbound */
+    irr_moisture_config_t moisture{}; /**< moisture policy configuration */
+    bool moisture_enabled = false; /**< selects moisture instead of schedule */
+    uint32_t moisture_sensor_serial = 0; /**< explicit soil source; 0 = unbound */
 };
 
+/**
+ * @brief End-to-end watering loop over a bounded plan of destinations.
+ *
+ * Evaluates due schedule occurrences and dry-soil doses on each step, enqueues
+ * their deliveries, and advances the WateringCoordinator so the PC/VC cores
+ * execute the ordered dose.
+ */
 class WateringLoop {
 public:
     /* One plan entry per irrigation destination: up to 32 VCs plus 4 VC-less
      * lines (D9/D10). Bounded static arrays only. */
+    /** @brief Maximum number of plan entries. */
     static constexpr size_t kMaxEntries = 36;
 
+    /**
+     * @brief Construct a loop over the given coordinators.
+     *
+     * The referenced coordinators must outlive this object.
+     *
+     * @param cc   Commissioning inventory.
+     * @param sup  Device supervisor.
+     * @param wc   Delivery sequencer.
+     */
     WateringLoop(CommissioningCoordinator &cc, DeviceSupervisor &sup,
                  WateringCoordinator &wc);
 
-    /* Add a plan entry. Returns false when full or the destination collides
-     * with an existing entry, or a selected recurrence/moisture config is invalid. */
+    /**
+     * @brief Add a plan entry.
+     * @param e  Entry to add.
+     * @return   false when the plan is full, the destination collides with an
+     *           existing entry, or a selected recurrence/moisture config is
+     *           invalid.
+     */
     bool addEntry(const WateringEntry &e);
 
-    /* Maintain admitted moisture work independently of calendar eligibility.
+    /**
+     * @brief Maintain admitted moisture work independently of calendar
+     *        eligibility.
+     *
      * Call before advancing the coordinator on paths that bypass policy step.
-     * Only the admitted operation's Done can release pending, at a valid time. */
+     * Only the admitted operation's Done releases pending work, at a valid
+     * time.
+     *
+     * @param now_us  Current monotonic instant.
+     */
     void trackPending(irr_time_us now_us);
 
-    /* Advance one step: evaluate due schedule occurrences and dry-soil doses,
-     * enqueue their deliveries, then step the coordinator and return the
-     * command to apply to the actuator cores. `moisture_fn` may be null when
-     * no entry is moisture-driven. */
+    /**
+     * @brief Advance one step.
+     *
+     * Evaluates due schedule occurrences and dry-soil doses, enqueues their
+     * deliveries, then steps the coordinator.
+     *
+     * @param now_us       Current monotonic instant.
+     * @param epoch_s      Current authoritative local epoch seconds.
+     * @param fb           Coordinator feedback for this tick.
+     * @param moisture_fn  Soil sampling callback; may be null when no entry is
+     *                     moisture-driven.
+     * @param moisture_ctx Context passed to @p moisture_fn.
+     * @return             Command to apply to the actuator cores.
+     */
     WcCommand step(irr_time_us now_us, int64_t epoch_s,
                    const WateringCoordinator::Feedback &fb,
                     MoistureSampleFn moisture_fn, void *moisture_ctx);
 
-    /* Manual one-shot delivery (bypasses schedule/moisture). */
+    /**
+     * @brief Queue a manual one-shot delivery (bypasses schedule/moisture).
+     * @param destination  Destination index.
+     * @param vc_serial    VC serial, 0 for a VC-less line.
+     * @param pc_serial    PC serial.
+     * @param valve_index  PC outlet (0..3).
+     * @param volume_ul    Requested volume in microlitres.
+     * @param deadline_us  Absolute delivery deadline.
+     * @param permit_us    PC permit duration.
+     * @param now_us       Current monotonic instant.
+     * @return             true when the delivery was admitted.
+     */
     bool manualDeliver(int destination, uint32_t vc_serial, uint32_t pc_serial,
                        uint8_t valve_index, uint64_t volume_ul,
                        irr_time_us deadline_us, irr_time_us permit_us,
                        irr_time_us now_us);
 
+    /**
+     * @brief Number of plan entries.
+     * @return Entry count.
+     */
     size_t entryCount() const { return count_; }
+    /**
+     * @brief Access a plan entry by index.
+     * @param i  Entry index.
+     * @return   Reference to the entry.
+     */
     const WateringEntry &entry(size_t i) const { return entries_[i]; }
+    /**
+     * @brief True while the coordinator has an active delivery.
+     * @return true when busy.
+     */
     bool busy() const { return wc_.active(); }
+    /**
+     * @brief Volume accounted for a destination.
+     * @param destination  Destination index.
+     * @return             Accounted microlitres.
+     */
     uint64_t accounted(int destination) const
     {
         return wc_.volumeAccounted(destination);
     }
+    /**
+     * @brief Number of schedule occurrences claimed so far.
+     * @return Claim count.
+     */
     uint32_t schedulesClaimed() const { return schedules_claimed_; }
+    /**
+     * @brief Number of moisture doses released so far.
+     * @return Dose count.
+     */
     uint32_t dosesReleased() const { return doses_released_; }
     /* Read-only, claim/watermark-aware recurrence preview for schedule policy.
      * No delivery/arming/budget permission is implied. Moisture gates are not
      * scheduled doses and return false, as do invalid indices/pending scans. */
+    /**
+     * @brief Read-only, claim/watermark-aware recurrence preview.
+     *
+     * No delivery, arming, or budget permission is implied. Moisture gates are
+     * not scheduled doses; invalid indices and pending scans return false.
+     *
+     * @param index             Plan entry index.
+     * @param from_epoch        Preview start in epoch seconds.
+     * @param occurrence_epoch  Receives the occurrence epoch, or NULL.
+     * @param window_close      Receives the window-close epoch, or NULL.
+     * @return                  true when a scheduled occurrence is available.
+     */
     bool nextScheduledOccurrence(size_t index, int64_t from_epoch,
                                    int64_t *occurrence_epoch, int64_t *window_close) const;
 
     /* Owner-thread bounded policy ports, not a durable config transaction.
      * Only moisture parameters can change here; bindings/policy/recurrence are
      * not rebuilt. Admitted work blocks edits/rearm; restrictions survive saves. */
+    /**
+     * @brief Change an entry's moisture parameters.
+     *
+     * Owner-thread bounded policy port, not a durable config transaction. Only
+     * moisture parameters can change; bindings, policy and recurrence are not
+     * rebuilt. Admitted work blocks the edit.
+     *
+     * @param index   Plan entry index.
+     * @param cfg     New moisture configuration.
+     * @param now_us  Current monotonic instant.
+     * @return        true when the configuration was accepted.
+     */
     bool reconfigureMoisture(size_t index, const irr_moisture_config_t &cfg,
                               irr_time_us now_us);
+    /**
+     * @brief Re-arm moisture policy for an entry.
+     * @param index   Plan entry index.
+     * @param now_us  Current monotonic instant.
+     * @return        true when re-armed.
+     */
     bool rearmMoisture(size_t index, irr_time_us now_us);
+    /**
+     * @brief Read an entry's moisture state.
+     * @param index  Plan entry index.
+     * @param out    Receives the state.
+     * @return       true when the index selects a moisture-enabled entry.
+     */
     bool moistureState(size_t index, irr_moisture_t &out) const;
     /* Suspend suggestions/admissions without discarding policy evidence or
      * interrupting active monotonic stop/isolation and pending-result tracking. */
+    /**
+     * @brief Enable or suspend automatic suggestions/admissions.
+     *
+     * Suspension preserves policy evidence and does not interrupt active
+     * monotonic stop/isolation or pending-result tracking.
+     *
+     * @param enabled  New admission-enable flag.
+     */
     void setAutomaticAdmissionEnabled(bool enabled) { automatic_admission_enabled_ = enabled; }
+    /**
+     * @brief True when automatic admission is enabled.
+     * @return Automatic admission flag.
+     */
     bool automaticAdmissionEnabled() const { return automatic_admission_enabled_; }
 
 private:
+    /**
+     * @brief Per-entry runtime state paired with a WateringEntry.
+     */
     struct EntryState {
-        irr_scheduler_t scheduler;
-        irr_moisture_t moisture;
-        irr_operation_id_t moisture_pending = IRR_OPERATION_ID_NONE;
-        bool moisture_terminal_observed = false;
+        irr_scheduler_t scheduler; /**< recurrence scheduler state */
+        irr_moisture_t moisture;   /**< moisture policy state */
+        irr_operation_id_t moisture_pending = IRR_OPERATION_ID_NONE; /**< admitted moisture operation */
+        bool moisture_terminal_observed = false; /**< terminal Done seen for pending work */
     };
 
+    /**
+     * @brief Build a delivery request for an entry and enqueue it.
+     * @param e                    Plan entry.
+     * @param volume_ul            Volume for this delivery.
+     * @param trigger              Operation trigger.
+     * @param now_us               Current monotonic instant.
+     * @param admitted_id          Receives the admitted operation id, or NULL.
+     * @param window_close_us      Watering-window close instant.
+     * @param civil_open_epoch_s   Civil window open epoch seconds.
+     * @param civil_close_epoch_s  Civil window close epoch seconds.
+     * @return                     true when the delivery was admitted.
+     */
     bool enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
                       irr_operation_trigger_t trigger, irr_time_us now_us,
                       irr_operation_id_t *admitted_id = nullptr,
                       irr_time_us window_close_us = IRR_TIME_NEVER,
                       int64_t civil_open_epoch_s = 0, int64_t civil_close_epoch_s = 0);
 
-    CommissioningCoordinator &cc_;
-    DeviceSupervisor &sup_;
-    WateringCoordinator &wc_;
-    WateringEntry entries_[kMaxEntries];
-    EntryState states_[kMaxEntries];
-    size_t count_ = 0;
-    uint32_t schedules_claimed_ = 0;
-    uint32_t doses_released_ = 0;
-    bool automatic_admission_enabled_ = true;
+    CommissioningCoordinator &cc_; /**< commissioning inventory */
+    DeviceSupervisor &sup_;        /**< device supervisor */
+    WateringCoordinator &wc_;      /**< delivery sequencer */
+    WateringEntry entries_[kMaxEntries]; /**< plan entries */
+    EntryState states_[kMaxEntries]; /**< per-entry runtime state */
+    size_t count_ = 0;             /**< number of plan entries */
+    uint32_t schedules_claimed_ = 0; /**< schedule occurrences claimed */
+    uint32_t doses_released_ = 0;  /**< moisture doses released */
+    bool automatic_admission_enabled_ = true; /**< automatic admission gate */
 };
 
 } // namespace wc

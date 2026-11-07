@@ -1,4 +1,21 @@
-# SC021 — Clock moves backwards: no duplicate occurrence after the claim.
+# SC021 - Clock backwards
+#
+# Summary: Clock moves backwards: no duplicate occurrence after the claim.
+# Setup: fixture `default`, seed 34, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=daily, hour=6, minute=0, window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767334200)
+#   at 50 ms: sched.claim
+#   at 100 ms: clock.set (epoch=1767247800)
+#
+# Expectation:
+#   eventually_within: sched.due eq 1 (within 20 ms)
+#   finally: sched.due eq 0
+#
+# Cross-reference: SC021; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC021
 config: default

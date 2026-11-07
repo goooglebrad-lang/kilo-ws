@@ -1,4 +1,25 @@
-# SC066 — Moisture rises only after soak: no premature repeated dose.
+# SC066 - Moisture no premature
+#
+# Summary: Moisture rises only after soak: no premature repeated dose.
+# Setup: fixture `default`, seed 40, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: moist.init (volume_ul=5000, daily_cap_ul=15000,
+#     max_sample_age_us=1000000, campaign_cap_ul=15000, max_campaign_doses=3,
+#     dry_threshold=300, wet_threshold=600, soak_minutes=30)
+#   at 0 ms: moist.window (window=1)
+#   at 0 ms: moist.reading (reading=100, quality=2)
+#   at 0 ms: clock.set (epoch=0)
+#   at 50 ms: moist.record
+#   at 100 ms: clock.advance (seconds=60)
+#
+# Expectation:
+#   finally: moist.state eq 1
+#   finally: moist.dose_now eq 0
+#
+# Cross-reference: SC066; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC066
 config: default

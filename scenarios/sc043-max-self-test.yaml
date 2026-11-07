@@ -1,4 +1,22 @@
-# SC43 — Maximum self-test: four check groups recorded in one bounded run.
+# SC043 - Max self test
+#
+# Summary: Maximum self-test: four check groups recorded in one bounded run.
+# Setup: fixture `default`, seed 57, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: check.start (plan=1,2,3,4)
+#   at 50 ms: check.record (id=1, pass=1)
+#   at 50 ms: check.record (id=2, pass=1)
+#   at 50 ms: check.record (id=3, pass=1)
+#   at 50 ms: check.record (id=4, pass=1)
+#
+# Expectation:
+#   finally: check.planned eq 4
+#   finally: check.pass_count eq 4
+#
+# Cross-reference: SC043; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC043
 config: default

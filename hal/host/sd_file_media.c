@@ -1,3 +1,9 @@
+/**
+ * @file sd_file_media.c
+ * @brief Implementation of the file-backed SD-style medium (see
+ *        sd_file_media.h).
+ */
+
 #define _GNU_SOURCE 1
 #include "hal/host/sd_file_media.h"
 
@@ -10,6 +16,9 @@
 #define IRR_SD_FILE_TMP_SUFFIX ".tmp"
 #define IRR_SD_FILE_PATH_MAX 1024
 
+/**
+ * @brief Bind an SD-style media region to a backing file path.
+ */
 void irr_sd_file_media_init(irr_sd_file_media_t *fm, irr_media_t *media,
                             const char *path)
 {
@@ -17,6 +26,13 @@ void irr_sd_file_media_init(irr_sd_file_media_t *fm, irr_media_t *media,
     fm->path = path;
 }
 
+/**
+ * @brief Best-effort sync of the directory containing @p path.
+ *
+ * Makes an atomic rename durable; failures are ignored.
+ *
+ * @param path  File whose parent directory should be synced.
+ */
 static void fsync_parent_dir(const char *path)
 {
     char dir[IRR_SD_FILE_PATH_MAX];
@@ -40,6 +56,13 @@ static void fsync_parent_dir(const char *path)
     }
 }
 
+/**
+ * @brief Load the backing file into @c media->backing.
+ *
+ * @note Reads through a temporary buffer and publishes only a complete,
+ *       size-correct image, so a short file never partially overwrites the live
+ *       backing.
+ */
 int irr_sd_file_media_load(irr_sd_file_media_t *fm)
 {
     FILE *f;
@@ -70,6 +93,13 @@ int irr_sd_file_media_load(irr_sd_file_media_t *fm)
     return 0;
 }
 
+/**
+ * @brief Save @c media->backing to the backing file.
+ *
+ * @note Writes a sibling temp file, fsyncs it, renames it atomically over the
+ *       target and syncs the parent directory, so a crash never leaves a
+ *       truncated live image.
+ */
 int irr_sd_file_media_save(irr_sd_file_media_t *fm)
 {
     FILE *f;

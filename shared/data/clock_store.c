@@ -1,11 +1,23 @@
+/**
+ * @file clock_store.c
+ * @brief Implementation of the journal-backed clock checkpoint store (see
+ *        clock_store.h).
+ */
+
 #include "shared/data/clock_store.h"
 
 #include <string.h>
 
-/* Version 1, little endian, fixed 76-byte payload. */
+/** @brief Version 1, little endian, fixed 76-byte payload. */
 #define PAYLOAD_SIZE IRR_CLOCK_STORE_PAYLOAD_SIZE
 _Static_assert(PAYLOAD_SIZE <= IRR_JOURNAL_MAX_PAYLOAD, "clock checkpoint fits journal payload");
 
+/**
+ * @brief Store a little-endian fixed-width unsigned value.
+ * @param p  Destination.
+ * @param v  Value.
+ * @param n  Byte width.
+ */
 static void put(uint8_t *p, uint64_t v, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) {
@@ -13,6 +25,12 @@ static void put(uint8_t *p, uint64_t v, unsigned n)
     }
 }
 
+/**
+ * @brief Load a little-endian fixed-width unsigned value.
+ * @param p  Source.
+ * @param n  Byte width.
+ * @return   Value.
+ */
 static uint64_t get(const uint8_t *p, unsigned n)
 {
     uint64_t v = 0;
@@ -22,6 +40,11 @@ static uint64_t get(const uint8_t *p, unsigned n)
     return v;
 }
 
+/**
+ * @brief Validate a clock authority before encoding or after decoding.
+ * @param c  Clock authority.
+ * @return   true when the state is internally consistent.
+ */
 static bool validate(const irr_clock_authority_t *c)
 {
     irr_clock_authority_t probe;
@@ -58,6 +81,11 @@ static bool validate(const irr_clock_authority_t *c)
            irr_clock_set_utc(&probe, IRR_CLOCK_SRC_MANUAL, &utc, 0, 0, 0);
 }
 
+/**
+ * @brief Encode a clock authority into the fixed 76-byte payload.
+ * @param p  Destination payload.
+ * @param c  Clock authority.
+ */
 static void encode(uint8_t *p, const irr_clock_authority_t *c)
 {
     memset(p, 0, PAYLOAD_SIZE);
@@ -74,11 +102,23 @@ static void encode(uint8_t *p, const irr_clock_authority_t *c)
     put(p + 66, c->generation, 8);
 }
 
+/**
+ * @brief Reinterpret a 16-bit two's-complement value.
+ * @param value  Raw value.
+ * @return       Signed value.
+ */
 static int16_t signed16(uint16_t value)
 {
     return value <= INT16_MAX ? (int16_t)value : (int16_t)((int32_t)value - 65536);
 }
 
+/**
+ * @brief Decode and validate a clock checkpoint payload.
+ * @param p  Payload bytes.
+ * @param n  Payload length.
+ * @param c  Receives the clock authority.
+ * @return   true when the payload is valid.
+ */
 static bool decode(const uint8_t *p, uint8_t n, irr_clock_authority_t *c)
 {
     if (n != PAYLOAD_SIZE || p[0] != 1u || p[2] > 1u || p[3] > 1u ||
@@ -102,6 +142,7 @@ static bool decode(const uint8_t *p, uint8_t n, irr_clock_authority_t *c)
     return validate(c);
 }
 
+/** @brief Bind a clock store to a journal region. */
 void irr_clock_store_init(irr_clock_store_t *s, irr_media_t *media,
                           uint32_t base_off, uint32_t region_size)
 {
@@ -110,6 +151,7 @@ void irr_clock_store_init(irr_clock_store_t *s, irr_media_t *media,
     irr_journal_init(&s->journal, media, base_off, region_size);
 }
 
+/** @brief Recover the newest clock checkpoint from the journal. */
 bool irr_clock_store_recover(irr_clock_store_t *s, irr_clock_authority_t *out,
                              bool *has_checkpoint)
 {
@@ -144,6 +186,7 @@ bool irr_clock_store_recover(irr_clock_store_t *s, irr_clock_authority_t *out,
     return true;
 }
 
+/** @brief Append a validated clock checkpoint. */
 bool irr_clock_store_save(irr_clock_store_t *s, const irr_clock_authority_t *c)
 {
     if (s == NULL || c == NULL || !s->ready || !validate(c) ||

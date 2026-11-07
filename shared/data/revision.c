@@ -1,9 +1,16 @@
+/**
+ * @file revision.c
+ * @brief Implementation of revision staging and reconcile (see revision.h).
+ */
+
 #include "shared/data/revision.h"
 
 #include <string.h>
 
+/** @brief Configuration blob version used by the revision wrapper. */
 #define IRR_REVISION_CONFIG_VERSION 1u
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFF);
@@ -12,12 +19,14 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/** @brief Pack a revision blob, rejecting oversized input. */
 uint16_t irr_revision_blob_pack(uint8_t *out, uint32_t revision, uint8_t armed,
                                 const uint8_t *data, uint8_t len)
 {
@@ -33,6 +42,7 @@ uint16_t irr_revision_blob_pack(uint8_t *out, uint32_t revision, uint8_t armed,
     return (uint16_t)(5u + len);
 }
 
+/** @brief Unpack and validate a revision blob. */
 bool irr_revision_blob_unpack(const uint8_t *in, uint16_t in_len,
                               uint32_t *revision, uint8_t *armed, uint8_t *data,
                               uint8_t *len)
@@ -59,6 +69,7 @@ bool irr_revision_blob_unpack(const uint8_t *in, uint16_t in_len,
     return true;
 }
 
+/** @brief Recover the store and load the active configuration. */
 void irr_revision_init(irr_revision_t *r, irr_config_store_t *store)
 {
     memset(r, 0, sizeof(*r));
@@ -76,6 +87,7 @@ void irr_revision_init(irr_revision_t *r, irr_config_store_t *store)
     irr_revision_blob_unpack(blob, blen, &r->revision, &r->armed, r->data, &r->len);
 }
 
+/** @brief Stage a revision without changing state on invalid input. */
 bool irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
                         const uint8_t *data, uint8_t len)
 {
@@ -93,6 +105,7 @@ bool irr_revision_stage(irr_revision_t *r, uint32_t revision, uint8_t armed,
     return true;
 }
 
+/** @brief Commit the staged revision, reconcile it, and unarm on failure. */
 int irr_revision_commit(irr_revision_t *r)
 {
     if (!r->has_staged) {
@@ -125,6 +138,7 @@ int irr_revision_commit(irr_revision_t *r)
     return 0;
 }
 
+/** @brief Verify the committed configuration matches the staged revision. */
 bool irr_revision_reconcile(irr_revision_t *r)
 {
     if (!r->has_staged) {
@@ -157,6 +171,7 @@ bool irr_revision_reconcile(irr_revision_t *r)
     return true;
 }
 
+/** @brief Persist the safe unarmed state (best effort). */
 void irr_revision_unarm(irr_revision_t *r)
 {
     r->armed = 0;

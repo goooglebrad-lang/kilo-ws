@@ -1,5 +1,21 @@
-# SC52 — Both config slots corrupt: no valid slot recovers, forcing unarmed
-# defaults with an explicit configuration fault.
+# SC052 - Both slots corrupt
+#
+# Summary: Both config slots corrupt: no valid slot recovers, forcing
+# unarmed ...
+# Setup: fixture `default`, seed 64, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: store.init
+#   at 0 ms: store.commit (value=1)
+#   at 50 ms: store.corrupt
+#   at 100 ms: store.recover
+#
+# Expectation:
+#   finally: store.recovered eq 0
+#
+# Cross-reference: SC052; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC052
 config: default

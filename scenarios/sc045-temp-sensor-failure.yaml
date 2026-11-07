@@ -1,6 +1,19 @@
-# SC045 — Temperature sensor failure: an invalid temperature reading degrades
-# the protection scope (no false overtemperature trip) and the PSU keeps
-# running on the valid mains/rail inputs.
+# SC045 - Temp sensor failure
+#
+# Summary: Temperature sensor failure: an invalid temperature reading
+# degrades ...
+# Setup: fixture `default`, seed 89, duration 20 ms.
+#
+# Stimulus:
+#   at 0 ms: set (signal=psu.temp_quality, value=0)
+#
+# Expectation:
+#   never: psu.fault eq 1
+#   eventually_within: psu.indicator eq 2 (within 20 ms)
+#
+# Cross-reference: SC045; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC045
 config: default

@@ -1,3 +1,9 @@
+/**
+ * @file rs485_network.cpp
+ * @brief Implementation of the simulated RS-485 network (see
+ *        rs485_network.h).
+ */
+
 #include "sim/world/rs485_network.h"
 
 #include <cstdio>
@@ -10,7 +16,7 @@ namespace irr {
 
 namespace {
 
-/* Parse "VC-%04d" into a uint32_t serial (0 when it does not match). */
+/** @brief Parse a "VC-%04d" serial; returns 0 when it does not match. */
 uint32_t serial_from_string(const char *s)
 {
     unsigned int v = 0;
@@ -20,7 +26,7 @@ uint32_t serial_from_string(const char *s)
     return (uint32_t)v;
 }
 
-/* Parse "PC-%04d" into a uint32_t serial (0 when it does not match). */
+/** @brief Parse a "PC-%04d" serial; returns 0 when it does not match. */
 uint32_t pc_serial_from_string(const char *s)
 {
     unsigned int v = 0;
@@ -30,6 +36,7 @@ uint32_t pc_serial_from_string(const char *s)
     return (uint32_t)v;
 }
 
+/** @brief Pack an empty message of the given type into a payload buffer. */
 void pack_msg(irr_msg_type_t type, uint8_t *payload, uint8_t *payload_len)
 {
     irr_msg_t m;
@@ -42,6 +49,10 @@ void pack_msg(irr_msg_type_t type, uint8_t *payload, uint8_t *payload_len)
 
 } /* namespace */
 
+/**
+ * @brief Rebuild the bus and controller cores to match @p topo, then run
+ *        discovery.
+ */
 void Rs485Network::resync(const SimTopology &topo)
 {
     pcs_.clear();
@@ -168,6 +179,7 @@ void Rs485Network::resync(const SimTopology &topo)
     ran_ = true;
 }
 
+/** @brief Run HELLO/HELLO_ACK discovery and assign bus addresses. */
 void Rs485Network::runDiscovery()
 {
     /* Combined responder list: PCs first, then VCs, present nodes only. */
@@ -325,6 +337,9 @@ void Rs485Network::runDiscovery()
     }
 }
 
+/**
+ * @brief Feed each core its peripheral inputs and advance it one step.
+ */
 void Rs485Network::step(const SimTopology &topo, int64_t now_us)
 {
     if (!ran_) {
@@ -397,6 +412,7 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
     }
 }
 
+/** @brief Copy sensor values and validity from topology into a VC node. */
 void Rs485Network::copySensors(VcNode &vc, const VcState &vs)
 {
     vc.light_lux = vs.light_lux;
@@ -441,6 +457,7 @@ void Rs485Network::copySensors(VcNode &vc, const VcState &vs)
     vc.node_ctx.moisture_valid = vc.moisture_valid;
 }
 
+/** @brief Build a VC core's peripheral inputs from its topology state. */
 void Rs485Network::buildInputs(VcNode &vc, const VcState &vs, int64_t now_us)
 {
     std::memset(&vc.in, 0, sizeof(vc.in));
@@ -466,6 +483,7 @@ void Rs485Network::buildInputs(VcNode &vc, const VcState &vs, int64_t now_us)
     vc.in.now_us = now_us;
 }
 
+/** @brief Advance a VC core one step using the current inputs. */
 void Rs485Network::advance(VcNode &vc, int64_t now_us)
 {
     const bool energized = (vc.core.state == IRR_VC_STATE_OPENING ||
@@ -486,6 +504,7 @@ void Rs485Network::advance(VcNode &vc, int64_t now_us)
     irr_vc_step(&vc.core, &vc.in, &vc.out);
 }
 
+/** @brief Send a bare VC command frame and drive the bus to dispatch. */
 bool Rs485Network::sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us)
 {
     /* Inter-frame idle gap so listeners reset their RX buffers (and the node's
@@ -536,6 +555,9 @@ bool Rs485Network::sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us)
     return true;
 }
 
+/**
+ * @brief Send an OPEN command to a VC over the bus.
+ */
 bool Rs485Network::applyOpen(uint32_t serial, int64_t now_us)
 {
     VcNode *vc = findBySerial(serial);
@@ -549,6 +571,9 @@ bool Rs485Network::applyOpen(uint32_t serial, int64_t now_us)
     return vc->out.valve_open;
 }
 
+/**
+ * @brief Send a CLOSE command to a VC over the bus.
+ */
 bool Rs485Network::applyClose(uint32_t serial, int64_t now_us)
 {
     VcNode *vc = findBySerial(serial);
@@ -562,6 +587,7 @@ bool Rs485Network::applyClose(uint32_t serial, int64_t now_us)
     return !vc->out.valve_open;
 }
 
+/** @brief Send a PC command message and drive the bus to dispatch. */
 bool Rs485Network::sendPcCommand(PcNode &pc, const irr_msg_t &msg,
                                  int64_t now_us)
 {
@@ -607,6 +633,9 @@ bool Rs485Network::sendPcCommand(PcNode &pc, const irr_msg_t &msg,
     return true;
 }
 
+/**
+ * @brief Send a PC START delivery command over the bus.
+ */
 bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
                                 uint64_t volume_ul, int64_t deadline_us,
                                 int64_t permit_us, int64_t now_us,
@@ -627,6 +656,9 @@ bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
     return sendPcCommand(*pc, m, now_us);
 }
 
+/**
+ * @brief Send a PC STOP command over the bus.
+ */
 bool Rs485Network::applyPcStop(uint32_t serial, uint64_t operation_id,
                                int64_t now_us)
 {
@@ -641,6 +673,9 @@ bool Rs485Network::applyPcStop(uint32_t serial, uint64_t operation_id,
     return sendPcCommand(*pc, m, now_us);
 }
 
+/**
+ * @brief Send a PC RENEW (permit extension) command over the bus.
+ */
 bool Rs485Network::applyPcRenew(uint32_t serial, uint64_t operation_id,
                                 uint32_t renewal_seq, uint32_t permit_ms,
                                 int64_t now_us)
@@ -658,6 +693,10 @@ bool Rs485Network::applyPcRenew(uint32_t serial, uint64_t operation_id,
     return sendPcCommand(*pc, m, now_us);
 }
 
+/**
+ * @brief Read the PC's LEVEL sensor over the wire (TELEMETRY).
+ *                  the exchange failed.
+ */
 bool Rs485Network::readPcLevel(uint32_t serial, int64_t now_us,
                                int64_t *level_ml)
 {
@@ -706,6 +745,10 @@ bool Rs485Network::readPcLevel(uint32_t serial, int64_t now_us,
     return false;
 }
 
+/**
+ * @brief Read the PC core's delivery state for the coordinator feedback loop.
+ *                        microliters.
+ */
 bool Rs485Network::pcFeedback(uint32_t serial, uint64_t operation_id,
                               bool *terminal, bool *fault,
                               bool *dose_complete, uint64_t *dose_ul,
@@ -738,6 +781,9 @@ bool Rs485Network::pcFeedback(uint32_t serial, uint64_t operation_id,
     return true;
 }
 
+/**
+ * @brief Read a VC's observed soil moisture over the wire (TELEMETRY).
+ */
 bool Rs485Network::vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct)
 {
     VcNode *vc = findBySerial(serial);
@@ -757,6 +803,9 @@ bool Rs485Network::vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct)
     return true;
 }
 
+/**
+ * @brief Read a VC's moisture telemetry with a local acquisition timestamp.
+ */
 bool Rs485Network::vcMoistureTelemetry(uint32_t serial, int64_t now_us,
                                        irr_telemetry_t *out)
 {
@@ -776,6 +825,7 @@ bool Rs485Network::vcMoistureTelemetry(uint32_t serial, int64_t now_us,
     return true;
 }
 
+/** @brief Send a TELEMETRY request and collect the VC reply. */
 bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
                                  irr_msg_telemetry_t *out)
 {
@@ -827,6 +877,7 @@ bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
     return false;
 }
 
+/** @brief Build a PC core's inputs from its topology state. */
 void Rs485Network::buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us)
 {
     std::memset(&pc.in, 0, sizeof(pc.in));
@@ -880,6 +931,9 @@ void Rs485Network::buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us)
     pc.in.now_us = now_us;
 }
 
+/**
+ * @brief Fill the WC topology snapshot from the discovered network.
+ */
 bool Rs485Network::snapshot(irr_wc_topology_t *out) const
 {
     if (out == nullptr) {
@@ -1009,6 +1063,9 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
     return true;
 }
 
+/**
+ * @brief Set a VC's driver-fault injection.
+ */
 bool Rs485Network::setVcDriverFaults(uint32_t serial, const DriverFaults &faults)
 {
     VcNode *vc = findBySerial(serial);
@@ -1019,6 +1076,9 @@ bool Rs485Network::setVcDriverFaults(uint32_t serial, const DriverFaults &faults
     return true;
 }
 
+/**
+ * @brief Set a PC's driver-fault injection.
+ */
 bool Rs485Network::setPcDriverFaults(uint32_t serial, const DriverFaults &faults)
 {
     PcNode *pc = findPcBySerial(serial);
@@ -1029,6 +1089,9 @@ bool Rs485Network::setPcDriverFaults(uint32_t serial, const DriverFaults &faults
     return true;
 }
 
+/**
+ * @brief Reset accumulated statistics.
+ */
 void Rs485Network::resetStats(bool reset_pumps, bool reset_diagnostics)
 {
     if (reset_pumps) {
@@ -1045,6 +1108,9 @@ void Rs485Network::resetStats(bool reset_pumps, bool reset_diagnostics)
     }
 }
 
+/**
+ * @brief Mark a VC's moisture delivery as timed out (D11).
+ */
 void Rs485Network::setMoistureTimeout(uint32_t serial)
 {
     VcNode *vc = findBySerial(serial);
@@ -1053,6 +1119,9 @@ void Rs485Network::setMoistureTimeout(uint32_t serial)
     }
 }
 
+/**
+ * @brief Clear a VC's moisture-delivery timeout flag.
+ */
 void Rs485Network::clearMoistureTimeout(uint32_t serial)
 {
     VcNode *vc = findBySerial(serial);
@@ -1061,6 +1130,7 @@ void Rs485Network::clearMoistureTimeout(uint32_t serial)
     }
 }
 
+/** @brief Find a VC node by numeric serial. */
 Rs485Network::VcNode *Rs485Network::findBySerial(uint32_t serial)
 {
     for (VcNode &vc : vcs_) {
@@ -1071,6 +1141,7 @@ Rs485Network::VcNode *Rs485Network::findBySerial(uint32_t serial)
     return nullptr;
 }
 
+/** @brief Find a PC node by raw or role-qualified numeric serial. */
 Rs485Network::PcNode *Rs485Network::findPcBySerial(uint32_t serial)
 {
     for (PcNode &pc : pcs_) {
@@ -1083,6 +1154,7 @@ Rs485Network::PcNode *Rs485Network::findPcBySerial(uint32_t serial)
     return nullptr;
 }
 
+/** @brief Find a PC's topology state by PC id. */
 const PcState *Rs485Network::findPcState(const SimTopology &topo,
                                          int pc_id) const
 {
@@ -1094,6 +1166,7 @@ const PcState *Rs485Network::findPcState(const SimTopology &topo,
     return nullptr;
 }
 
+/** @brief Find a VC's topology state by PC/line/VC id. */
 const VcState *Rs485Network::findVcState(const SimTopology &topo, int pc_id,
                                          int line_id, int vc_id) const
 {

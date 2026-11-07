@@ -1,5 +1,21 @@
-# SC099 — End-to-end manual watering through the loop: a manual one-shot
-# delivery drives the coordinator to the PC/VC cores.
+# SC099 - Loop manual watering
+#
+# Summary: End-to-end manual watering through the loop: a manual one-shot delivers
+# its dose and completes.
+# Setup: fixture `default`, seed 102, duration 8000 ms.
+#
+# Stimulus:
+#   at 0 ms: loop.init
+#   at 0 ms: loop.manual (destination=0, vc=vc1, pc=pc, volume_ul=5000,
+#     deadline_us=60000000, permit_us=10000000)
+#
+# Expectation:
+#   eventually_within: wc.volume ge 5000 (within 8000 ms)
+#   eventually_within: wc.done eq 1 (within 8000 ms)
+#
+# Cross-reference: SC099; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC099
 config: default

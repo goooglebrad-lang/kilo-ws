@@ -1,19 +1,44 @@
+/**
+ * @file http.c
+ * @brief Implementation of the fixed-route HTTP/1.1 service core (see
+ *        http.h).
+ */
+
 #include "shared/net/http.h"
 
 #include <string.h>
 
 /* ---- helpers ----------------------------------------------------------- */
 
+/**
+ * @brief Write a byte span to the stream.
+ * @param s     Transport stream.
+ * @param data  Bytes to write.
+ * @param len   Number of bytes.
+ * @return      true when the transport write succeeds.
+ */
 static bool stream_write(irr_http_stream_t *s, const void *data, size_t len)
 {
     return s->write(s->ctx, (const uint8_t *)data, len) == 0;
 }
 
+/**
+ * @brief Write a NUL-terminated string to the stream.
+ * @param s    Transport stream.
+ * @param str  String to write.
+ * @return     true when the transport write succeeds.
+ */
 static bool stream_write_str(irr_http_stream_t *s, const char *str)
 {
     return stream_write(s, str, strlen(str));
 }
 
+/**
+ * @brief Write an unsigned value as decimal text.
+ * @param s  Transport stream.
+ * @param v  Value to write.
+ * @return   true when every byte write succeeds.
+ */
 static bool stream_write_u(irr_http_stream_t *s, size_t v)
 {
     char tmp[24];
@@ -30,6 +55,12 @@ static bool stream_write_u(irr_http_stream_t *s, size_t v)
     return true;
 }
 
+/**
+ * @brief Write an unsigned value as lowercase hexadecimal text.
+ * @param s  Transport stream.
+ * @param v  Value to write.
+ * @return   true when every byte write succeeds.
+ */
 static bool stream_write_hex(irr_http_stream_t *s, size_t v)
 {
     static const char digits[] = "0123456789abcdef";
@@ -47,6 +78,12 @@ static bool stream_write_hex(irr_http_stream_t *s, size_t v)
     return true;
 }
 
+/**
+ * @brief Compare two NUL-terminated strings case-insensitively (ASCII).
+ * @param a  First string.
+ * @param b  Second string.
+ * @return   true when the strings are equal ignoring ASCII case.
+ */
 static bool ci_equal(const char *a, const char *b)
 {
     while (*a != '\0' && *b != '\0') {
@@ -67,6 +104,9 @@ static bool ci_equal(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
+/**
+ * @brief Look up the reason phrase for a status code.
+ */
 const char *irr_http_reason(int status)
 {
     switch (status) {
@@ -99,6 +139,11 @@ const char *irr_http_reason(int status)
     }
 }
 
+/**
+ * @brief Write the HTTP status line for a status code.
+ * @param resp    Response bound to the stream.
+ * @param status  HTTP status code.
+ */
 static void send_status(irr_http_response_t *resp, int status)
 {
     irr_http_stream_t *s = resp->stream;
@@ -109,6 +154,12 @@ static void send_status(irr_http_response_t *resp, int status)
     stream_write_str(s, "\r\n");
 }
 
+/**
+ * @brief Write one response header line.
+ * @param resp   Response bound to the stream.
+ * @param name   Header name.
+ * @param value  Header value.
+ */
 static void send_header(irr_http_response_t *resp, const char *name, const char *value)
 {
     irr_http_stream_t *s = resp->stream;
@@ -118,12 +169,19 @@ static void send_header(irr_http_response_t *resp, const char *name, const char 
     stream_write_str(s, "\r\n");
 }
 
+/**
+ * @brief Terminate the response header block.
+ * @param resp  Response bound to the stream; marks headers as sent.
+ */
 static void end_headers(irr_http_response_t *resp)
 {
     stream_write_str(resp->stream, "\r\n");
     resp->headers_sent = true;
 }
 
+/**
+ * @brief One-shot response with Content-Length and an optional Content-Encoding.
+ */
 void irr_http_respond_encoded(irr_http_response_t *resp, int status,
                               const char *content_type, const char *content_encoding,
                               const uint8_t *body, size_t body_len)
@@ -132,6 +190,12 @@ void irr_http_respond_encoded(irr_http_response_t *resp, int status,
     irr_http_respond_body(resp, body, body_len);
 }
 
+/**
+ * @brief Begin a streamed Content-Length response.
+ *
+ * @note The caller must send exactly @p content_length bytes through
+ *       irr_http_respond_body(); the core does not enforce the total.
+ */
 void irr_http_respond_begin(irr_http_response_t *resp, int status,
                             const char *content_type, const char *content_encoding,
                             size_t content_length)
@@ -149,6 +213,9 @@ void irr_http_respond_begin(irr_http_response_t *resp, int status,
     end_headers(resp);
 }
 
+/**
+ * @brief Append body bytes to a streamed Content-Length response.
+ */
 void irr_http_respond_body(irr_http_response_t *resp, const uint8_t *data, size_t len)
 {
     if (len != 0u) {
@@ -156,12 +223,18 @@ void irr_http_respond_body(irr_http_response_t *resp, const uint8_t *data, size_
     }
 }
 
+/**
+ * @brief One-shot response with Content-Length.
+ */
 void irr_http_respond(irr_http_response_t *resp, int status, const char *content_type,
                       const uint8_t *body, size_t body_len)
 {
     irr_http_respond_encoded(resp, status, content_type, NULL, body, body_len);
 }
 
+/**
+ * @brief Send a fixed JSON body with the JSON content type.
+ */
 void irr_http_respond_json(irr_http_response_t *resp, int status, const char *json,
                            size_t len)
 {
@@ -169,6 +242,9 @@ void irr_http_respond_json(irr_http_response_t *resp, int status, const char *js
                      (const uint8_t *)json, len);
 }
 
+/**
+ * @brief Begin an SSE response (headers plus chunked Transfer-Encoding).
+ */
 void irr_http_sse_begin(irr_http_response_t *resp)
 {
     send_status(resp, 200);
@@ -180,6 +256,13 @@ void irr_http_sse_begin(irr_http_response_t *resp)
     resp->chunked = true;
 }
 
+/**
+ * @brief Write one HTTP chunk (hex length, CRLF, data, CRLF).
+ * @param resp  Response bound to the stream.
+ * @param data  Chunk bytes.
+ * @param len   Chunk length; zero writes nothing.
+ * @return      true when every byte write succeeds.
+ */
 static bool write_chunk(irr_http_response_t *resp, const void *data, size_t len)
 {
     if (len == 0u) return true;
@@ -189,6 +272,15 @@ static bool write_chunk(irr_http_response_t *resp, const void *data, size_t len)
         stream_write_str(resp->stream, "\r\n");
 }
 
+/**
+ * @brief Write one SSE field as a chunk.
+ * @param resp        Response bound to the stream.
+ * @param prefix      Field prefix bytes (e.g. "data: ").
+ * @param prefix_len  Prefix length in bytes.
+ * @param data        Field data bytes.
+ * @param len         Field data length in bytes.
+ * @return            true when every byte write succeeds.
+ */
 static bool write_sse_field(irr_http_response_t *resp, const char *prefix,
                             size_t prefix_len, const char *data, size_t len)
 {
@@ -199,6 +291,13 @@ static bool write_sse_field(irr_http_response_t *resp, const char *prefix,
         stream_write_str(resp->stream, "\n\r\n");
 }
 
+/**
+ * @brief Send one SSE event.
+ *
+ * Rejects invalid lengths, NUL bytes and event-name line injection before
+ * writing; data line endings are normalized into separate SSE data fields.
+ *
+ */
 bool irr_http_sse_send(irr_http_response_t *resp, const char *event, size_t event_len,
                        const char *data, size_t data_len)
 {
@@ -224,6 +323,9 @@ bool irr_http_sse_send(irr_http_response_t *resp, const char *event, size_t even
     return write_chunk(resp, "\n", 1u);
 }
 
+/**
+ * @brief Begin a generic chunked response.
+ */
 void irr_http_chunked_begin(irr_http_response_t *resp, int status,
                             const char *content_type)
 {
@@ -236,6 +338,9 @@ void irr_http_chunked_begin(irr_http_response_t *resp, int status,
     resp->chunked = true;
 }
 
+/**
+ * @brief Send one chunk in a chunked response.
+ */
 void irr_http_send_chunk(irr_http_response_t *resp, const uint8_t *data, size_t len)
 {
     if (len == 0u) {
@@ -244,12 +349,18 @@ void irr_http_send_chunk(irr_http_response_t *resp, const uint8_t *data, size_t 
     (void)write_chunk(resp, data, len);
 }
 
+/**
+ * @brief End a chunked response with the terminating chunk.
+ */
 void irr_http_chunked_end(irr_http_response_t *resp)
 {
     stream_write_str(resp->stream, "0\r\n\r\n");
     resp->chunked = false;
 }
 
+/**
+ * @brief End an SSE response with the terminating chunk.
+ */
 void irr_http_sse_end(irr_http_response_t *resp)
 {
     stream_write_str(resp->stream, "0\r\n\r\n");
@@ -258,8 +369,13 @@ void irr_http_sse_end(irr_http_response_t *resp)
 
 /* ---- request parsing --------------------------------------------------- */
 
-/* Read a single CRLF-terminated line (strips CRLF). Returns bytes read (>=0),
- * or -1 on error/EOF. */
+/**
+ * @brief Read a single CRLF-terminated line and strip the CRLF.
+ * @param stream  Transport stream.
+ * @param buf     Destination buffer.
+ * @param cap     Destination capacity.
+ * @return        Bytes read (>=0), or -1 on error, EOF or an overlong line.
+ */
 static long read_line(irr_http_stream_t *stream, char *buf, size_t cap)
 {
     size_t n = 0;
@@ -288,6 +404,12 @@ static long read_line(irr_http_stream_t *stream, char *buf, size_t cap)
     return -1; /* line too long */
 }
 
+/**
+ * @brief Parse the request line into method, path and query.
+ * @param req   Request to fill.
+ * @param line  NUL-terminated request line, modified in place.
+ * @return      true for a valid HTTP/1.0 or HTTP/1.1 request line.
+ */
 static bool parse_request_line(irr_http_request_t *req, char *line)
 {
     /* "METHOD SP TARGET SP HTTP/x.y" */
@@ -325,6 +447,12 @@ static bool parse_request_line(irr_http_request_t *req, char *line)
     return true;
 }
 
+/**
+ * @brief Send a plain-text rejection response.
+ * @param resp    Response bound to the stream.
+ * @param status  HTTP status code to send.
+ * @return        Always 1, the close-connection result for irr_http_serve().
+ */
 static int reject_request(irr_http_response_t *resp, int status)
 {
     const char *reason = irr_http_reason(status);
@@ -332,8 +460,16 @@ static int reject_request(irr_http_response_t *resp, int status)
     return 1;
 }
 
-/* The origin authority must be a single exact Host value, not a URL prefix.
- * This does not replace the listener's future trusted-Host/rebinding policy. */
+/**
+ * @brief Test whether a mutation request's Origin is acceptable.
+ *
+ * The origin authority must be a single exact Host value, not a URL prefix.
+ * This does not replace the listener's future trusted-Host/rebinding policy.
+ *
+ * @param req  Parsed request.
+ * @return     true when no Origin was supplied (non-browser client) or the
+ *             http:// authority exactly matches Host; false otherwise.
+ */
 static bool mutation_origin_allowed(const irr_http_request_t *req)
 {
     if (ci_equal(req->fetch_site, "cross-site")) return false;
@@ -350,6 +486,12 @@ static bool mutation_origin_allowed(const irr_http_request_t *req)
     return ci_equal(authority, req->host);
 }
 
+/**
+ * @brief Test whether a mutation body uses an accepted media type.
+ * @param value  Content-Type header value.
+ * @return       true for application/json or application/octet-stream,
+ *               ignoring parameters and surrounding whitespace.
+ */
 static bool mutation_type_allowed(const char *value)
 {
     char media[IRR_HTTP_MAX_CONTENT_TYPE];
@@ -361,6 +503,11 @@ static bool mutation_type_allowed(const char *value)
     return ci_equal(media, "application/json") || ci_equal(media, "application/octet-stream");
 }
 
+/**
+ * @brief Handle one request, with a fallback handler for unmatched routes.
+ *                     built-in 404.
+ *                     connection should close after a rejected request.
+ */
 int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
                       const irr_http_route_t *routes, size_t route_count,
                       irr_http_handler_t fallback)
@@ -516,6 +663,10 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
     return 0;
 }
 
+/**
+ * @brief Handle a single request on the stream: parse, dispatch, respond.
+ *                     connection should close after a rejected request.
+ */
 int irr_http_serve(irr_http_stream_t *stream, irr_http_request_t *req,
                    const irr_http_route_t *routes, size_t route_count)
 {

@@ -1,7 +1,22 @@
-# SC100 — PC status must correlate with the active operation. A legacy PC order
-# completes while a newer WC operation is active without having started its PC
-# order. Its terminal/dose-complete state must not be attributed to the newer
-# operation (no false success, no fabricated volume).
+# SC100 - PC status operation correlation
+#
+# Summary: PC status must correlate with the active operation. A legacy PC
+# order ...
+# Setup: fixture `default`, seed 100, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=5000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 10 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#
+# Expectation:
+#   never: wc.done eq 1
+#   finally: wc.volume eq 0
+#
+# Cross-reference: SC100; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC100
 config: default

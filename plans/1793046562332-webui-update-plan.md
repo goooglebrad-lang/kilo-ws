@@ -1,7 +1,7 @@
 # WebUI Update Plan
 
-Rebuild `webui/` so it satisfies `input_documents/webui.md` (5 top-level sections) and
-`input_documents/ui_draft.md` (Screen A dashboard + Screen B watering configuration),
+Rebuild `webui/` so it satisfies `requirements/input_documents/webui.md` (5 top-level sections) and
+`requirements/input_documents/ui_draft.md` (Screen A dashboard + Screen B watering configuration),
 extend the WC host API so the UI is functional end-to-end, and add UI acceptance tests.
 
 ## Context
@@ -329,7 +329,7 @@ contract in §7.2 is frozen. Each task lists files, concrete steps, and a verify
   `ctest --test-dir build/host -L integration --output-on-failure`.
 
 #### B14. Document the API
-- **Files:** `plans/API.md`.
+- **Files:** `docs/API.md`.
 - **Do:** add the §7.2 route/schema table and validation rules to the WC API section;
   mark mutations as `POST`-only and note the no-path-parameter constraint.
 - **Verify:** proofread against `g_routes` (no doc-vs-code drift).
@@ -450,15 +450,15 @@ contract in §7.2 is frozen. Each task lists files, concrete steps, and a verify
 - **Verify:** if Node present, `npx playwright test` passes; else the fallback is documented.
 
 #### F14. Docs
-- **Files:** `README.md`, `implementing.md`.
+- **Files:** `README.md`, `docs/implementing.md`.
 - **Do:** update README manual-run section to describe the five UI sections and new routes;
-  append the implementation record to `implementing.md`.
+  append the implementation record to `docs/implementing.md`.
 - **Verify:** README commands match actual behavior.
 
 ### Cross-cutting
 
 - After B14 and F12 are done, run the full validation commands in the next section and update
-  `plans/API.md` if any schema drifted during implementation.
+  `docs/API.md` if any schema drifted during implementation.
 
 ## Validation
 
@@ -484,4 +484,4 @@ contract in §7.2 is frozen. Each task lists files, concrete steps, and a verify
 - SSE is a one-shot snapshot in the host stub, not a persistent stream; live refresh is a
   frontend reconnect/poll concern (already reconnects every 2 s).
 - Backend tasks 1–6 are independent of frontend tasks 7–13 once the contract in
-  `plans/API.md` is frozen; they can be split across two implementation agents.
+  `docs/API.md` is frozen; they can be split across two implementation agents.

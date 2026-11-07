@@ -1,3 +1,8 @@
+/**
+ * @file scenario.cpp
+ * @brief Implementation of the strict YAML scenario parser (see scenario.h).
+ */
+
 #include "sim/scenario/scenario.h"
 
 #include <set>
@@ -8,6 +13,9 @@
 
 namespace irr {
 
+/**
+ * @brief Parse a comparison-operator name.
+ */
 bool parseCmpOp(const std::string &s, CmpOp &op)
 {
     if (s == "lt") {
@@ -26,6 +34,10 @@ bool parseCmpOp(const std::string &s, CmpOp &op)
     return true;
 }
 
+/**
+ * @brief Apply a comparison operator.
+ *            unrecognised operator.
+ */
 bool applyCmpOp(CmpOp op, int64_t a, int64_t b)
 {
     switch (op) {
@@ -40,6 +52,9 @@ bool applyCmpOp(CmpOp op, int64_t a, int64_t b)
 
 namespace {
 
+/**
+ * @brief Reject unknown fields in a YAML mapping.
+ */
 bool checkKeys(const YAML::Node &map, const std::set<std::string> &allowed,
                const std::string &where, std::string &error)
 {
@@ -55,6 +70,9 @@ bool checkKeys(const YAML::Node &map, const std::set<std::string> &allowed,
     return true;
 }
 
+/**
+ * @brief Parse an assertion-kind name.
+ */
 bool parseAssertionKind(const std::string &s, AssertionKind &kind)
 {
     if (s == "always") {
@@ -71,6 +89,9 @@ bool parseAssertionKind(const std::string &s, AssertionKind &kind)
     return true;
 }
 
+/**
+ * @brief Parse an action-type name such as "pc.start" or "moist.init".
+ */
 bool parseActionType(const std::string &s, ActionType &type)
 {
     if (s == "pc.start") {
@@ -299,6 +320,9 @@ bool parseActionType(const std::string &s, ActionType &type)
     return true;
 }
 
+/**
+ * @brief Parse a fault-scope name.
+ */
 bool parseFaultScope(const std::string &s, int &scope)
 {
     if (s == "electrical") {
@@ -315,6 +339,9 @@ bool parseFaultScope(const std::string &s, int &scope)
     return true;
 }
 
+/**
+ * @brief Parse a VC command name.
+ */
 bool parseVcCmd(const std::string &s, int &cmd)
 {
     if (s == "open") {
@@ -333,6 +360,9 @@ bool parseVcCmd(const std::string &s, int &cmd)
     return true;
 }
 
+/**
+ * @brief Parse a recurrence-kind name.
+ */
 bool parseRecurKind(const std::string &s, int &kind)
 {
     if (s == "daily") {
@@ -347,6 +377,9 @@ bool parseRecurKind(const std::string &s, int &kind)
     return true;
 }
 
+/**
+ * @brief Parse a maintenance-operation name.
+ */
 bool parseMaintOp(const std::string &s, int &op)
 {
     if (s == "fill") {
@@ -359,6 +392,9 @@ bool parseMaintOp(const std::string &s, int &op)
     return true;
 }
 
+/**
+ * @brief Parse a standalone-mode name.
+ */
 bool parseStandaloneMode(const std::string &s, int &mode)
 {
     if (s == "slave") {
@@ -373,6 +409,9 @@ bool parseStandaloneMode(const std::string &s, int &mode)
     return true;
 }
 
+/**
+ * @brief Parse a calibration-field name.
+ */
 bool parseCalField(const std::string &s, int &field)
 {
     if (s == "dry") {
@@ -389,6 +428,9 @@ bool parseCalField(const std::string &s, int &field)
     return true;
 }
 
+/**
+ * @brief Parse a local-UI field name.
+ */
 bool parseUiField(const std::string &s, std::string &field)
 {
     if (s == "running" || s == "ready" || s == "provisioning" ||
@@ -399,6 +441,10 @@ bool parseUiField(const std::string &s, std::string &field)
     return false;
 }
 
+/**
+ * @brief Parse one action entry from the scenario YAML.
+ *
+ */
 bool parseAction(const YAML::Node &node, const std::string &sourceName,
                  std::string &error, Action &action)
 {
@@ -447,6 +493,7 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
         return false;
     }
 
+    /* Read a required scalar integer field. */
     auto intField = [&](const char *key, auto &out) -> bool {
         if (!node[key] || !node[key].IsScalar()) {
             error = sourceName + ": action '" + node["type"].as<std::string>() +
@@ -1057,6 +1104,14 @@ bool parseAction(const YAML::Node &node, const std::string &sourceName,
 
 } // namespace
 
+/**
+ * @brief Parse and validate a YAML scenario document.
+ *
+ *                    @ref ScenarioResult::error is set on any schema violation.
+ *
+ * @note Parsing is strict: duplicate keys, unknown fields, unknown action or
+ *       assertion names and out-of-range timestamps are rejected.
+ */
 ScenarioResult parseScenario(const std::string &yamlText, const std::string &sourceName)
 {
     ScenarioResult result;

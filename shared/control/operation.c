@@ -1,30 +1,42 @@
+/**
+ * @file operation.c
+ * @brief Implementation of operation validators and browser-safe 64-bit
+ *        helpers (see operation.h).
+ */
+
 #include "shared/control/operation.h"
 
+/** @brief Validate an operation ID (non-zero). */
 bool irr_operation_id_valid(irr_operation_id_t id)
 {
     return id != IRR_OPERATION_ID_NONE;
 }
 
+/** @brief Validate an operation trigger value. */
 bool irr_operation_trigger_valid(irr_operation_trigger_t t)
 {
     return (unsigned)t <= (unsigned)IRR_OP_TRIGGER_UPDATE;
 }
 
+/** @brief Validate an operation phase value. */
 bool irr_operation_phase_valid(irr_operation_phase_t p)
 {
     return (unsigned)p <= (unsigned)IRR_OP_PHASE_TERMINAL;
 }
 
+/** @brief Validate an operation outcome value. */
 bool irr_operation_outcome_valid(irr_operation_outcome_t o)
 {
     return (unsigned)o <= (unsigned)IRR_OP_OUTCOME_UNCERTAIN;
 }
 
+/** @brief Validate an operation rejection value. */
 bool irr_operation_rejection_valid(irr_operation_rejection_t r)
 {
     return (unsigned)r <= (unsigned)IRR_OP_REJECT_SUSPENDED;
 }
 
+/** @brief Validate an admission request (zone, dose and window). */
 bool irr_operation_request_valid(const irr_operation_request_t *r)
 {
     if (r == NULL) {
@@ -56,6 +68,7 @@ bool irr_operation_request_valid(const irr_operation_request_t *r)
     return true;
 }
 
+/** @brief Validate an operation view (ID, phase, outcome and rejection). */
 bool irr_operation_view_valid(const irr_operation_view_t *v)
 {
     if (v == NULL) {
@@ -67,11 +80,13 @@ bool irr_operation_view_valid(const irr_operation_view_t *v)
            irr_operation_rejection_valid(v->rejection);
 }
 
+/** @brief Test whether a value is within 2^53 - 1 (JS-safe integer). */
 bool irr_u64_fits_js_safe(uint64_t v)
 {
     return v <= 9007199254740991ull; /* 2^53 - 1 */
 }
 
+/** @brief Write a decimal representation without a NUL terminator. */
 size_t irr_u64_decimal(uint64_t v, char *buf, size_t cap)
 {
     char tmp[20];
@@ -93,6 +108,7 @@ size_t irr_u64_decimal(uint64_t v, char *buf, size_t cap)
     return n;
 }
 
+/** @brief Target self-check for the operation contract. */
 int irr_operation_selfcheck(void)
 {
     irr_operation_request_t r = {0};

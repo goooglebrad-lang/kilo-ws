@@ -2,28 +2,33 @@
 
 This document supplements `plans/irrigation-system-plan.md`. It describes the
 as-built system: layering, language split, the module map, the time model and the
-key invariants. Use it with `plans/MODULES.md` (per-module reference),
-`plans/STORAGE.md` (persistence), `plans/API.md` (HTTP contract) and
-`FILE-INDEX.md` (navigation).
+key invariants. Use it with `docs/MODULES.md` (per-module reference),
+`docs/STORAGE.md` (persistence), `docs/API.md` (HTTP contract) and
+`docs/FILE-INDEX.md` (navigation).
 
 ## 1. Layering
 
 Code is layered so the portable core never depends on an OS, a C++ runtime or a
 vendor SDK. The dependency direction is one-way:
 
-```
-controllers (role logic)          apps (host executables)
-        |                                 |
-        +-- sim/api (host-only) ----------+
-        |                                 |
-        v                                 v
-   irr_sim (C++ world + scenario)    irr_host_net (POSIX sockets, host-only)
-        |                                 |
-        v                                 v
-   irr_host (deterministic engine)   shared/net (HTTP, transport-agnostic)
-        |                                 |
-        +-------> irr_shared_c <----------+
-                  (comm + data + control + net)
+```mermaid
+flowchart TB
+  CTRL["controllers (role logic)"]
+  APPS["apps (host executables)"]
+  SIMAPI["sim/api (host-only)"]
+  IRSIM["irr_sim (C++ world + scenario)"]
+  HOSTNET["irr_host_net (POSIX sockets, host-only)"]
+  HOST["irr_host (deterministic engine)"]
+  SHARED["irr_shared_c (comm + data + control + net)"]
+
+  CTRL --> SIMAPI
+  APPS --> SIMAPI
+  SIMAPI --> IRSIM
+  SIMAPI --> HOSTNET
+  IRSIM --> HOST
+  HOSTNET --> SHARED
+  HOST --> SHARED
+  CTRL --> SHARED
 ```
 
 - **`irr_shared_c`** — the portable C11 core (`shared/`). Everything below.
@@ -103,11 +108,61 @@ confirmed pins, media and credentials are brought up (see `docs/blocked-features
 The other three roles link FreeRTOS (CM0 port) with the application core called
 from a task.
 
+### 6.1 Deployment topology
+
+```mermaid
+flowchart TB
+  WC["WC"]
+  subgraph WCbox["WC enclosure"]
+    CCU["CCU: RP2350 / Pico 2 W"]
+    PSU["PSU: STM32G030K6"]
+    CCU <-->|"CCU-PSU link"| PSU
+  end
+  PC["PC: STM32G030K8<br/>pump + 4 outlets"]
+  VCs["VCs: STM32G030F6<br/>up to 32, one valve each"]
+  TANK["Tank"]
+  PUMP["Main / reserve pump"]
+  WC --> WCbox
+  CCU <-->|"RS-485 bus"| PC
+  CCU <-->|"RS-485 bus"| VCs
+  PSU -->|"12V / 5V / 3V3 rails"| PC
+  PSU -->|"rails"| VCs
+  PC --> PUMP
+  PC -->|"4 manifold outlets"| VCs
+  PUMP --> TANK
+```
+
+### 6.2 RS-485 discovery and watering sequence
+
+```mermaid
+sequenceDiagram
+  participant WC as WC CCU (master)
+  participant Bus as RS-485 bus
+  participant PC as PC (node)
+  participant VC as VC (node)
+  WC->>Bus: HELLO (broadcast)
+  Bus->>PC: HELLO
+  Bus->>VC: HELLO
+  PC-->>WC: HELLO_ACK (serial, role=PC)
+  VC-->>WC: HELLO_ACK (serial, role=VC)
+  WC->>VC: OPEN (lease)
+  VC-->>WC: STATUS_ACK (open)
+  WC->>PC: PC_START (op id, volume, permit)
+  PC-->>WC: PC_STATUS_ACK (state, dose)
+  WC->>PC: PC_STOP (op id)
+  PC-->>WC: PC_STATUS_ACK (STOPPED, verified)
+  WC->>VC: CLOSE
+  VC-->>WC: STATUS_ACK (closed)
+```
+
+The delivery state machine, lease/permit margins and the durable operation
+identity are described in `docs/SYSTEM-DESIGN.md` §6.4.
+
 ## 7. Build model
 
 The top-level `CMakeLists.txt` early-returns into `firmware/` when
 `CMAKE_TOOLCHAIN_FILE` is set; otherwise it builds the host stack and tests. See
-`plans/BUILD.md` and `README.md` for exact commands.
+`docs/BUILD.md` and `README.md` for exact commands.
 
 
 ## S39 notes

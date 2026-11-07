@@ -1,3 +1,8 @@
+/**
+ * @file codec_json.c
+ * @brief Implementation of the strict JSON message codec (see codec_json.h).
+ */
+
 #include "shared/comm/codec_json.h"
 
 #include <ctype.h>
@@ -7,12 +12,17 @@
 
 /* ---- reader ------------------------------------------------------------ */
 
+/** @brief Minimal JSON cursor over a caller-owned document. */
 typedef struct {
     const char *s;
     size_t len;
     size_t pos;
 } json_reader_t;
 
+/**
+ * @brief Skip JSON whitespace.
+ * @param r  Reader.
+ */
 static void skip_ws(json_reader_t *r)
 {
     while (r->pos < r->len && (r->s[r->pos] == ' ' || r->s[r->pos] == '\t' ||
@@ -21,6 +31,13 @@ static void skip_ws(json_reader_t *r)
     }
 }
 
+/**
+ * @brief Parse a quoted JSON string without escape processing.
+ * @param r          Reader.
+ * @param out        Destination buffer.
+ * @param out_size   Destination capacity.
+ * @return           true on success.
+ */
 static bool parse_string(json_reader_t *r, char *out, size_t out_size)
 {
     if (r->pos >= r->len || r->s[r->pos] != '"') {
@@ -42,6 +59,12 @@ static bool parse_string(json_reader_t *r, char *out, size_t out_size)
     return true;
 }
 
+/**
+ * @brief Parse a strict JSON integer (rejects NaN, Infinity and overflow).
+ * @param r    Reader.
+ * @param out  Receives the value.
+ * @return     true on success.
+ */
 static bool parse_int(json_reader_t *r, int64_t *out)
 {
     bool neg = false;
@@ -80,6 +103,7 @@ static bool parse_int(json_reader_t *r, int64_t *out)
 
 /* ---- encode ------------------------------------------------------------ */
 
+/** @brief Encode a supported message as a JSON document. */
 irr_json_status_t irr_msg_json_encode(const irr_msg_t *msg, char *buf,
                                       size_t buf_size, size_t *out_len)
 {
@@ -114,6 +138,7 @@ irr_json_status_t irr_msg_json_encode(const irr_msg_t *msg, char *buf,
 
 /* ---- decode ------------------------------------------------------------ */
 
+/** @brief Accumulated fields while decoding one JSON object. */
 typedef struct {
     bool has_type, has_seq, has_device_id, has_value, has_scale, has_timestamp, has_quality;
     uint32_t seq, device_id, quality;
@@ -122,6 +147,16 @@ typedef struct {
     bool unknown_field;
 } json_state_t;
 
+/**
+ * @brief Parse and store one object member value by key.
+ * @param r          Reader.
+ * @param key        Member key.
+ * @param st         Accumulated decode state.
+ * @param is_type    Set when the key was @c type.
+ * @param type_out   Receives the type string.
+ * @param type_size  Type buffer capacity.
+ * @return           true on success.
+ */
 static bool parse_value_for_key(json_reader_t *r, const char *key, json_state_t *st,
                                 bool *is_type, char *type_out, size_t type_size)
 {
@@ -160,6 +195,7 @@ static bool parse_value_for_key(json_reader_t *r, const char *key, json_state_t 
     return true;
 }
 
+/** @brief Decode a strict JSON document into a message. */
 irr_json_status_t irr_msg_json_decode(const char *json, size_t len, irr_msg_t *out)
 {
     json_reader_t r = {json, len, 0};

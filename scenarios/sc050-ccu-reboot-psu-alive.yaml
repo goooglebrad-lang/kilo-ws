@@ -1,5 +1,21 @@
-# SC50 — CCU reboot while the PSU stays powered: rails hold and the CCU may
-# reboot; no premature replay.
+# SC050 - CCU reboot PSU alive
+#
+# Summary: CCU reboot while the PSU stays powered: rails hold and the CCU
+# may ...
+# Setup: fixture `default`, seed 62, duration 150 ms.
+#
+# Stimulus:
+#   at 50 ms: set (signal=psu.ccu_heartbeat, value=0)
+#   at 100 ms: set (signal=psu.ccu_heartbeat, value=1)
+#
+# Expectation:
+#   eventually_within: psu.indicator eq 3 (within 80 ms)
+#   finally: psu.indicator eq 2
+#   finally: psu.rail0 eq 1
+#
+# Cross-reference: SC050; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC050
 config: default

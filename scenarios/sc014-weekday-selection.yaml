@@ -1,5 +1,21 @@
-# SC014 — Weekday schedule: only the selected weekdays are due.
-# 2026-01-01 is a Thursday (selected), 2026-01-02 is a Friday (not selected).
+# SC014 - Weekday selection
+#
+# Summary: Weekday schedule: only the selected weekdays are due.
+# Setup: fixture `default`, seed 31, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=weekly, weekday_mask=9, hour=6, minute=0,
+#     window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767247800)
+#   at 50 ms: clock.set (epoch=1767334200)
+#
+# Expectation:
+#   eventually_within: sched.due eq 1 (within 20 ms)
+#   finally: sched.due eq 0
+#
+# Cross-reference: SC014; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC014
 config: default

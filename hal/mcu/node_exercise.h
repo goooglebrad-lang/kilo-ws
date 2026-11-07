@@ -1,10 +1,12 @@
 #ifndef IRR_HAL_MCU_NODE_EXERCISE_H
 #define IRR_HAL_MCU_NODE_EXERCISE_H
 
-/*
- * Node-runtime self-check exercised by the target skeletons so the portable
- * on-wire loop (stream parser + node runtime + link/codec) is actually linked
- * and measured in the resource reports, exactly like irr_link_selfcheck().
+/**
+ * @file node_exercise.h
+ * @brief Node-runtime self-check exercised by the target skeletons so the
+ *        portable on-wire loop (stream parser + node runtime + link/codec) is
+ *        actually linked and measured in the resource reports, exactly like
+ *        irr_link_selfcheck().
  *
  * It drives one node against a scripted in-memory byte link: a pre-encoded
  * HELLO frame is fed through the stream parser and dispatched, and the node's
@@ -21,20 +23,36 @@
 #include "shared/comm/message.h"
 #include "shared/comm/node_runtime.h"
 
+/**
+ * @brief Scripted in-memory byte-link context for the node self-check.
+ */
 typedef struct {
-    const uint8_t *rx_script;
-    size_t rx_len;
-    size_t rx_pos;
-    uint8_t tx_buf[IRR_LINK_FRAME_MAX];
-    size_t tx_len;
+    const uint8_t *rx_script; /**< Pre-encoded bytes fed to the stream parser. */
+    size_t rx_len;            /**< Total scripted RX length in bytes. */
+    size_t rx_pos;            /**< Next unread script offset. */
+    uint8_t tx_buf[IRR_LINK_FRAME_MAX]; /**< Captured TX frame. */
+    size_t tx_len;            /**< Captured TX length in bytes (0 = none). */
 } irr_script_byte_link_ctx_t;
 
+/**
+ * @brief Report the number of scripted RX bytes not yet consumed.
+ * @param ctx  @ref irr_script_byte_link_ctx_t.
+ * @return     Remaining byte count.
+ */
 static size_t irr_script_rx_available(void *ctx)
 {
     irr_script_byte_link_ctx_t *s = (irr_script_byte_link_ctx_t *)ctx;
     return s->rx_len - s->rx_pos;
 }
 
+/**
+ * @brief Read one scripted RX byte into a one-byte buffer.
+ * @param ctx       @ref irr_script_byte_link_ctx_t.
+ * @param buf       Destination buffer.
+ * @param buf_size  Destination capacity.
+ * @return          1 when a byte was read, 0 when the script is exhausted or
+ *                  @p buf_size is zero.
+ */
 static size_t irr_script_rx_read(void *ctx, uint8_t *buf, size_t buf_size)
 {
     irr_script_byte_link_ctx_t *s = (irr_script_byte_link_ctx_t *)ctx;
@@ -46,6 +64,14 @@ static size_t irr_script_rx_read(void *ctx, uint8_t *buf, size_t buf_size)
     return 1u;
 }
 
+/**
+ * @brief Capture a transmitted frame into the script context.
+ * @param ctx   @ref irr_script_byte_link_ctx_t.
+ * @param data  Bytes to capture.
+ * @param len   Number of bytes.
+ * @return      @p len when captured, 0 when @p len is zero or exceeds the
+ *              context TX buffer capacity.
+ */
 static size_t irr_script_tx(void *ctx, const uint8_t *data, size_t len)
 {
     irr_script_byte_link_ctx_t *s = (irr_script_byte_link_ctx_t *)ctx;
@@ -57,12 +83,25 @@ static size_t irr_script_tx(void *ctx, const uint8_t *data, size_t len)
     return len;
 }
 
+/**
+ * @brief Report the scripted link as permanently idle.
+ * @param ctx  Unused.
+ * @return     Always true.
+ */
 static bool irr_script_idle(void *ctx)
 {
     (void)ctx;
     return true;
 }
 
+/**
+ * @brief Stand-in application handler that answers every request with HELLO_ACK.
+ * @param ctx      Unused.
+ * @param in       Incoming message (unused).
+ * @param out      Message to send; filled with a fixed HELLO_ACK.
+ * @param now_us   Current monotonic time (unused).
+ * @return         Always true (a response was produced).
+ */
 static bool irr_node_exercise_apply(void *ctx, const irr_msg_t *in,
                                     irr_msg_t *out, irr_time_us now_us)
 {
@@ -75,6 +114,13 @@ static bool irr_node_exercise_apply(void *ctx, const irr_msg_t *in,
     return true;
 }
 
+/**
+ * @brief Drive one node through a scripted HELLO exchange over the in-memory
+ *        byte link.
+ * @return 0 on success; a non-zero value identifies the failing step (1 pack
+ *         HELLO, 2 pack frame, 3 no response captured, 4 unpack frame, 5 unpack
+ *         message, 6 unexpected response type).
+ */
 static int irr_node_runtime_selfcheck(void)
 {
     irr_msg_t m;

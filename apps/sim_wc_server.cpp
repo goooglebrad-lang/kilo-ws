@@ -51,6 +51,7 @@ int main(int argc, char **argv)
 {
     uint16_t wc_port = 8080;
     uint16_t sim_port = 8081;
+    const char *bind_addr = "127.0.0.1";
     const char *fixture = nullptr;
     const char *persist = nullptr;
     double speed = 1.0;
@@ -64,6 +65,9 @@ int main(int argc, char **argv)
             i++;
         } else if (strcmp(argv[i], "--sim-port") == 0 && i + 1 < argc) {
             sim_port = (uint16_t)atoi(argv[i + 1]);
+            i++;
+        } else if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
+            bind_addr = argv[i + 1];
             i++;
         } else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
             speed = atof(argv[i + 1]);
@@ -108,15 +112,18 @@ int main(int argc, char **argv)
     src.read_sensor_history = irr_sim_api_world_read_sensor_history;
     irr_wc_api_set_world_source(&src);
 
-    int wc_lfd = irr_socket_listen(wc_port);
-    int sim_lfd = irr_socket_listen(sim_port);
+    int wc_lfd = irr_socket_listen_addr(wc_port, bind_addr);
+    int sim_lfd = irr_socket_listen_addr(sim_port, bind_addr);
     if (wc_lfd < 0 || sim_lfd < 0) {
-        fprintf(stderr, "sim_wc_server: listen failed\n");
+        fprintf(stderr, "sim_wc_server: listen failed (bind %s)\n", bind_addr);
         return 1;
     }
-    printf("WC UI + API listening on http://127.0.0.1:%u\n", (unsigned)wc_port);
-    printf("Simulator UI + API listening on http://127.0.0.1:%u\n",
+    printf("WC UI + API listening on http://%s:%u\n", bind_addr, (unsigned)wc_port);
+    printf("Simulator UI + API listening on http://%s:%u\n", bind_addr,
            (unsigned)sim_port);
+    if (strcmp(bind_addr, "0.0.0.0") == 0) {
+        printf("(bound to all interfaces; use this host's LAN IP from another device)\n");
+    }
 
     size_t wc_count = 0;
     const irr_http_route_t *wc_routes = irr_wc_api_routes(&wc_count);

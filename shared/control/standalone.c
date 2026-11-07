@@ -1,7 +1,14 @@
+/**
+ * @file standalone.c
+ * @brief Implementation of the standalone PC program and mode handover
+ *        (see standalone.h).
+ */
+
 #include "shared/control/standalone.h"
 
 #include <string.h>
 
+/** @brief Initialise standalone state (SLAVE, no program). */
 void irr_standalone_init(irr_standalone_t *s)
 {
     memset(s, 0, sizeof(*s));
@@ -11,6 +18,12 @@ void irr_standalone_init(irr_standalone_t *s)
     s->delivery_active = false;
 }
 
+/**
+ * @brief Compare two programs entry-by-entry for read-back verification.
+ * @param a  First program.
+ * @param b  Second program.
+ * @return   true when both programs are identical.
+ */
 static bool program_equal(const irr_standalone_program_t *a,
                           const irr_standalone_program_t *b)
 {
@@ -35,6 +48,7 @@ static bool program_equal(const irr_standalone_program_t *a,
     return true;
 }
 
+/** @brief Load a program for verification; never enables it. */
 bool irr_standalone_load(irr_standalone_t *s, const irr_standalone_program_t *p)
 {
     if (p == NULL || p->count > IRR_STANDALONE_MAX_PROGRAMS) {
@@ -46,6 +60,7 @@ bool irr_standalone_load(irr_standalone_t *s, const irr_standalone_program_t *p)
     return true;
 }
 
+/** @brief Verify the loaded program against a read-back copy. */
 bool irr_standalone_readback(irr_standalone_t *s,
                              const irr_standalone_program_t *p)
 {
@@ -54,6 +69,7 @@ bool irr_standalone_readback(irr_standalone_t *s,
     return ok;
 }
 
+/** @brief Enable standalone authority only for a verified program. */
 bool irr_standalone_enable(irr_standalone_t *s)
 {
     if (!s->program.valid) {
@@ -63,11 +79,13 @@ bool irr_standalone_enable(irr_standalone_t *s)
     return true;
 }
 
+/** @brief Disable standalone authority. */
 void irr_standalone_disable(irr_standalone_t *s)
 {
     s->program.enabled = false;
 }
 
+/** @brief Change mode; rejected during delivery or for an unverified AUTO. */
 bool irr_standalone_set_mode(irr_standalone_t *s, irr_mode_t mode)
 {
     if (s->delivery_active) {
@@ -81,17 +99,20 @@ bool irr_standalone_set_mode(irr_standalone_t *s, irr_mode_t mode)
     return true;
 }
 
+/** @brief Mark a delivery as started (fences ownership changes). */
 void irr_standalone_delivery_started(irr_standalone_t *s)
 {
     s->delivery_active = true;
 }
 
+/** @brief Mark a delivery as stopped. */
 void irr_standalone_delivery_stopped(irr_standalone_t *s)
 {
     s->delivery_active = false;
 }
 
 /* Target self-check: load, verify and enable a minimal program. */
+/** @brief Target self-check: load, verify and enable a minimal program. */
 int irr_standalone_selfcheck(void)
 {
     irr_standalone_t s;

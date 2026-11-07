@@ -1,7 +1,16 @@
+/**
+ * @file sensors.cpp
+ * @brief Implementation of the telemetry channel catalog (see sensors.h).
+ */
+
 #include "sim/world/sensors.h"
 
 namespace irr {
 
+/**
+ * @brief Initialize all channels and set the staleness window.
+ *                            microseconds.
+ */
 void Sensors::init(int64_t validity_window_us)
 {
     validity_window_us_ = validity_window_us;
@@ -16,6 +25,9 @@ void Sensors::init(int64_t validity_window_us)
     }
 }
 
+/**
+ * @brief Mark a channel supported or unsupported.
+ */
 void Sensors::set_supported(int ch, bool supported)
 {
     if (ch >= 0 && ch < IRR_SENSOR_MAX_CHANNELS) {
@@ -23,6 +35,9 @@ void Sensors::set_supported(int ch, bool supported)
     }
 }
 
+/**
+ * @brief Set a channel's affine calibration.
+ */
 void Sensors::set_calibration(int ch, int32_t gain_num, int32_t gain_den,
                               int32_t offset, int32_t scale)
 {
@@ -35,6 +50,9 @@ void Sensors::set_calibration(int ch, int32_t gain_num, int32_t gain_den,
     channels_[ch].scale = scale;
 }
 
+/**
+ * @brief Store a raw sample and its acquisition time.
+ */
 void Sensors::set_raw(int ch, int32_t raw, int64_t now_us)
 {
     if (ch >= 0 && ch < IRR_SENSOR_MAX_CHANNELS) {
@@ -43,6 +61,9 @@ void Sensors::set_raw(int ch, int32_t raw, int64_t now_us)
     }
 }
 
+/**
+ * @brief Read a channel's calibrated value with derived quality.
+ */
 irr_telemetry_t Sensors::read(int ch, int64_t now_us) const
 {
     irr_telemetry_t out;

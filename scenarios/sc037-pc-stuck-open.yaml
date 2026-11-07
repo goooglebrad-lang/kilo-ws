@@ -1,4 +1,21 @@
-# SC037 (PC) — Downstream VC still open with flow during coast -> STUCK_OPEN.
+# SC037 - PC stuck open
+#
+# Summary: SC037 (PC) — Downstream VC still open with flow during coast ->
+# STUCK_OPEN.
+# Setup: fixture `default`, seed 8, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=5000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 2100 ms: set (signal=vc_open, value=1)
+#   at 2100 ms: set (signal=flow_lps, value=500)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 6 (within 10000 ms)
+#
+# Cross-reference: SC037; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC037
 config: default

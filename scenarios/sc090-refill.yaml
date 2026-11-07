@@ -1,5 +1,23 @@
-# SC90 — Refill after an empty-tank fault: available volume reconciled and
-# preflight clears the fault; cumulative consumption preserved.
+# SC090 - Refill
+#
+# Summary: Refill after an empty-tank fault: available volume is reconciled and the
+# empty-tank fault clears through preflight.
+# Setup: fixture `default`, seed 47, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: maint.init (capacity_ul=100000)
+#   at 0 ms: maint.record (volume_ul=60000)
+#   at 0 ms: maint.set_empty (value=1)
+#   at 50 ms: maint.refill (volume_ul=50000)
+#
+# Expectation:
+#   finally: maint.empty_tank eq 0
+#   finally: maint.lifetime_consumed_ul eq 60000
+#   finally: maint.available_ul eq 90000
+#
+# Cross-reference: SC090; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC090
 config: default

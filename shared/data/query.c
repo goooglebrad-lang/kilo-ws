@@ -1,3 +1,8 @@
+/**
+ * @file query.c
+ * @brief Implementation of bounded history range/aggregate queries (see query.h).
+ */
+
 #include "shared/data/query.h"
 
 #include <stddef.h>
@@ -7,6 +12,13 @@
  * Iteration: physical slots in logical (append/oldest-first) order.
  * ------------------------------------------------------------------------ */
 
+/**
+ * @brief Test whether a sample has a trusted time inside [start, end).
+ * @param s      Sample.
+ * @param start  Inclusive start epoch.
+ * @param end    Exclusive end epoch.
+ * @return       1 when in range, 0 otherwise.
+ */
 static uint32_t sample_is_in_range(const irr_history_sample_t *s, int64_t start,
                                    int64_t end)
 {
@@ -18,11 +30,18 @@ static uint32_t sample_is_in_range(const irr_history_sample_t *s, int64_t start,
     return (s->ts_epoch >= start && s->ts_epoch < end) ? 1u : 0u;
 }
 
+/**
+ * @brief Test whether a sample matches a channel filter.
+ * @param channel  Channel or IRR_QUERY_CHANNEL_ANY.
+ * @param s        Sample.
+ * @return         true when the sample matches.
+ */
 static bool channel_matches(uint8_t channel, const irr_history_sample_t *s)
 {
     return channel == IRR_QUERY_CHANNEL_ANY || channel == s->channel;
 }
 
+/** @brief Raw range/cursor query over retained samples. */
 uint32_t irr_query_range(const irr_history_t *h, uint8_t channel,
                          int64_t start_epoch, int64_t end_epoch, uint32_t cursor,
                          irr_history_sample_t *out, uint32_t out_len,
@@ -60,6 +79,7 @@ uint32_t irr_query_range(const irr_history_t *h, uint8_t channel,
     return emitted;
 }
 
+/** @brief Bucket aggregation over [start, end). */
 uint32_t irr_query_aggregate(const irr_history_t *h, uint8_t channel,
                              int64_t start_epoch, int64_t end_epoch,
                              int64_t bucket_sec, irr_query_bucket_t *out,
@@ -141,6 +161,7 @@ uint32_t irr_query_aggregate(const irr_history_t *h, uint8_t channel,
     return bucket_limit;
 }
 
+/** @brief Mean of a bucket (integer truncation), or 0 when empty. */
 int32_t irr_query_bucket_mean(const irr_query_bucket_t *b)
 {
     if (b->count == 0u) {
@@ -149,7 +170,7 @@ int32_t irr_query_bucket_mean(const irr_query_bucket_t *b)
     return (int32_t)(b->sum / (int64_t)b->count);
 }
 
-/* Target self-check: a two-sample series aggregates to a correct mean. */
+/** @brief Target self-check: a two-sample series aggregates to a correct mean. */
 int irr_query_selfcheck(void)
 {
     static uint8_t backing[8u * IRR_HISTORY_ENTRY_SIZE];

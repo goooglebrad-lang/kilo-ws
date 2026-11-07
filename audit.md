@@ -2,7 +2,7 @@
 
 Date: 2026-11-04. Audited revision: `e73a765`. Scope: requirements alignment, architecture, implementation reliability, simulation/testing, documentation, and a proposed remediation plan. This audit changes no application code.
 
-Second review: 2026-11-04, same application revision. Read this together with [`gpt_requirements.md`](gpt_requirements.md), which analyzes original requirement inconsistencies and proposes software-only refinements within the fixed hardware. Sections 11-15 append the second-pass findings, evidence, revised priorities and requirement mappings. F01-F27 remain the first-pass baseline; F28-F45 add distinct findings or materially expanded integration gaps. Proposed new requirements are not misrepresented as obligations already approved in the original specification.
+Second review: 2026-11-04, same application revision. Read this together with [`requirements/gpt_requirements.md`](requirements/gpt_requirements.md), which analyzes original requirement inconsistencies and proposes software-only refinements within the fixed hardware. Sections 11-15 append the second-pass findings, evidence, revised priorities and requirement mappings. F01-F27 remain the first-pass baseline; F28-F45 add distinct findings or materially expanded integration gaps. Proposed new requirements are not misrepresented as obligations already approved in the original specification.
 
 ## 1. Executive Assessment
 
@@ -16,7 +16,7 @@ Do not deploy this revision for unattended physical watering. Continue using it 
 
 ## 2. Scope and Evidence
 
-The requested `input_docements` directory does not exist; the actual directory is `input_documents`. The review covered its Markdown requirements (`system`, `wc`, `pc`, `vc`, `sim`, `simui`, `webui`, `webui2`, and `ui_draft`), `FILE-INDEX.md`, `README.md`, the S01-S39 implementation record, the architecture/module/storage/build/API/testing documents, and the development plans under `plans/`. Relevant controllers, firmware entry points, HALs, shared libraries, simulator paths, Web UIs, CI, and tests were inspected.
+The requested `input_docements` directory does not exist; the actual directory is `requirements/input_documents`. The review covered its Markdown requirements (`system`, `wc`, `pc`, `vc`, `sim`, `simui`, `webui`, `webui2`, and `ui_draft`), `docs/FILE-INDEX.md`, `README.md`, the S01-S39 implementation record, the architecture/module/storage/build/API/testing documents, and the development plans under `plans/`. Relevant controllers, firmware entry points, HALs, shared libraries, simulator paths, Web UIs, CI, and tests were inspected.
 
 The original requirements are the baseline. Later plans explain design choices but do not, by themselves, waive original functional requirements. In particular, `webui2.md` expands the earlier five-section UI into nine sections; this is not a reason to report the nine-section implementation as a deviation. `system.md:13` explicitly permits passwordless access: authentication is not treated as an original requirement, although cross-origin command protection remains advisable.
 
@@ -33,7 +33,7 @@ Evidence gathered during the audit:
 | Wrapped/corrupted history reproduction | Four slots, six appends, one corrupt slot: recovered order was sequences `5,6,3`, not chronological order. |
 | Target resource evidence | Existing size reports indicate all four images fit. They were inspected, not independently established by a fresh hardware run. |
 
-Limitations: no physical hardware, logic-analyzer, browser/mobile, or long-duration acceptance run was performed. A fresh ASan/UBSan attempt did not complete because temporary storage filled during linking; it is not a sanitizer pass or a code failure. The PDF `input_documents/web ui draft.pdf` could not be decoded by the available review tooling, and `pdftotext` was unavailable. Its Markdown companion was reviewed, but visual/PDF-only requirements remain unverified. Historical reports named under `build/reports/` were not available and cannot be accepted as current evidence.
+Limitations: no physical hardware, logic-analyzer, browser/mobile, or long-duration acceptance run was performed. A fresh ASan/UBSan attempt did not complete because temporary storage filled during linking; it is not a sanitizer pass or a code failure. The PDF `requirements/input_documents/web ui draft.pdf` could not be decoded by the available review tooling, and `pdftotext` was unavailable. Its Markdown companion was reviewed, but visual/PDF-only requirements remain unverified. Historical reports named under `build/reports/` were not available and cannot be accepted as current evidence.
 
 Findings below distinguish observed reproductions from source-level defects and documented deferrals. File/line references identify this revision and will shift after edits. Priority definitions: **P1** = safety, major functionality, data correctness, or acceptance blocker; **P2** = significant robustness, usability, or maintainability issue; **P3** = lower-risk improvement. Priority is remediation urgency, not a claim that every issue is currently reachable on physical hardware.
 
@@ -81,7 +81,7 @@ This applies while an order is active. After normal completion, a different prob
 
 The CCU task receives `STATUS_ACK`/`PC_STATUS_ACK` but never issues the corresponding STATUS polls (`controllers/wc/ccu/main.c:164-232`); nodes answer status only on request. Feedback handling drops the sender identity and treats any matching message type as feedback for the active operation. Send return codes are discarded. `AwaitVcAck` has no timeout or retransmission (`wc_coordinator.cpp:347-365`), and target reachability is initially set during discovery rather than maintained by ongoing link-loss supervision.
 
-**Impact:** even after UART and plan-loading work, a normal target VC delivery cannot reliably progress, and unrelated/stale feedback could advance it incorrectly. `implementing.md:1634-1636` says retries are redundant because the coordinator re-emits unacknowledged commands; that is not true for OPEN in `AwaitVcAck`.
+**Impact:** even after UART and plan-loading work, a normal target VC delivery cannot reliably progress, and unrelated/stale feedback could advance it incorrectly. `docs/implementing.md:1634-1636` says retries are redundant because the coordinator re-emits unacknowledged commands; that is not true for OPEN in `AwaitVcAck`.
 
 **Change/test:** share a real master service between target and host: addressed polling, pending-command correlation, bounded retries/timeouts, explicit NACK/send failures, and link-age supervision. Test lost OPEN, lost ACK, wrong-source ACK, delayed prior-session responses, and failure while awaiting closure.
 
@@ -105,7 +105,7 @@ The host bus path also uses a fixed VC lease (`sim/world/rs485_network.h:210`; `
 
 ### F06 - P1: Target autonomy is not integrated
 
-The target creates a `CcuRuntime` but does not populate its watering entries. The C bridge passes no moisture reading (`controllers/wc/ccu/ccu_runtime.cpp:89-104`), and target time is passed as uptime seconds rather than a validated calendar (`controllers/wc/ccu/main.c:192-194`). The PC firmware deliberately omits scheduler/standalone/moisture modules (`firmware/CMakeLists.txt:104-108`; `implementing.md:1935-1937`).
+The target creates a `CcuRuntime` but does not populate its watering entries. The C bridge passes no moisture reading (`controllers/wc/ccu/ccu_runtime.cpp:89-104`), and target time is passed as uptime seconds rather than a validated calendar (`controllers/wc/ccu/main.c:192-194`). The PC firmware deliberately omits scheduler/standalone/moisture modules (`firmware/CMakeLists.txt:104-108`; `docs/implementing.md:1935-1937`).
 
 **Impact:** neither the full WC-driven target nor the required PC-only autonomous system is implemented as an operational application. A periodic call to an empty watering loop does not establish autonomous watering.
 
@@ -121,7 +121,7 @@ The target creates a `CcuRuntime` but does not populate its watering entries. Th
 
 ### F08 - P1: At-most-once watering is not durably enforced
 
-The loop enqueues work and updates an in-memory scheduler claim (`watering_loop.cpp:96-105`); `irr_scheduler_claim()` only assigns `last_claimed_epoch` (`shared/control/scheduler.c:220-226`). Entry initialization recreates scheduler/moisture state, and the runtime has no integrated claim-commit barrier before actuation. This conflicts with the durable-before-start invariant in `plans/ARCHITECTURE.md:73-75`. The host also saves its backing file only on orderly shutdown (`apps/sim_wc_server.cpp:179-184`).
+The loop enqueues work and updates an in-memory scheduler claim (`watering_loop.cpp:96-105`); `irr_scheduler_claim()` only assigns `last_claimed_epoch` (`shared/control/scheduler.c:220-226`). Entry initialization recreates scheduler/moisture state, and the runtime has no integrated claim-commit barrier before actuation. This conflicts with the durable-before-start invariant in `docs/ARCHITECTURE.md:73-75`. The host also saves its backing file only on orderly shutdown (`apps/sim_wc_server.cpp:179-184`).
 
 **Impact:** restart/reconstruction can lose occurrence claims and moisture reservations. Durable configuration storage alone does not prevent watering replay or preserve a daily cap.
 
@@ -137,7 +137,7 @@ The loop enqueues work and updates an in-memory scheduler claim (`watering_loop.
 
 The PC order stores `valve_index`, but the output contract exposes a single `valve_open` boolean and no pump PWM/duty output (`controllers/pc/pc_controller.h:70,120-137`; `pc_controller.c:110`). The current host bus path sends the index but does not actuate the corresponding `LineState.valve_open` (`sim/world/rs485_network.cpp:608-623`); line opening is separately available through manual topology control. Pressure is supplied synthetically rather than regulated.
 
-**Impact:** the architecture has not demonstrated selection/isolation of the owning PC outlet or the pressure/PWM behavior required in `input_documents/pc.md` section 3. Passing volume counters are not proof of flow to the selected plant.
+**Impact:** the architecture has not demonstrated selection/isolation of the owning PC outlet or the pressure/PWM behavior required in `requirements/input_documents/pc.md` section 3. Passing volume counters are not proof of flow to the selected plant.
 
 **Change/test:** make selected outlet and pump drive explicit outputs; derive sensors from those outputs through the world/HAL. Test all four outlets, no unintended parallel path, Pyramid per-plant portion calculation, Trunk sequencing, and pressure regulation against varying resistance.
 
@@ -177,7 +177,7 @@ Terminal and isolation paths add `r.volume_ul` to the destination's total (`wc_c
 
 ### F16 - P1: Actuation endpoints lack cross-origin protection; mobile access is not implemented
 
-`shared/net/http.c:123-128,388-393` grants wildcard CORS and permissive preflight without an origin/CSRF policy. This was verified on live responses and contradicts `plans/API.md:334`. In browsers permitting the local-network request, unrelated origins can submit state-changing commands. Browser private-network restrictions may mitigate some environments; they are not an application security boundary.
+`shared/net/http.c:123-128,388-393` grants wildcard CORS and permissive preflight without an origin/CSRF policy. This was verified on live responses and contradicts `docs/API.md:334`. In browsers permitting the local-network request, unrelated origins can submit state-changing commands. Browser private-network restrictions may mitigate some environments; they are not an application security boundary.
 
 The listener currently binds only loopback (`hal/host/socket.c:22`) and the product UI hardcodes `http://127.0.0.1:8080/api/v1` (`webui/js/api.js:3`). This limits exposure but prevents the intended phone/tablet workflow: a remote device would call itself.
 
@@ -302,17 +302,17 @@ Documentation breadth is good: requirements, step history, architecture, public 
 
 | Documentation issue | Concrete evidence | Recommended treatment |
 | --- | --- | --- |
-| Obsolete CCU architecture/build description | `plans/ARCHITECTURE.md:99-101` and `plans/BUILD.md:55-56` call CCU a non-FreeRTOS placeholder; their S39 notes describe the current FreeRTOS image. | Replace stale current-state text; retain history only in the implementation log. |
-| Stale file/function index | `FILE-INDEX.md:33` lists removed `host_adapter`; `:89-90` calls mains skeletons; UI sections omit the newer layout. | Reconcile against tracked files and actual exports; automate missing-path checks. |
-| Autonomy and shared-harness claims exceed integration | `README.md:74-78`, `implementing.md:1839-1842`, `plans/host-ccu-harness-plan.md:16-19,71-80`; see F03, F06, F13, F23. | Label host core reuse, target compilation, and actual application integration separately. |
-| Retry claim contradicts state machine | `implementing.md:1634-1636`; OPEN wait does not retry. | Describe the actual protocol and reopen the integration task. |
-| Security contract conflicts | `plans/API.md:334` prohibits wildcard CORS; `README.md:171-173` and implementation enable it. | Publish one deployment/origin policy including file-mode development behavior. |
-| Export contract contradicts itself and code | `plans/API.md:169-175` mixes streaming support with older deferred/capped text; fallback is ineffective. | Specify source selection, gaps, order, cursor stability, and partial coverage. |
-| Update UI/API maturity is overstated | Real-image/role/cancel behavior differs from `plans/API.md:212-214` and visible UI. | Publish capability/size limits and host-only activation status. |
-| Completion language substitutes file count for acceptance | `docs/blocked-features.md:43`, `implementing.md` S20/S21/S39; see F24. | Mark each requirement VERIFIED, PARTIAL, UNVERIFIED, BLOCKED, or NOT IMPLEMENTED with current evidence. |
+| Obsolete CCU architecture/build description | `docs/ARCHITECTURE.md:99-101` and `docs/BUILD.md:55-56` call CCU a non-FreeRTOS placeholder; their S39 notes describe the current FreeRTOS image. | Replace stale current-state text; retain history only in the implementation log. |
+| Stale file/function index | `docs/FILE-INDEX.md:33` lists removed `host_adapter`; `:89-90` calls mains skeletons; UI sections omit the newer layout. | Reconcile against tracked files and actual exports; automate missing-path checks. |
+| Autonomy and shared-harness claims exceed integration | `README.md:74-78`, `docs/implementing.md:1839-1842`, `plans/host-ccu-harness-plan.md:16-19,71-80`; see F03, F06, F13, F23. | Label host core reuse, target compilation, and actual application integration separately. |
+| Retry claim contradicts state machine | `docs/implementing.md:1634-1636`; OPEN wait does not retry. | Describe the actual protocol and reopen the integration task. |
+| Security contract conflicts | `docs/API.md:334` prohibits wildcard CORS; `README.md:171-173` and implementation enable it. | Publish one deployment/origin policy including file-mode development behavior. |
+| Export contract contradicts itself and code | `docs/API.md:169-175` mixes streaming support with older deferred/capped text; fallback is ineffective. | Specify source selection, gaps, order, cursor stability, and partial coverage. |
+| Update UI/API maturity is overstated | Real-image/role/cancel behavior differs from `docs/API.md:212-214` and visible UI. | Publish capability/size limits and host-only activation status. |
+| Completion language substitutes file count for acceptance | `docs/blocked-features.md:43`, `docs/implementing.md` S20/S21/S39; see F24. | Mark each requirement VERIFIED, PARTIAL, UNVERIFIED, BLOCKED, or NOT IMPLEMENTED with current evidence. |
 | Evidence is not durable/auditable | Historical `build/reports/*` links are unavailable; testing map names removed/nonregistered targets. | Commit a concise traceability baseline and publish CI artifacts with revision and retention policy. |
 | Unsupported-driver policy conflicts with valid dummy readings | `docs/blocked-features.md:23-27`; see F27. | Distinguish synthetic test inputs from production unavailable values. |
-| Host-only memory/service coupling threatens portability | `implementing.md:1960-1961` explicitly says WC API is host-only with file media and about 3.4 MiB SD backing. | Document the storage abstraction and RAM budget required before porting product routes to CCU. |
+| Host-only memory/service coupling threatens portability | `docs/implementing.md:1960-1961` explicitly says WC API is host-only with file media and about 3.4 MiB SD backing. | Document the storage abstraction and RAM budget required before porting product routes to CCU. |
 
 The final documentation should additionally provide a single operational capability matrix by host/target role; approved schematics/pin maps; boot/commissioning/replacement procedures; recovery and update procedures; configuration/schema migration policy; clock-validity and timezone behavior; safety invariants and detection-to-stop budgets; persistence guarantees; simulator fidelity/exclusions; and a release acceptance checklist. Existing partial material should be consolidated rather than duplicated in another layer of plans.
 
@@ -333,7 +333,7 @@ Implement in dependency order. Each phase should produce focused changes and reg
 
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
-| 0. Establish an honest baseline | Record F01-F45, resolve the proposed D01-D15 decisions in `gpt_requirements.md`, reconcile unsupported features, repair test inventory and Playwright launch, preserve current green suite. | Current revision has a requirement/evidence matrix; missing gates cannot appear as passes. |
+| 0. Establish an honest baseline | Record F01-F45, resolve the proposed D01-D15 decisions in `requirements/gpt_requirements.md`, reconcile unsupported features, repair test inventory and Playwright launch, preserve current green suite. | Current revision has a requirement/evidence matrix; missing gates cannot appear as passes. |
 | 1. Contain immediate control and memory hazards | Fix STOP/ABORT, duplicate START, boot admission, feedback correlation/error handling, measured outcomes, narrowing/SSE/revision bounds (F01-F03, F09, F11, F21). | Tests prove bounded stop/isolation, no over-delivery on replay, no actuation on failed readiness, and no invalid-ID aliasing or sanitizer errors. |
 | 2. Restore essential browser workflows | Fix asset streaming, helper scope/monthly preservation, lane/passphrase/manual-target semantics, diagnostics, and origin policy (F14-F16, F22). | All nine sections boot without errors; every asset is complete; browser tests cover saves and denied origins; opt-in LAN use works on mobile. |
 | 3. Complete the shared application/bus path | Implement reliable UART TX completion/RX buffering, master supervision, accepted lease semantics, target plan/time/telemetry loading, selected outlet/PWM interface, and standalone execution (F03-F06, F10, F27). | Same host application path completes discovered multi-node and PC-only cycles; UART fake and hardware traces satisfy overrun/turnaround/deadline budgets. |
@@ -350,7 +350,7 @@ Suggested regression order within Phase 1: first write tests that fail on the cu
 
 ## 11. Second Review: Baseline and Evidence
 
-The second pass examined architecture, simulation, controller/API/UI implementation and test oracles again, informed by the original-document consistency analysis and the proposed GR-01-GR-48 requirements. No hardware changes or application fixes were made. Online sources and their limitations are recorded in `gpt_requirements.md` Section 3; product examples motivated proposals, not assertions about this repository.
+The second pass examined architecture, simulation, controller/API/UI implementation and test oracles again, informed by the original-document consistency analysis and the proposed GR-01-GR-48 requirements. No hardware changes or application fixes were made. Online sources and their limitations are recorded in `requirements/gpt_requirements.md` Section 3; product examples motivated proposals, not assertions about this repository.
 
 The original requirements need resolution before they can serve as a complete acceptance baseline: unconditional PC AUTO boot conflicts with WC authority; maximum self-test has inconsistent stage counts; soil-sensor bindings, water/energy budgets, timing limits and all-sensor retention rates are unspecified; some diagnostic claims exceed the documented sensor observability. D01-D15 propose software resolutions and CP-01-CP-20 identify required existing-hardware/commissioning facts. The original passwordless-access and fixed-hardware constraints are retained. No new sensor or controller is used to make the requirements appear achievable.
 
@@ -531,6 +531,6 @@ Recommended immediate regression additions are the four successful temporary def
 
 ## 15. Updated Release Conclusion
 
-The disposition remains **development prototype, not accepted for unattended deployment**, now supported by stronger repeated-operation and power-output evidence. The original requirements themselves need the software clarifications and missing-data decisions in `gpt_requirements.md`; implementation cannot be judged complete against contradictory or unmeasurable promises.
+The disposition remains **development prototype, not accepted for unattended deployment**, now supported by stronger repeated-operation and power-output evidence. The original requirements themselves need the software clarifications and missing-data decisions in `requirements/gpt_requirements.md`; implementation cannot be judged complete against contradictory or unmeasurable promises.
 
 No hardware alteration is proposed. Required next work is software integration, truthful capability/quality reporting, commissioning of existing hardware parameters, and acceptance tests that observe real effects. If the fixed installation cannot isolate a hazardous hydraulic condition, the correct result is a documented operational restriction/manual intervention requirement, not a fabricated software guarantee.

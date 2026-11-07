@@ -1,6 +1,26 @@
-# SC076 — Lost commands with stale/other-device responses arriving: a stale
-# (old-session) response never satisfies the outstanding request, and a
-# duplicate never re-delivers; freshness/permit is not extended.
+# SC076 - Stale response
+#
+# Summary: A stale or other-device response arriving after lost commands is ignored
+# and cannot satisfy the pending request.
+# Setup: fixture `default`, seed 74, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: link.init
+#   at 0 ms: link.new_session
+#   at 0 ms: link.request (value=0)
+#   at 50 ms: link.accept (session=0, seq=1)
+#   at 100 ms: link.accept (session=1, seq=1)
+#   at 150 ms: link.accept (session=1, seq=1)
+#
+# Expectation:
+#   eventually_within: link.state eq 1 (within 100 ms)
+#   finally: link.stats_stale eq 1
+#   finally: link.stats_duplicate eq 1
+#   finally: link.state eq 0
+#
+# Cross-reference: SC076; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC076
 config: default

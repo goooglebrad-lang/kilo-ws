@@ -31,7 +31,7 @@ No user password is required (simplified access control, plain HTTP).
 - Color-coded statuses: `OK`/green, `Wrn`/yellow, `Err`/red; a link/device state
   must never show stale green — unknown/lost states are non-green.
 - No `PUT`/`DELETE`; all mutations are `POST`, identifiers in the JSON body or
-  query string, never in the path (see `plans/API.md` §3).
+  query string, never in the path (see `docs/API.md` §3).
 
 ---
 
@@ -306,7 +306,7 @@ Firmware update for WC/PC/VC (`system.md` §7).
 
 ## 5. State model (single source of truth)
 
-Consolidated from `ui_draft.md` §3 and `plans/API.md`; the product UI reads
+Consolidated from `ui_draft.md` §3 and `docs/API.md`; the product UI reads
 projected state, the simulator UI owns the physical topology.
 
 ```jsonc
@@ -364,7 +364,7 @@ Two-panel layout, per `simui.md`:
 
 Routes: `GET /topology`, `POST /topology/{wc,pc,line,vc,vc/add,vc/remove,save,load,settings}`,
 `GET /world`, `POST /world`, `POST /faults`, `POST /control`, `GET /engine`,
-`POST /scenarios/run` (see `plans/API.md` §2).
+`POST /scenarios/run` (see `docs/API.md` §2).
 
 ---
 

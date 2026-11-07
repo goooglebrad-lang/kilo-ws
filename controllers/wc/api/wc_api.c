@@ -1,3 +1,14 @@
+/**
+ * @file wc_api.c
+ * @brief WC `/api/v1` HTTP route handlers and host-model implementation (S17).
+ *
+ * Implements the fixed route table declared in wc_api.h: dashboard status and
+ * devices, network/topology projection, telemetry and history queries, watering
+ * and valve/pump control, check-runs, staged firmware updates, provisioning,
+ * settings and the run-scoped SSE resnapshot. A single WC instance is modeled as
+ * file-scope state.
+ */
+
 #include "controllers/wc/api/wc_api.h"
 
 #include <stdio.h>
@@ -112,6 +123,7 @@ static irr_provisioning_t g_prov;
 static uint32_t g_net_commit;
 static int g_net_active_slot = -1;
 
+/** @brief Initialize the long-term SD history ring over the SD media. */
 static void sd_history_init(void)
 {
     memset(g_sd_backing, 0xFF, sizeof(g_sd_backing));
@@ -123,6 +135,7 @@ static void sd_history_init(void)
 }
 
 /* Every durable append writes the hot FRAM ring and the long-term SD ring. */
+/** @brief Append a sample to the hot FRAM ring and the long-term SD ring. */
 static void history_append(uint8_t channel, uint8_t flags, int64_t ts_epoch,
                            int32_t value)
 {
@@ -150,6 +163,9 @@ static irr_maintenance_t g_maint;
  * irr_wc_api_init's memset(&g_wc, ...) never clears a registered source. */
 static irr_wc_world_source_t g_world_src;
 
+/**
+ * @brief Register (or clear, with NULL) the world source.
+ */
 void irr_wc_api_set_world_source(const irr_wc_world_source_t *source)
 {
     if (source == NULL) {
@@ -159,6 +175,9 @@ void irr_wc_api_set_world_source(const irr_wc_world_source_t *source)
     g_world_src = *source;
 }
 
+/**
+ * @brief Copy the WC-local watering configuration for the sim's WateringLoop.
+ */
 void irr_wc_api_get_watering_cfg(irr_wc_watering_cfg_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -176,6 +195,7 @@ void irr_wc_api_get_watering_cfg(irr_wc_watering_cfg_t *out)
 
 /* Project the registered world source into the host model's physical/observed
  * fields (capacity, pump, valves, degraded). A no-op without a source. */
+/** @brief Project the registered world source into the host model fields. */
 static void wc_refresh_world(void)
 {
     if (g_world_src.read == NULL) {
@@ -218,6 +238,7 @@ static void wc_refresh_world(void)
 
 /* Read the projected network/VC tree. Returns false (leaving *out zeroed) when
  * no topology source is registered. */
+/** @brief Read the projected network/VC tree; false when no source is registered. */
 static bool wc_read_topology(irr_wc_topology_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -232,6 +253,7 @@ static bool wc_read_topology(irr_wc_topology_t *out)
  * the previous observation (pull-based fault -> event-log emission). The value
  * encodes the fault kind (1xx WC, 2xx PC, 3xx VC); the timestamp is the device
  * uptime so range queries see a valid epoch. */
+/** @brief Append an EVENT history entry for a newly active fault code. */
 static void wc_append_fault_event(int32_t code)
 {
     history_append(IRR_HISTORY_CH_EVENT,
@@ -239,6 +261,7 @@ static void wc_append_fault_event(int32_t code)
                    g_wc.model.uptime_s, code);
 }
 
+/** @brief Emit events for faults that became active since the previous snapshot. */
 static void wc_log_fault_events(const irr_wc_topology_t *cur)
 {
     if (!g_prev_topo_valid) {
@@ -278,6 +301,7 @@ static void wc_log_fault_events(const irr_wc_topology_t *cur)
     g_prev_topo = *cur;
 }
 
+/** @brief Return the hot FRAM history instance. */
 static irr_history_t *hist(void)
 {
     return &g_wc.history;
@@ -287,6 +311,7 @@ static irr_history_t *hist(void)
 
 static irr_wc_vc_config_t g_vc_config[IRR_WC_MAX_VC_CONFIG];
 
+/** @brief Find a per-VC configuration entry by serial. */
 static irr_wc_vc_config_t *vc_config_find(const char *serial)
 {
     for (uint8_t i = 0; i < IRR_WC_MAX_VC_CONFIG; i++) {
@@ -298,6 +323,7 @@ static irr_wc_vc_config_t *vc_config_find(const char *serial)
 }
 
 /* Find-or-create an entry. Returns NULL when the store is full. */
+/** @brief Find or create a per-VC configuration entry; NULL when the store is full. */
 static irr_wc_vc_config_t *vc_config_upsert(const char *serial)
 {
     irr_wc_vc_config_t *c = vc_config_find(serial);
@@ -326,6 +352,7 @@ static irr_wc_vc_config_t *vc_config_upsert(const char *serial)
 }
 
 /* True when `serial` is among the discovered VCs (source registered only). */
+/** @brief Return true when the serial is among the discovered VCs. */
 static bool vc_config_serial_known(const char *serial)
 {
     irr_wc_topology_t topo;
@@ -364,6 +391,7 @@ typedef struct {
 static irr_wc_zone_t g_zones[IRR_WC_MAX_ZONES];
 static bool g_zones_seeded = false;
 
+/** @brief Map a zone schedule period to its string token. */
 static const char *wc_zone_period_str(uint8_t p)
 {
     switch (p) {
@@ -377,6 +405,7 @@ static const char *wc_zone_period_str(uint8_t p)
     }
 }
 
+/** @brief Parse a zone schedule period token; -1 on unknown. */
 static int wc_zone_period_from_str(const char *s)
 {
     if (strcmp(s, "morning") == 0) return (int)IRR_WC_SCHED_MORNING;
@@ -388,21 +417,25 @@ static int wc_zone_period_from_str(const char *s)
     return -1;
 }
 
+/** @brief Map a zone kind to its string token. */
 static const char *wc_zone_kind_str(uint8_t k)
 {
     return k == IRR_WC_ZONE_KIND_LINE ? "line" : "vc";
 }
 
+/** @brief Map a zone irrigation mode to its string token. */
 static const char *wc_zone_mode_str(uint8_t m)
 {
     return m == IRR_WC_ZONE_MOISTURE ? "moisture" : "volume";
 }
 
+/** @brief Map a zone interval basis to its string token. */
 static const char *wc_zone_basis_str(uint8_t b)
 {
     return b == IRR_WC_BASIS_MONTH ? "month" : "week";
 }
 
+/** @brief Map a network type to its string token. */
 static const char *wc_net_type_str(uint8_t t)
 {
     switch (t) {
@@ -416,6 +449,7 @@ static const char *wc_net_type_str(uint8_t t)
     }
 }
 
+/** @brief Find a VC zone by serial; writes NULL when absent. */
 static void zone_find_vc(const char *serial, irr_wc_zone_t **out)
 {
     for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
@@ -428,6 +462,7 @@ static void zone_find_vc(const char *serial, irr_wc_zone_t **out)
     *out = NULL;
 }
 
+/** @brief Find a line zone by PC/line id; writes NULL when absent. */
 static void zone_find_line(uint8_t pc_id, uint8_t line_id, irr_wc_zone_t **out)
 {
     for (uint8_t i = 0; i < IRR_WC_MAX_ZONES; i++) {
@@ -440,6 +475,7 @@ static void zone_find_line(uint8_t pc_id, uint8_t line_id, irr_wc_zone_t **out)
     *out = NULL;
 }
 
+/** @brief Find or create a VC zone; NULL when the zone store is full. */
 static irr_wc_zone_t *zone_upsert_vc(const char *serial)
 {
     irr_wc_zone_t *z = NULL;
@@ -462,6 +498,7 @@ static irr_wc_zone_t *zone_upsert_vc(const char *serial)
     return NULL;
 }
 
+/** @brief Find or create a line zone; NULL when the zone store is full. */
 static irr_wc_zone_t *zone_upsert_line(uint8_t pc_id, uint8_t line_id)
 {
     irr_wc_zone_t *z = NULL;
@@ -487,6 +524,7 @@ static irr_wc_zone_t *zone_upsert_line(uint8_t pc_id, uint8_t line_id)
 /* Seed zones from the legacy global watering/schedule/lane config + the
  * discovered topology so the UI never shows an empty config (task #29).
  * Idempotent: existing zones are kept, only missing zones are seeded. */
+/** @brief Seed missing zones from the legacy config or discovered topology. */
 static void zones_seed(void)
 {
     if (g_zones_seeded) {
@@ -578,6 +616,7 @@ static uint32_t g_zone_commit;
 static int g_zone_active_slot = -1;
 static bool g_zone_write_fenced;
 
+/** @brief Store a 32-bit big-endian value. */
 static void put_be32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v >> 24);
@@ -586,24 +625,28 @@ static void put_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
+/** @brief Load a 32-bit big-endian value. */
 static uint32_t get_be32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
+/** @brief Store a 16-bit big-endian value. */
 static void put_be16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v >> 8);
     p[1] = (uint8_t)v;
 }
 
+/** @brief Load a 16-bit big-endian value. */
 static uint16_t get_be16(const uint8_t *p)
 {
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
 /* Packed zone record: fixed little-endian field order, no struct padding. */
+/** @brief Encode a zone into its packed durable record. */
 static void zone_encode(const irr_wc_zone_t *z, uint8_t *out)
 {
     memset(out, 0, IRR_WC_API_ZONE_RECORD_SIZE);
@@ -624,6 +667,7 @@ static void zone_encode(const irr_wc_zone_t *z, uint8_t *out)
     memcpy(&out[28], z->vc_serial, 16u);
 }
 
+/** @brief Decode a packed durable record into a zone. */
 static void zone_decode(const uint8_t *in, irr_wc_zone_t *z)
 {
     memset(z, 0, sizeof(*z));
@@ -646,11 +690,13 @@ static void zone_decode(const uint8_t *in, irr_wc_zone_t *z)
     z->vc_serial[15] = '\0';
 }
 
+/** @brief Return the byte offset of a zone slot. */
 static uint32_t zone_slot_off(int slot)
 {
     return IRR_WC_API_ZONES_OFF + (uint32_t)slot * IRR_WC_API_ZONE_SLOT_SIZE;
 }
 
+/** @brief Persist a zone array to the inactive slot and verify the write. */
 static bool zones_persist_candidate(const irr_wc_zone_t *zones)
 {
     if (g_zone_write_fenced || g_zone_commit >= UINT32_MAX - 1u) return false;
@@ -695,12 +741,14 @@ static bool zones_persist_candidate(const irr_wc_zone_t *zones)
     return true;
 }
 
+/** @brief Persist the current zone store. */
 static void zones_persist(void)
 {
     (void)zones_persist_candidate(g_zones);
 }
 
 /* Returns the number of zones loaded (>=0), or -1 when neither slot is valid. */
+/** @brief Load the newest valid zone slot; -1 when neither slot is valid. */
 static int zones_load(void)
 {
     uint8_t slot[IRR_WC_API_ZONE_SLOT_SIZE];
@@ -757,11 +805,13 @@ static int zones_load(void)
 
 /* ---- WiFi provisioning persistence (S39) ------------------------------- */
 
+/** @brief Return the byte offset of a network-provisioning slot. */
 static uint32_t net_slot_off(int slot)
 {
     return IRR_WC_API_NET_OFF + (uint32_t)slot * IRR_WC_API_NET_SLOT_SIZE;
 }
 
+/** @brief Persist WiFi credentials to the inactive network slot. */
 static void network_persist(void)
 {
     uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
@@ -788,6 +838,7 @@ static void network_persist(void)
     g_net_active_slot = target;
 }
 
+/** @brief Load the newest valid network-provisioning slot. */
 static void network_load(void)
 {
     uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
@@ -835,6 +886,7 @@ static void network_load(void)
 
 /* ---- WiFi provisioning + local UI status (S39) ------------------------- */
 
+/** @brief Write the provisioning status JSON object. */
 static void network_write_json(irr_json_writer_t *w)
 {
     irr_json_w_obj_begin(w);
@@ -858,6 +910,7 @@ static void network_write_json(irr_json_writer_t *w)
     irr_json_w_obj_end(w);
 }
 
+/** @brief Handle GET /config/network. */
 static void handle_config_network_get(const irr_http_request_t *req,
                                       irr_http_response_t *resp)
 {
@@ -869,6 +922,7 @@ static void handle_config_network_get(const irr_http_request_t *req,
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /config/network. */
 static void handle_config_network_post(const irr_http_request_t *req,
                                        irr_http_response_t *resp)
 {
@@ -942,6 +996,7 @@ static irr_wc_settings_t g_settings;
 static irr_config_store_t g_settings_store;
 static bool g_settings_write_fenced;
 
+/** @brief Reset controller settings to their defaults. */
 static void settings_defaults(void)
 {
     g_settings.diagnostic_mode = false;
@@ -956,6 +1011,7 @@ static void settings_defaults(void)
     g_settings.retry_delay_ms = 100;
 }
 
+/** @brief Persist and verify controller settings. */
 static bool settings_persist(const irr_wc_settings_t *settings)
 {
     if (g_settings_write_fenced || g_settings_store.last_commit >= UINT32_MAX - 1u)
@@ -993,6 +1049,7 @@ static bool settings_persist(const irr_wc_settings_t *settings)
     return true;
 }
 
+/** @brief Load controller settings, falling back to defaults. */
 static void settings_load(void)
 {
     settings_defaults();
@@ -1020,6 +1077,9 @@ static void settings_load(void)
     }
 }
 
+/**
+ * @brief Initialize the WC API singleton (role WC_CCU).
+ */
 void irr_wc_api_init(void)
 {
     g_settings_write_fenced = false;
@@ -1104,6 +1164,9 @@ void irr_wc_api_init(void)
     network_load();
 }
 
+/**
+ * @brief Load the long-term SD history from a backing file.
+ */
 int irr_wc_api_sd_load(const char *path)
 {
     if (!g_sd_ready) {
@@ -1121,6 +1184,9 @@ int irr_wc_api_sd_load(const char *path)
     return rc;
 }
 
+/**
+ * @brief Save the long-term SD history to a backing file.
+ */
 int irr_wc_api_sd_save(const char *path)
 {
     if (!g_sd_ready) {
@@ -1134,16 +1200,25 @@ int irr_wc_api_sd_save(const char *path)
     return irr_sd_file_media_save(&fm);
 }
 
+/**
+ * @brief Append a telemetry sample (host test/demo seeding).
+ */
 void irr_wc_api_append_telemetry(int64_t ts_epoch, int32_t value, uint8_t flags)
 {
     history_append(IRR_HISTORY_CH_TELEMETRY, flags, ts_epoch, value);
 }
 
+/**
+ * @brief Append a watering-operation record (measured volume in ml).
+ */
 void irr_wc_api_append_watering(int64_t ts_epoch, int32_t value_ml, uint8_t flags)
 {
     history_append(IRR_HISTORY_CH_WATERING, flags, ts_epoch, value_ml);
 }
 
+/**
+ * @brief Load the durable backing from a file.
+ */
 int irr_wc_api_persist_load(const char *path)
 {
     irr_file_media_t fm;
@@ -1170,6 +1245,9 @@ int irr_wc_api_persist_load(const char *path)
     return rc;
 }
 
+/**
+ * @brief Save the durable backing to a file.
+ */
 int irr_wc_api_persist_save(const char *path)
 {
     irr_file_media_t fm;
@@ -1191,23 +1269,27 @@ int irr_wc_api_persist_save(const char *path)
 
 /* ---- small helpers ---------------------------------------------------- */
 
+/** @brief Respond with a JSON writer buffer. */
 static void respond_json_body(irr_http_response_t *resp, int status, irr_json_writer_t *w)
 {
     irr_http_respond_json(resp, status, w->buf, w->len);
 }
 
+/** @brief Respond 400 bad_request. */
 static void bad_request(irr_http_response_t *resp)
 {
     irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
                           strlen("{\"error\":\"bad_request\"}"));
 }
 
+/** @brief Respond 404 not_found. */
 static void not_found(irr_http_response_t *resp)
 {
     irr_http_respond_json(resp, 404, "{\"error\":\"not_found\"}",
                           strlen("{\"error\":\"not_found\"}"));
 }
 
+/** @brief Respond 500 internal. */
 static void internal_error(irr_http_response_t *resp)
 {
     irr_http_respond_json(resp, 500, "{\"error\":\"internal\"}",
@@ -1215,6 +1297,7 @@ static void internal_error(irr_http_response_t *resp)
 }
 
 /* Emit an int reading, or null when the host cannot report it. */
+/** @brief Emit an int reading or null when invalid. */
 static void w_int_or_null(irr_json_writer_t *w, int32_t value, bool valid)
 {
     if (valid) {
@@ -1225,6 +1308,7 @@ static void w_int_or_null(irr_json_writer_t *w, int32_t value, bool valid)
 }
 
 /* Emit a wide int reading, or null when the host cannot report it. */
+/** @brief Emit a wide int reading or null when invalid. */
 static void w_int64_or_null(irr_json_writer_t *w, int64_t value, bool valid)
 {
     if (valid) {
@@ -1235,6 +1319,7 @@ static void w_int64_or_null(irr_json_writer_t *w, int64_t value, bool valid)
 }
 
 /* Parse "k=v&k2=v2" for a named integer parameter. Returns false when absent. */
+/** @brief Parse a named integer query parameter; false when absent. */
 static bool query_int(const irr_http_request_t *req, const char *key, int64_t *out)
 {
     const char *q = req->query;
@@ -1269,6 +1354,7 @@ static bool query_int(const irr_http_request_t *req, const char *key, int64_t *o
 
 /* ---- route handlers --------------------------------------------------- */
 
+/** @brief Handle GET /status. */
 static void handle_status(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1292,6 +1378,7 @@ static void handle_status(const irr_http_request_t *req, irr_http_response_t *re
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /devices. */
 static void handle_devices(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1374,6 +1461,7 @@ static void handle_devices(const irr_http_request_t *req, irr_http_response_t *r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Write an array of enabled string names. */
 static void w_str_array(irr_json_writer_t *w, const char *const *names, const bool *flags, size_t n)
 {
     irr_json_w_array_begin(w);
@@ -1391,6 +1479,7 @@ static void w_str_array(irr_json_writer_t *w, const char *const *names, const bo
     irr_json_w_array_end(w);
 }
 
+/** @brief Handle GET /network. */
 static void handle_network(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1556,6 +1645,7 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Map a coordinator run status to its string token. */
 static const char *run_status_str(int status)
 {
     switch (status) {
@@ -1572,6 +1662,7 @@ static const char *run_status_str(int status)
     }
 }
 
+/** @brief Handle POST /check-runs. */
 static void handle_checkrun_start(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     /* Body: {"checks":[1,2,3]} */
@@ -1639,6 +1730,7 @@ static void handle_checkrun_start(const irr_http_request_t *req, irr_http_respon
     respond_json_body(resp, 201, &w);
 }
 
+/** @brief Handle GET /check-runs. */
 static void handle_checkrun_list(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1705,6 +1797,7 @@ static void handle_checkrun_list(const irr_http_request_t *req, irr_http_respons
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /check-runs/cancel. */
 static void handle_checkrun_cancel(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1715,6 +1808,7 @@ static void handle_checkrun_cancel(const irr_http_request_t *req, irr_http_respo
     irr_http_respond_json(resp, 200, "{\"status\":\"cancelled\"}", 22);
 }
 
+/** @brief Handle GET /history/telemetry. */
 static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     int64_t start = 0, end = 0, bucket = 100;
@@ -1844,6 +1938,7 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /updates/begin. */
 static void handle_update_begin(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     /* Body: {"role":2,"version":3,"length":4,"hash":123} */
@@ -1895,6 +1990,7 @@ static void handle_update_begin(const irr_http_request_t *req, irr_http_response
     irr_http_respond_json(resp, 200, "{\"status\":\"staging\"}", 21);
 }
 
+/** @brief Handle POST /updates/chunk. */
 static void handle_update_chunk(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     /* Body: {"data":"<base64 or raw?>"} -- host model uses raw body bytes. */
@@ -1917,6 +2013,7 @@ static void handle_update_chunk(const irr_http_request_t *req, irr_http_response
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /updates/activate. */
 static void handle_update_activate(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1936,6 +2033,7 @@ static void handle_update_activate(const irr_http_request_t *req, irr_http_respo
     irr_http_respond_json(resp, 200, "{\"status\":\"active\"}", 20);
 }
 
+/** @brief Handle GET /events as an SSE resnapshot. */
 static void handle_events(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1969,6 +2067,7 @@ static void handle_events(const irr_http_request_t *req, irr_http_response_t *re
 
 /* ---- telemetry / control / config / history handlers ------------------ */
 
+/** @brief Handle GET /telemetry/devices. */
 static void handle_telemetry_devices(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2040,6 +2139,7 @@ static void handle_telemetry_devices(const irr_http_request_t *req, irr_http_res
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /watering/status. */
 static void handle_watering_status(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2099,6 +2199,7 @@ static void handle_watering_status(const irr_http_request_t *req, irr_http_respo
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /telemetry/current. */
 static void handle_telemetry_current(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2147,6 +2248,7 @@ static void handle_telemetry_current(const irr_http_request_t *req, irr_http_res
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /control. */
 static void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2193,6 +2295,7 @@ static void handle_control(const irr_http_request_t *req, irr_http_response_t *r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /control/mode. */
 static void handle_control_mode(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -2237,6 +2340,7 @@ static void handle_control_mode(const irr_http_request_t *req, irr_http_response
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /control/pump. */
 static void handle_control_pump(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -2286,6 +2390,7 @@ static void handle_control_pump(const irr_http_request_t *req, irr_http_response
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /control/valves. */
 static void handle_control_valves(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -2366,6 +2471,7 @@ static void handle_control_valves(const irr_http_request_t *req, irr_http_respon
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /config/watering. */
 static void handle_config_watering_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2388,6 +2494,7 @@ static void handle_config_watering_get(const irr_http_request_t *req, irr_http_r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /config/watering. */
 static void handle_config_watering_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     wc_host_model_t candidate = g_wc.model;
@@ -2470,6 +2577,7 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
     handle_config_watering_get(req, resp);
 }
 
+/** @brief Handle GET /config/schedule. */
 static void handle_config_schedule_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2492,6 +2600,7 @@ static void handle_config_schedule_get(const irr_http_request_t *req, irr_http_r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /config/schedule. */
 static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     wc_host_model_t candidate = g_wc.model;
@@ -2579,6 +2688,7 @@ static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_
     handle_config_schedule_get(req, resp);
 }
 
+/** @brief Handle GET /config/lanes. */
 static void handle_config_lanes_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2651,6 +2761,7 @@ static void handle_config_lanes_get(const irr_http_request_t *req, irr_http_resp
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /config/lanes. */
 static void handle_config_lanes_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -2749,6 +2860,7 @@ static void handle_config_lanes_post(const irr_http_request_t *req, irr_http_res
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Write one per-VC configuration entry as JSON. */
 static void vc_config_write_entry(irr_json_writer_t *w, const irr_wc_vc_config_t *c)
 {
     irr_json_w_obj_begin(w);
@@ -2781,6 +2893,7 @@ static void vc_config_write_entry(irr_json_writer_t *w, const irr_wc_vc_config_t
     irr_json_w_obj_end(w);
 }
 
+/** @brief Handle GET /config/vc. */
 static void handle_config_vc_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -2810,6 +2923,7 @@ static void handle_config_vc_get(const irr_http_request_t *req, irr_http_respons
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /config/vc. */
 static void handle_config_vc_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -2945,6 +3059,7 @@ static void handle_config_vc_post(const irr_http_request_t *req, irr_http_respon
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /history/usage. */
 static void handle_history_usage(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -3001,6 +3116,7 @@ static void handle_history_usage(const irr_http_request_t *req, irr_http_respons
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /history/logs. */
 static void handle_history_logs(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     int64_t start = INT64_MIN, end = INT64_MAX;
@@ -3081,6 +3197,7 @@ static void handle_history_logs(const irr_http_request_t *req, irr_http_response
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle GET /history/export with chunked output. */
 static void handle_history_export(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     int64_t start = INT64_MIN, end = INT64_MAX;
@@ -3165,6 +3282,7 @@ static void handle_history_export(const irr_http_request_t *req, irr_http_respon
 
 /* ---- maintenance ------------------------------------------------------ */
 
+/** @brief Map a maintenance operation to its string token. */
 static const char *maint_op_str(irr_maint_op_t op)
 {
     switch (op) {
@@ -3177,6 +3295,7 @@ static const char *maint_op_str(irr_maint_op_t op)
     }
 }
 
+/** @brief Handle GET /maintenance. */
 static void handle_maintenance_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -3212,6 +3331,7 @@ static void handle_maintenance_get(const irr_http_request_t *req, irr_http_respo
 }
 
 /* Read a required positive volume_ml from the JSON body; returns -1 on error. */
+/** @brief Read a required positive volume_ml; -1 on error. */
 static int64_t maint_read_volume_ml(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -3245,6 +3365,7 @@ static int64_t maint_read_volume_ml(const irr_http_request_t *req, irr_http_resp
     return ml;
 }
 
+/** @brief Handle POST /maintenance/fill. */
 static void handle_maintenance_fill(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     int64_t ml = maint_read_volume_ml(req, resp);
@@ -3261,6 +3382,7 @@ static void handle_maintenance_fill(const irr_http_request_t *req, irr_http_resp
     handle_maintenance_get(req, resp);
 }
 
+/** @brief Handle POST /maintenance/blowout. */
 static void handle_maintenance_blowout(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     int64_t ml = maint_read_volume_ml(req, resp);
@@ -3277,6 +3399,7 @@ static void handle_maintenance_blowout(const irr_http_request_t *req, irr_http_r
     handle_maintenance_get(req, resp);
 }
 
+/** @brief Handle POST /maintenance/load. */
 static void handle_maintenance_load(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     int64_t ml = maint_read_volume_ml(req, resp);
@@ -3293,6 +3416,9 @@ static void handle_maintenance_load(const irr_http_request_t *req, irr_http_resp
 
 /* ---- per-zone irrigation + settings + control/watering handlers --------- */
 
+/**
+ * @brief Copy the present zone records.
+ */
 size_t irr_wc_api_get_zones(irr_wc_zone_cfg_t *out, size_t cap)
 {
     zones_seed();
@@ -3326,6 +3452,7 @@ size_t irr_wc_api_get_zones(irr_wc_zone_cfg_t *out, size_t cap)
     return n;
 }
 
+/** @brief Write one zone configuration as JSON. */
 static void zone_write(irr_json_writer_t *w, const irr_wc_zone_t *z)
 {
     irr_json_w_obj_begin(w);
@@ -3379,6 +3506,7 @@ static void zone_write(irr_json_writer_t *w, const irr_wc_zone_t *z)
 }
 
 /* GET /config/zones: topology tree (backward-compatible) + per-zone irrigation. */
+/** @brief Handle GET /config/zones. */
 static void handle_config_zones(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -3469,6 +3597,7 @@ static void handle_config_zones(const irr_http_request_t *req, irr_http_response
 }
 
 /* POST /config/zones: update one zone's irrigation config (subset patch). */
+/** @brief Handle POST /config/zones. */
 static void handle_config_zones_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -3667,6 +3796,7 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
 }
 
 /* Zone editing (D4): forward the mutation to the world model (resync there). */
+/** @brief Forward a zone mutation to the world model. */
 static void handle_config_zones_edit(const irr_http_request_t *req, irr_http_response_t *resp,
                                      uint8_t op)
 {
@@ -3739,26 +3869,31 @@ static void handle_config_zones_edit(const irr_http_request_t *req, irr_http_res
     irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
 }
 
+/** @brief Handle POST /config/zones/add. */
 static void handle_config_zones_add(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     handle_config_zones_edit(req, resp, IRR_WC_ZONE_ADD);
 }
 
+/** @brief Handle POST /config/zones/remove. */
 static void handle_config_zones_remove(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     handle_config_zones_edit(req, resp, IRR_WC_ZONE_REMOVE);
 }
 
+/** @brief Handle POST /config/zones/retype. */
 static void handle_config_zones_retype(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     handle_config_zones_edit(req, resp, IRR_WC_ZONE_RETYPE);
 }
 
+/** @brief Handle POST /config/zones/vc/replace. */
 static void handle_config_zones_vc_replace(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     handle_config_zones_edit(req, resp, IRR_WC_ZONE_VC_REPLACE);
 }
 
+/** @brief Handle POST /config/zones/vc/reassign. */
 static void handle_config_zones_vc_reassign(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     handle_config_zones_edit(req, resp, IRR_WC_ZONE_VC_REASSIGN);
@@ -3766,6 +3901,7 @@ static void handle_config_zones_vc_reassign(const irr_http_request_t *req, irr_h
 
 /* ---- controller settings (D6) ------------------------------------------ */
 
+/** @brief Handle GET /config/settings. */
 static void handle_config_settings_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -3809,6 +3945,7 @@ static void handle_config_settings_get(const irr_http_request_t *req, irr_http_r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /config/settings. */
 static void handle_config_settings_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_wc_settings_t candidate = g_settings;
@@ -3880,6 +4017,7 @@ static void handle_config_settings_post(const irr_http_request_t *req, irr_http_
 
 /* ---- manual watering (D3) ---------------------------------------------- */
 
+/** @brief Resolve a manual-watering target serial from the request. */
 static bool watering_resolve_target(const irr_http_request_t *req, irr_http_response_t *resp,
                                     uint32_t *serial)
 {
@@ -3950,6 +4088,7 @@ static bool watering_resolve_target(const irr_http_request_t *req, irr_http_resp
     return false;
 }
 
+/** @brief Handle POST /watering/start. */
 static void handle_watering_start(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     if (g_world_src.watering_cmd == NULL) {
@@ -3969,6 +4108,7 @@ static void handle_watering_start(const irr_http_request_t *req, irr_http_respon
     irr_http_respond_json(resp, 200, "{\"active\":true}", 16);
 }
 
+/** @brief Handle POST /watering/stop. */
 static void handle_watering_stop(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     if (g_world_src.watering_cmd == NULL) {
@@ -3987,6 +4127,7 @@ static void handle_watering_stop(const irr_http_request_t *req, irr_http_respons
     irr_http_respond_json(resp, 200, "{\"active\":false}", 17);
 }
 
+/** @brief Handle POST /watering/abort. */
 static void handle_watering_abort(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -4003,6 +4144,7 @@ static void handle_watering_abort(const irr_http_request_t *req, irr_http_respon
 
 /* ---- pump selection / power / stats ------------------------------------ */
 
+/** @brief Handle POST /control/pump/select. */
 static void handle_control_pump_select(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     if (g_world_src.set_pump_select == NULL) {
@@ -4049,6 +4191,7 @@ static void handle_control_pump_select(const irr_http_request_t *req, irr_http_r
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Handle POST /control/power. */
 static void handle_control_power(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     if (g_world_src.set_power == NULL) {
@@ -4091,6 +4234,7 @@ static void handle_control_power(const irr_http_request_t *req, irr_http_respons
     irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
 }
 
+/** @brief Handle POST /control/poweroff. */
 static void handle_control_poweroff(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -4105,6 +4249,7 @@ static void handle_control_poweroff(const irr_http_request_t *req, irr_http_resp
     irr_http_respond_json(resp, 200, "{\"ready_for_power_off\":true}", 29);
 }
 
+/** @brief Handle POST /stats/reset. */
 static void handle_stats_reset(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     if (g_world_src.reset_stats == NULL) {
@@ -4201,6 +4346,9 @@ static const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/events", handle_events},
 };
 
+/**
+ * @brief Get the fixed route table for the WC HTTP service.
+ */
 const irr_http_route_t *irr_wc_api_routes(size_t *count)
 {
     *count = sizeof(g_routes) / sizeof(g_routes[0]);

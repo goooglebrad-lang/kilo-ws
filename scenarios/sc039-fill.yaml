@@ -1,5 +1,23 @@
-# SC39 — Fill with water supplied: bounded sequential fill, commissioning
-# volume separate from dose accounting.
+# SC039 - Fill
+#
+# Summary: Fill with water supplied performs a bounded sequential fill and updates
+# the commissioned volume.
+# Setup: fixture `default`, seed 42, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: maint.init (capacity_ul=100000)
+#   at 0 ms: maint.set_available (volume_ul=0)
+#   at 0 ms: maint.begin (op=fill, limit_ul=30000)
+#   at 50 ms: maint.apply (volume_ul=20000)
+#
+# Expectation:
+#   finally: maint.commissioned_ul eq 20000
+#   finally: maint.lifetime_consumed_ul eq 0
+#   finally: maint.available_ul eq 20000
+#
+# Cross-reference: SC039; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC039
 config: default

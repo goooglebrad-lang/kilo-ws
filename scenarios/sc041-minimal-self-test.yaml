@@ -1,5 +1,22 @@
-# SC41 — Minimal self-test: WC-only checks complete and the boot is ready,
-# with no unintended hydraulics.
+# SC041 - Minimal self test
+#
+# Summary: Minimal self-test: WC-only checks complete, the boot is ready, and no
+# actuating check runs.
+# Setup: fixture `default`, seed 55, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: boot.add (id=1, deadline_us=100000)
+#   at 0 ms: boot.start
+#   at 50 ms: boot.record (id=1, pass=1)
+#   at 100 ms: boot.finalize
+#
+# Expectation:
+#   finally: boot.ready eq 1
+#   finally: boot.pass_count eq 1
+#
+# Cross-reference: SC041; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC041
 config: default

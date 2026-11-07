@@ -1,5 +1,22 @@
-# SC061 — Pump failure after a partial dose: reserve uses only the remaining
-# dose and the cumulative lifetime meter never resets.
+# SC061 - Reserve preserves meter
+#
+# Summary: Pump failure after a partial dose: reserve uses only the
+# remaining ...
+# Setup: fixture `default`, seed 16, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 1600 ms: set (signal=main_pump_failed, value=1)
+#
+# Expectation:
+#   eventually_within: pc.pump_sel eq 1 (within 10000 ms)
+#   eventually_within: pc.dose_complete eq 1 (within 10000 ms)
+#   eventually_within: pc.lifetime_pulses eq 20 (within 10000 ms)
+#
+# Cross-reference: SC061; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC061
 config: default

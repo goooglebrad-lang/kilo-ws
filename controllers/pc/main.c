@@ -1,4 +1,6 @@
-/* PC (pump controller) main.
+/**
+ * @file main.c
+ * @brief PC (pump controller) firmware entry point and RTOS application task.
  *
  * At reset all GPIOs are in a de-energized/analog state, so no output can be
  * driven high before the application configures it. The application task runs
@@ -30,18 +32,30 @@ extern int irr_maintenance_selfcheck(void);
 extern int irr_local_ui_selfcheck(void);
 
 /* Compile-time default identity; overridden by a valid record in local flash. */
+/** @brief Compile-time default serial number. */
 #define PC_DEFAULT_SERIAL 1u
+/** @brief Compile-time default RS-485 address. */
 #define PC_DEFAULT_ADDRESS 1u
 
-/* Platform UART/RS-485 driver, provided by the STM32 LL driver at hardware
- * bring-up. Weak default returns NULL: no driver -> no bus to poll. */
+/**
+ * @brief Platform UART/RS-485 driver, provided by the STM32 LL driver at
+ *        hardware bring-up.
+ *
+ * Weak default returns NULL: no driver -> no bus to poll.
+ *
+ */
 __attribute__((weak)) const irr_uart_driver_t *irr_platform_uart_driver(void)
 {
     return NULL;
 }
 
-/* Node-identity flash media (STM internal flash, read-only). Weak default
- * returns NULL: no flash -> the compile-time defaults above are used. */
+/**
+ * @brief Node-identity flash media (STM internal flash, read-only).
+ *
+ * Weak default returns NULL: no flash -> the compile-time defaults above are
+ * used.
+ *
+ */
 __attribute__((weak)) const irr_media_t *irr_platform_flash_media(void)
 {
     return NULL;
@@ -61,8 +75,12 @@ static uint8_t g_addr;
 static irr_local_ui_t g_ui;
 static irr_maintenance_t g_maint;
 
-/* Resolve this node's RS-485 identity: flash record first, else compile-time
- * defaults. */
+/**
+ * @brief Resolve this node's RS-485 identity: flash record first, else
+ *        compile-time defaults.
+ * @param serial   Receives the serial number.
+ * @param address  Receives the RS-485 address.
+ */
 static void resolve_identity(uint32_t *serial, uint8_t *address)
 {
     const irr_media_t *media = irr_platform_flash_media();
@@ -76,11 +94,17 @@ static void resolve_identity(uint32_t *serial, uint8_t *address)
     }
 }
 
+/** @brief Current monotonic time derived from the 1 ms RTOS tick. */
 static irr_time_us monotonic_us(void)
 {
     return (irr_time_us)xTaskGetTickCount() * 1000u; /* 1 ms tick */
 }
 
+/**
+ * @brief Fill a PC input sample with the current bring-up placeholder values.
+ * @param in   Inputs structure to fill.
+ * @param now  Current monotonic time.
+ */
 static void fill_inputs(irr_pc_inputs_t *in, irr_time_us now)
 {
     memset(in, 0, sizeof(*in));
@@ -98,6 +122,10 @@ static void fill_inputs(irr_pc_inputs_t *in, irr_time_us now)
     in->now_us = now;
 }
 
+/**
+ * @brief PC application task: boot self-checks, then 1 ms control loop.
+ * @param pvParameters  Unused FreeRTOS task parameter.
+ */
 static void vApplicationTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -158,6 +186,9 @@ static void vApplicationTask(void *pvParameters)
     }
 }
 
+/**
+ * @brief FreeRTOS stack-overflow hook: disable interrupts and halt.
+ */
 void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 {
     (void)xTask;
@@ -171,6 +202,9 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
 static StaticTask_t g_app_tcb;
 static StackType_t g_app_stack[256];
 
+/**
+ * @brief Create the static application task and start the RTOS scheduler.
+ */
 int main(void)
 {
     (void)xTaskCreateStatic(vApplicationTask, "pc_app", 256, NULL, 1,

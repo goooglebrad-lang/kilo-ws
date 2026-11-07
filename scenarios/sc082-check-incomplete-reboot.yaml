@@ -1,5 +1,21 @@
-# SC82 — Reboot during a check: the unfinished run is marked incomplete,
-# never PASS.
+# SC082 - Check incomplete reboot
+#
+# Summary: A reboot during a check marks the unfinished run incomplete and still
+# reports the full planned list.
+# Setup: fixture `default`, seed 59, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: check.start (plan=1,2)
+#   at 50 ms: check.record (id=1, pass=1)
+#   at 50 ms: check.incomplete
+#
+# Expectation:
+#   finally: check.status eq 3
+#   finally: check.planned eq 2
+#
+# Cross-reference: SC082; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC082
 config: default

@@ -269,7 +269,7 @@ honest stubs.
 1. **Pico SDK UART driver (unblocks the bus):** implement
    `hal/mcu/rp2350/uart_driver_pico.c` providing a strong
    `irr_platform_uart_driver()` using Pico SDK `uart_*` on the RS-485 pins (from
-   `input_documents/`; confirm the CCU USART pins). Implement `set_de`/`tx_busy`/
+   `requirements/input_documents/`; confirm the CCU USART pins). Implement `set_de`/`tx_busy`/
    `tx_byte`/`rx_available`/`rx_read` with a static RX ring sized per Task 3.
    Replace the weak stub in `ccu/main.c` (remove it, or keep it only as a fallback
    behind `#ifndef`).
@@ -455,7 +455,7 @@ it (and resync), so the product UI's Configuration → Zones editing is real.
 
 **Steps**
 
-1. Confirm the network-type vocabulary from `input_documents/system.md` §4 and
+1. Confirm the network-type vocabulary from `requirements/input_documents/system.md` §4 and
    the fixture `configs/*.yaml` (`pyramid`, `trunk`, and the single-feed `line`).
    Document the chosen enum in a code comment.
 2. Add `enum NetworkType { kLine, kTrunk, kPyramid }` (or the confirmed set) and
@@ -469,7 +469,7 @@ it (and resync), so the product UI's Configuration → Zones editing is real.
    and return false for an unknown id/type (→ 404).
 5. Expose `network_type` in the WC zones projection (`wc_api.c` zone_write +
    the `read_topology` snapshot) so the UI can show/edit it.
-6. Update the `/config/zones/retype` handler contract in `plans/API.md`.
+6. Update the `/config/zones/retype` handler contract in `docs/API.md`.
 
 **Verification**
 
@@ -661,11 +661,11 @@ without unbounded RAM.
 ## Task 27 — Create `plans/1793046562332-webui-update-plan.md` + doc reconcile
 
 **Current state (verified):**
-- `implementing.md` S37 references `plans/1793046562332-webui-update-plan.md`,
+- `docs/implementing.md` S37 references `plans/1793046562332-webui-update-plan.md`,
   which does not exist.
 - The content lives inline in `plans/irrigation-system-plan.md` lines 1536–2022
   (the "# WebUI Update Plan" section).
-- `plans/GUIDE.md` line 22 still says `implementing.md` covers "S01–S30" (it now
+- `docs/GUIDE.md` line 22 still says `docs/implementing.md` covers "S01–S30" (it now
   goes to S38).
 
 **Steps**
@@ -674,15 +674,15 @@ without unbounded RAM.
    section (lines 1536–2022 of `irrigation-system-plan.md`) verbatim.
 2. In `irrigation-system-plan.md`, replace the inlined section with a short
    pointer: `See plans/1793046562332-webui-update-plan.md.`
-3. Update `plans/GUIDE.md`:
-   - the `implementing.md` row (S01–S30 → S01–S38),
+3. Update `docs/GUIDE.md`:
+   - the `docs/implementing.md` row (S01–S30 → S01–S38),
    - add a row for `plans/1793046562332-webui-update-plan.md`,
    - add a row for `plans/remaining-implementation-plan.md` (this file).
-4. Update the `implementing.md` S37 reference if the path differs after the move.
+4. Update the `docs/implementing.md` S37 reference if the path differs after the move.
 
 **Verification**
 
-- `grep -rn "1793046562332-webui-update-plan" implementing.md plans/` resolves to
+- `grep -rn "1793046562332-webui-update-plan" docs/implementing.md plans/` resolves to
   an existing file.
 - No other dangling references to `S01–S30`.
 
@@ -700,23 +700,23 @@ module/file entry, **A** = append record, **X** = no change expected.
 
 | Doc/plan file | T1 | T2 | T3 | T6 | T7 | T8 | T9 | T10 | T11 | T12 | T22 | T23 | T25 | T27 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `implementing.md` (append S39+) | A | A | A | A | A | A | A | A | A | A | A | A | A | A |
+| `docs/implementing.md` (append S39+) | A | A | A | A | A | A | A | A | A | A | A | A | A | A |
 | `README.md` (build/run/sections/routes) | S | · | · | · | S | · | · | S | S | S | S | S | · | · |
-| `FILE-INDEX.md` (files/functions) | N | N | N | S | N | N | N | N | N | N | N | N | N | N |
+| `docs/FILE-INDEX.md` (files/functions) | N | N | N | S | N | N | N | N | N | N | N | N | N | N |
 | `plans/irrigation-system-plan.md` | S | · | · | · | S | S | · | S | S | S | S | S | S | S |
-| `plans/API.md` (routes/JSON) | · | · | · | · | S | S | S | S | R | R | R | R | S | · |
-| `plans/ARCHITECTURE.md` (layers/modules) | · | S | · | S | S | S | · | S | S | S | S | S | S | · |
-| `plans/MODULES.md` (per-module APIs) | · | S | S | S | S | · | · | S | S | S | S | S | S | · |
-| `plans/STORAGE.md` (media formats) | · | · | · | · | S | · | · | · | · | S | S | S | · | · |
-| `plans/BUILD.md` (targets/options) | S | S | · | S | S | · | · | · | · | · | S | · | · | · |
-| `plans/TESTING.md` (test↔behavior map) | S | · | · | · | · | S | S | S | S | S | S | S | · | · |
-| `plans/GUIDE.md` (ToC rows) | S | · | · | · | · | · | · | · | · | · | · | · | · | S |
+| `docs/API.md` (routes/JSON) | · | · | · | · | S | S | S | S | R | R | R | R | S | · |
+| `docs/ARCHITECTURE.md` (layers/modules) | · | S | · | S | S | S | · | S | S | S | S | S | S | · |
+| `docs/MODULES.md` (per-module APIs) | · | S | S | S | S | · | · | S | S | S | S | S | S | · |
+| `docs/STORAGE.md` (media formats) | · | · | · | · | S | · | · | · | · | S | S | S | · | · |
+| `docs/BUILD.md` (targets/options) | S | S | · | S | S | · | · | · | · | · | S | · | · | · |
+| `docs/TESTING.md` (test↔behavior map) | S | · | · | · | · | S | S | S | S | S | S | S | · | · |
+| `docs/GUIDE.md` (ToC rows) | S | · | · | · | · | · | · | · | · | · | · | · | · | S |
 | `plans/webui-build-and-memory-plan.md` (stale status) | S | · | · | · | · | · | · | · | · | · | · | · | · | · |
 | `plans/rs485-runtime-plan.md` (Phase C/D status) | · | · | · | · | S | S | · | · | · | · | · | · | · | · |
 | `plans/integrate-unwired-modules.md` (status) | · | · | · | · | S | · | · | · | · | · | · | · | S | · |
 | `plans/host-ccu-harness-plan.md` (status) | · | · | · | · | S | · | · | · | · | · | · | · | · | · |
 | `docs/blocked-features.md` (resolved/deferred) | S | S | S | S | S | S | S | S | S | S | S | S | S | S |
-| `docs/build.md` (commands/options) | S | · | · | · | S | · | · | · | · | · | S | · | · | · |
+| `README.md` (commands/options) | S | · | · | · | S | · | · | · | · | · | S | · | · | · |
 | `docs/memory-partitions.md` (size tables) | · | S | S | S | S | · | · | · | · | · | · | · | · | · |
 | `docs/capability-matrix.md` (pin/peripheral) | · | · | · | · | S | · | · | · | · | · | S | · | S | · |
 | `docs/standalone-diagnostic-cli.md` | · | · | · | · | · | · | · | · | · | · | · | · | · | · |
@@ -724,27 +724,26 @@ module/file entry, **A** = append record, **X** = no change expected.
 Concrete doc tasks folded into specific work items:
 
 - **Task 1** — flip `plans/webui-build-and-memory-plan.md` status from "plan only"
-  to "implemented"; add the `IRR_WEBUI_MINIFY` note to `README.md` and
-  `docs/build.md`.
+  to "implemented"; add the `IRR_WEBUI_MINIFY` note to `README.md`.
 - **Task 2/3/6** — refresh `docs/memory-partitions.md` size tables after each
   build; document the buffer budget + static-allocation decision in
-  `plans/BUILD.md` and `plans/ARCHITECTURE.md`.
+  `docs/BUILD.md` and `docs/ARCHITECTURE.md`.
 - **Task 7** — update `plans/rs485-runtime-plan.md` (Phase C done), `docs/blocked-features.md`
   (what is compile-only vs silicon-verified), and `docs/capability-matrix.md`
   (CCU UART pins once confirmed).
-- **Task 10/11/12/25** — update `plans/API.md` routes/schema, `plans/MODULES.md`
-  (`scheduler` monthly kind, zone model, LEVEL telemetry), `plans/STORAGE.md`
-  (zone persistence format), `plans/TESTING.md` (new test→behavior rows).
-- **Task 22** — add the provisioning/network route to `plans/API.md`, the local-UI
-  module to `plans/MODULES.md`, and the OLED/button/buzzer hardware gate to
+- **Task 10/11/12/25** — update `docs/API.md` routes/schema, `docs/MODULES.md`
+  (`scheduler` monthly kind, zone model, LEVEL telemetry), `docs/STORAGE.md`
+  (zone persistence format), `docs/TESTING.md` (new test→behavior rows).
+- **Task 22** — add the provisioning/network route to `docs/API.md`, the local-UI
+  module to `docs/MODULES.md`, and the OLED/button/buzzer hardware gate to
   `docs/blocked-features.md`.
 - **Task 23** — document the SD history + streaming export format in
-  `plans/STORAGE.md` and `plans/API.md`.
-- **Task 27** — `plans/GUIDE.md` ToC (S01–S38 + the two new plan files), plus
+  `docs/STORAGE.md` and `docs/API.md`.
+- **Task 27** — `docs/GUIDE.md` ToC (S01–S38 + the two new plan files), plus
   the `irrigation-system-plan.md` inline-section extraction.
 
 Standing rule (already in the plan's Global verification): append a new `Snn`
-entry to `implementing.md` with goal/results/gate for each landed task, and
+entry to `docs/implementing.md` with goal/results/gate for each landed task, and
 reconcile every item it resolves or defers in `docs/blocked-features.md`.
 
 ---
@@ -758,5 +757,5 @@ cmake --preset target && cmake --build --preset target   # size gate
 ```
 
 Run the doc/plan updates above in the same increment; do not batch them to the
-end. `docs/blocked-features.md` and `implementing.md` are updated with every
+end. `docs/blocked-features.md` and `docs/implementing.md` are updated with every
 task, per the project's execution rules.

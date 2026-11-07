@@ -1,5 +1,21 @@
-# SC06 — Wrong destination address: the frame is not for this device, leaving
-# the other device unchanged.
+# SC006 - Wrong destination
+#
+# Summary: Wrong destination address: the frame is not for this device,
+# leaving ...
+# Setup: fixture `default`, seed 71, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: frame.pack (dst=5, src=0, session=1, seq=1)
+#   at 10 ms: frame.is_for (value=3)
+#   at 20 ms: frame.is_for (value=5)
+#
+# Expectation:
+#   eventually_within: frame.is_for eq 0 (within 15 ms)
+#   finally: frame.is_for eq 1
+#
+# Cross-reference: SC006; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC006
 config: default

@@ -1,3 +1,8 @@
+/**
+ * @file topology.cpp
+ * @brief Implementation of the simulator topology helpers (see topology.h).
+ */
+
 #include "sim/world/topology.h"
 
 #include <cstdio>
@@ -7,6 +12,7 @@ namespace irr {
 
 namespace {
 
+/** @brief Copy at most 15 characters into a fixed 16-byte serial, NUL-terminated. */
 void set_serial(char dst[16], const char *src)
 {
     std::strncpy(dst, src, 15);
@@ -15,6 +21,9 @@ void set_serial(char dst[16], const char *src)
 
 } /* namespace */
 
+/**
+ * @brief Build the seeded topology.
+ */
 SimTopology makeDefaultTopology()
 {
     SimTopology topo{};
@@ -69,6 +78,9 @@ SimTopology makeDefaultTopology()
     return topo;
 }
 
+/**
+ * @brief Find a line by PC id and line id.
+ */
 LineState *findLine(SimTopology &topo, int pcId, int lineId)
 {
     for (PcState &pc : topo.pcs) {
@@ -85,6 +97,9 @@ LineState *findLine(SimTopology &topo, int pcId, int lineId)
     return nullptr;
 }
 
+/**
+ * @brief Find a VC by PC id, line id and VC id.
+ */
 VcState *findVc(SimTopology &topo, int pcId, int lineId, int vcId)
 {
     LineState *line = findLine(topo, pcId, lineId);
@@ -99,6 +114,9 @@ VcState *findVc(SimTopology &topo, int pcId, int lineId, int vcId)
     return nullptr;
 }
 
+/**
+ * @brief Append a VC with the next contiguous id and a globally unique serial.
+ */
 VcState *addVc(SimTopology &topo, LineState &line)
 {
     if ((int)line.vcs.size() >= kMaxVcPerLine) {
@@ -119,6 +137,9 @@ VcState *addVc(SimTopology &topo, LineState &line)
     return &line.vcs.back();
 }
 
+/**
+ * @brief Remove a VC by 1-based id and renumber the remainder.
+ */
 bool removeVc(LineState &line, int vcId)
 {
     if (vcId < 1 || vcId > (int)line.vcs.size()) {
@@ -131,6 +152,9 @@ bool removeVc(LineState &line, int vcId)
     return true;
 }
 
+/**
+ * @brief Next unique VC serial suffix.
+ */
 int nextVcSerial(const SimTopology &topo)
 {
     int max_suffix = 0;
@@ -148,6 +172,9 @@ int nextVcSerial(const SimTopology &topo)
     return max_suffix + 1;
 }
 
+/**
+ * @brief Next free RS-485 address.
+ */
 int nextNodeAddress(const SimTopology &topo)
 {
     int max_addr = 2; /* master = 1, first PC = 2 */

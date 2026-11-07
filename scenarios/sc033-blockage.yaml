@@ -1,4 +1,20 @@
-# SC033 — Outlet blockage: high pump-outlet pressure trips the protection.
+# SC033 - Blockage
+#
+# Summary: Outlet blockage: high pump-outlet pressure trips the protection.
+# Setup: fixture `default`, seed 4, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 1600 ms: set (signal=pressure_in_pa, value=800000)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 3 (within 10000 ms)
+#   never: pc.dose_complete eq 1
+#
+# Cross-reference: SC033; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC033
 config: default

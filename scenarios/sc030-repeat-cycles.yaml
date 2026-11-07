@@ -1,5 +1,24 @@
-# SC030 — Repeated healthy delivery cycles: resource counters persist across
-# cycles and never reset.
+# SC030 - Repeat cycles
+#
+# Summary: Repeated healthy delivery cycles: resource counters persist
+# across ...
+# Setup: fixture `default`, seed 73, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 6000 ms: pc.reset
+#   at 6000 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#
+# Expectation:
+#   eventually_within: wc.volume ge 10000 (within 12000 ms)
+#   eventually_within: pc.lifetime_ul ge 10000 (within 12000 ms)
+#   eventually_within: pc.lifetime_pulses ge 20 (within 12000 ms)
+#
+# Cross-reference: SC030; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC030
 config: default

@@ -1,12 +1,13 @@
-/*
- * STM32G0 RS-485 UART driver (polling, LL-only).
+/**
+ * @file uart_driver_stm32g0.c
+ * @brief STM32G0 RS-485 UART driver (polling, LL-only).
  *
  * Minimal `irr_uart_driver_t` over the vendored STM32G0 LL headers. TX is
  * polled (wait TXE, write DR); RX is polled single-byte (the node runtime's
  * stream parser consumes it). DE is asserted before TX and released once the
  * last byte has shifted out (TC).
  *
- * Pin map (from input_documents/):
+ * Pin map (from requirements/input_documents/):
  *   PC (STM32G030K8): USART1  TX=PA9 (AF1)  RX=PA10 (AF1)  DE=PA12
  *   VC (STM32G030F6): USART1  TX=PA2 (AF1)  RX=PA3  (AF1)  DE=PA1
  * Selected at build time via IRR_RS485_PINMAP_PC / IRR_RS485_PINMAP_VC.
@@ -49,6 +50,10 @@
 static bool g_initialized;
 static bool g_de_asserted;
 
+/**
+ * @brief Select the alternate-function register for a pin.
+ * @param pin  LL GPIO pin mask.
+ */
 static void set_af(uint32_t pin)
 {
 #if RS485_AF_HIGH
@@ -58,6 +63,9 @@ static void set_af(uint32_t pin)
 #endif
 }
 
+/**
+ * @brief One-time clock, GPIO, USART and DE setup.
+ */
 static void stm32_init(void)
 {
     if (g_initialized) {
@@ -87,6 +95,11 @@ static void stm32_init(void)
     LL_USART_Enable(RS485_USART);
 }
 
+/**
+ * @brief Drive the RS-485 DE line and remember its state.
+ * @param ctx     Unused.
+ * @param assert  true to assert DE, false to release it.
+ */
 static void stm32_set_de(void *ctx, bool assert)
 {
     (void)ctx;
@@ -98,6 +111,11 @@ static void stm32_set_de(void *ctx, bool assert)
     g_de_asserted = assert;
 }
 
+/**
+ * @brief Report whether transmission is still active, releasing DE at TC.
+ * @param ctx  Unused.
+ * @return     true until the last byte has shifted out.
+ */
 static bool stm32_tx_busy(void *ctx)
 {
     (void)ctx;
@@ -111,6 +129,11 @@ static bool stm32_tx_busy(void *ctx)
     return false;
 }
 
+/**
+ * @brief Wait for TXE, then write one byte to the data register.
+ * @param ctx  Unused.
+ * @param b    Byte to transmit.
+ */
 static void stm32_tx_byte(void *ctx, uint8_t b)
 {
     (void)ctx;
@@ -119,18 +142,31 @@ static void stm32_tx_byte(void *ctx, uint8_t b)
     LL_USART_TransmitData8(RS485_USART, b);
 }
 
+/**
+ * @brief Report whether a received byte is waiting in the data register.
+ * @param ctx  Unused.
+ * @return     1 when RXNE is set, otherwise 0.
+ */
 static size_t stm32_rx_available(void *ctx)
 {
     (void)ctx;
     return LL_USART_IsActiveFlag_RXNE(RS485_USART) ? 1u : 0u;
 }
 
+/**
+ * @brief Read one byte from the data register.
+ * @param ctx  Unused.
+ * @return     Received byte.
+ */
 static uint8_t stm32_rx_read(void *ctx)
 {
     (void)ctx;
     return LL_USART_ReceiveData8(RS485_USART);
 }
 
+/**
+ * @brief Driver vtable bound to the single RS-485 USART instance.
+ */
 static irr_uart_driver_t g_driver = {
     NULL, /* ctx unused (single-instance) */
     stm32_set_de,
@@ -140,7 +176,12 @@ static irr_uart_driver_t g_driver = {
     stm32_rx_read,
 };
 
-/* Strong override of the weak default in controllers/{pc,vc}/main.c. */
+/**
+ * @brief Return the STM32 RS-485 driver, initializing it on first use.
+ *
+ * Strong override of the weak default in controllers/{pc,vc}/main.c.
+ *
+ */
 const irr_uart_driver_t *irr_platform_uart_driver(void)
 {
     stm32_init();

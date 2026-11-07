@@ -1,5 +1,21 @@
-# SC93 — Request shutdown during operation: safe stop + durable flush before
-# READY_FOR_POWER_OFF is asserted.
+# SC093 - Shutdown
+#
+# Summary: Request shutdown during operation: safe stop + durable flush
+# before ...
+# Setup: fixture `default`, seed 49, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: maint.init (capacity_ul=100000)
+#   at 0 ms: maint.poweroff (stop=1, flush=0)
+#   at 50 ms: maint.poweroff (stop=1, flush=1)
+#
+# Expectation:
+#   eventually_within: maint.ready_for_power_off eq 0 (within 20 ms)
+#   finally: maint.ready_for_power_off eq 1
+#
+# Cross-reference: SC093; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC093
 config: default

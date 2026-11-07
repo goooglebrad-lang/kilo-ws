@@ -1,4 +1,20 @@
-# SC031 — Empty tank inhibits the start; the pump never runs.
+# SC031 - Empty tank
+#
+# Summary: Empty tank inhibits the start; the pump never runs.
+# Setup: fixture `default`, seed 3, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 0 ms: set (signal=tank_level, value=40)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 4 (within 10000 ms)
+#   never: pc.pump_on eq 1
+#
+# Cross-reference: SC031; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC031
 config: default

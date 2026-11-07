@@ -2,7 +2,7 @@
 
 Updated: 2026-11-06. Requirements: `plans/gpt_plan.md`.
 Only open implementation, integration and qualification items are listed here.
-Completed work and verification evidence belong in `implementing.md`.
+Completed work and verification evidence belong in `docs/implementing.md`.
 
 ## Safety And Contracts
 
@@ -40,9 +40,12 @@ Completed work and verification evidence belong in `implementing.md`.
   every writer through required CAS. Finish field-presence/provenance resolution,
   restart-safe transactional topology apply, retired-ID policy and explicit rearm.
   Legacy RAM-backed writes and simulator shape refusal do not close those gaps.
-- [ ] **GP-10:** Route product storage through bounded paged backends instead of
-  multi-MiB RAM backing; implement a redundant layout/region manifest, complete
-  geometry/partition accounting and crash-tested checkpoints.
+- [ ] **GP-10:** Route product storage through bounded paged/manifest backends and
+  a documented state directory (`--ephemeral`/`--persist`); replace the RAM-backed
+  host config stores and the 3.4 MiB SD backing array, add an SD-aligned append
+  journal, complete product geometry/partition accounting and wire `start.sh`/
+  `stop.sh` SIGKILL escalation. The portable manifest/region view is verified but
+  unused by live owners and offers no layout migration, rollback or authenticity.
 - [ ] **GP-11:** Implement complete essential-state checkpoints, clean-close and
   audited recovery/re-enable; install a real independent authority loader and
   rollback/high-water protection. Integrate guards into other authorities, durable

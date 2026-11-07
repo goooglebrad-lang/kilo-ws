@@ -1,5 +1,11 @@
+/**
+ * @file wire_budget.c
+ * @brief Implementation of the wire-budget calculation (see wire_budget.h).
+ */
+
 #include "shared/comm/wire_budget.h"
 
+/** @brief Compute derived latency, discovery, poll and lease bounds. */
 void irr_wire_budget_compute(const irr_wire_budget_input_t *in,
                              irr_wire_budget_t *out)
 {

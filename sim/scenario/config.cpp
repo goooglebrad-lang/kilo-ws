@@ -1,3 +1,8 @@
+/**
+ * @file config.cpp
+ * @brief Implementation of the strict YAML configuration parser (see config.h).
+ */
+
 #include "sim/scenario/config.h"
 
 #include <cmath>
@@ -11,6 +16,9 @@ namespace irr {
 
 namespace {
 
+/**
+ * @brief Test whether @p u is one of the accepted observation units.
+ */
 bool isKnownUnit(const std::string &u)
 {
     static const std::set<std::string> units = {
@@ -20,6 +28,9 @@ bool isKnownUnit(const std::string &u)
     return units.count(u) != 0;
 }
 
+/**
+ * @brief Reject unknown fields in a YAML mapping.
+ */
 bool checkKeys(const YAML::Node &map, const std::set<std::string> &allowed,
                const std::string &where, std::string &error)
 {
@@ -35,6 +46,9 @@ bool checkKeys(const YAML::Node &map, const std::set<std::string> &allowed,
     return true;
 }
 
+/**
+ * @brief Parse a device-role name.
+ */
 bool parseDeviceRole(const std::string &s, DeviceRole &role, std::string &error)
 {
     if (s == "wc") {
@@ -54,6 +68,14 @@ bool parseDeviceRole(const std::string &s, DeviceRole &role, std::string &error)
 
 } // namespace
 
+/**
+ * @brief Parse and validate a YAML configuration document.
+ *
+ *                    @ref ConfigResult::error is set on any schema violation.
+ *
+ * @note Parsing is strict: duplicate keys, unknown fields, duplicate or empty
+ *       IDs, out-of-range values and unknown units are rejected.
+ */
 ConfigResult parseConfig(const std::string &yamlText, const std::string &sourceName)
 {
     ConfigResult result;

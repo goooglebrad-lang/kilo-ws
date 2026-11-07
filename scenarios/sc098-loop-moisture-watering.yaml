@@ -1,5 +1,26 @@
-# SC098 — End-to-end moisture-driven watering: a dry soil reading drives a
-# bounded dose through the coordinator to the PC/VC cores.
+# SC098 - Loop moisture watering
+#
+# Summary: End-to-end moisture-driven watering: a dry soil reading drives a bounded
+# dose through the real watering loop.
+# Setup: fixture `default`, seed 101, duration 8000 ms.
+#
+# Stimulus:
+#   at 0 ms: loop.init
+#   at 0 ms: loop.add (destination=0, vc=vc1, pc=pc, volume_ul=5000,
+#     deadline_us=60000000, permit_us=10000000, moisture_enabled=1, sensor=vc1,
+#     dose_ul=5000, daily_cap_ul=15000, max_sample_age_us=1000000,
+#     campaign_cap_ul=15000, max_campaign_doses=3, dry_threshold=300,
+#     wet_threshold=600, soak_minutes=30)
+#   at 0 ms: moist.reading (vc=vc1, reading=100, quality=2)
+#
+# Expectation:
+#   eventually_within: loop.doses_released eq 1 (within 8000 ms)
+#   eventually_within: wc.volume ge 5000 (within 8000 ms)
+#   eventually_within: wc.done eq 1 (within 8000 ms)
+#
+# Cross-reference: SC098; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC098
 config: default

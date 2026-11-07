@@ -1,9 +1,10 @@
 #ifndef IRR_SIM_WORLD_WC_PROJECTION_H
 #define IRR_SIM_WORLD_WC_PROJECTION_H
 
-/*
- * Host-only projection of the simulator topology into the WC host model's
- * physical/observed view (S27 sim <-> TIS bridge).
+/**
+ * @file wc_projection.h
+ * @brief Host-only projection of the simulator topology into the WC host
+ *        model's physical/observed view (S27 sim <-> TIS bridge).
  *
  * projectWcView is a pure function over SimTopology: it maps tank water/capacity
  * to the WC capacity percentage, the first PC's pump/valve state to the WC
@@ -17,7 +18,13 @@
 
 namespace irr {
 
-/* Fill *out with the projected WC world view. No-op when out is null. */
+/**
+ * @brief Fill @p out with the projected WC world view.
+ * @param topo  Source simulator topology (read-only).
+ * @param out   Destination WC world view; no-op when null.
+ *
+ * @note Pure over @p topo; the output is zero-initialized before projection.
+ */
 void projectWcView(const SimTopology &topo, irr_wc_world_t *out);
 
 } /* namespace irr */

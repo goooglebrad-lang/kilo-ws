@@ -1,4 +1,24 @@
-# SC062 — Terminal STOP fences a delayed START; the operation never restarts.
+# SC062 - Terminal stop fences
+#
+# Summary: Terminal STOP fences a delayed START; the operation never
+# restarts.
+# Setup: fixture `default`, seed 10, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 2000 ms: pc.stop
+#   at 4000 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#
+# Expectation:
+#   eventually_within: pc.terminal_stopped eq 1 (within 10000 ms)
+#   finally: pc.state eq 5
+#   never: pc.dose_complete eq 1
+#
+# Cross-reference: SC062; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC062
 config: default

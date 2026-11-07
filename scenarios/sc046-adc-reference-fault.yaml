@@ -1,5 +1,19 @@
-# SC046 — ADC reference/ground out of tolerance: rail measurements become
-# untrusted, so the PSU latches a fault and drops the downstream rails.
+# SC046 - Adc reference fault
+#
+# Summary: An out-of-tolerance ADC reference/ground makes rail measurements invalid
+# and the PSU reports a fault instead of trusting them.
+# Setup: fixture `default`, seed 90, duration 20 ms.
+#
+# Stimulus:
+#   at 0 ms: set (signal=psu.rail_quality, value=0)
+#
+# Expectation:
+#   eventually_within: psu.fault eq 1 (within 20 ms)
+#   eventually_within: psu.rail0 eq 0 (within 20 ms)
+#
+# Cross-reference: SC046; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC046
 config: default

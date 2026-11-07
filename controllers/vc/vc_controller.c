@@ -1,3 +1,8 @@
+/**
+ * @file vc_controller.c
+ * @brief Implementation of the VC valve controller core (see vc_controller.h).
+ */
+
 #include "controllers/vc/vc_controller.h"
 
 #include <string.h>
@@ -11,6 +16,9 @@
  * rather than fabricated as PASS.
  */
 
+/**
+ * @brief Fill a config with safe defaults.
+ */
 void irr_vc_config_default(irr_vc_config_t *cfg)
 {
     cfg->address = 1u;
@@ -19,6 +27,9 @@ void irr_vc_config_default(irr_vc_config_t *cfg)
     cfg->identify_window_us = 3000000u; /* 3 s */
 }
 
+/**
+ * @brief Apply the given config (or defaults) and force the safe OFF state.
+ */
 void irr_vc_init(irr_vc_t *vc, const irr_vc_config_t *cfg)
 {
     memset(vc, 0, sizeof(*vc));
@@ -36,6 +47,9 @@ void irr_vc_init(irr_vc_t *vc, const irr_vc_config_t *cfg)
     vc->identify_until_us_set = false;
 }
 
+/**
+ * @brief Boot from the loaded identity.
+ */
 void irr_vc_boot(irr_vc_t *vc, uint32_t address, uint32_t boot_count)
 {
     vc->address = address;
@@ -48,6 +62,10 @@ void irr_vc_boot(irr_vc_t *vc, uint32_t address, uint32_t boot_count)
     vc->identify_until_us_set = false;
 }
 
+/**
+ * @brief Re-arm from FAULT into IDLE (valve de-energized).
+ * @note Per-boot counters persist across a fault reset.
+ */
 void irr_vc_reset(irr_vc_t *vc)
 {
     vc->state = IRR_VC_STATE_IDLE;
@@ -57,6 +75,9 @@ void irr_vc_reset(irr_vc_t *vc)
     /* Per-boot counters persist across a fault reset. */
 }
 
+/**
+ * @brief Deliver an addressed command.
+ */
 bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
                     irr_time_us arg, irr_time_us now_us)
 {
@@ -130,6 +151,9 @@ bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
     }
 }
 
+/**
+ * @brief Advance the controller: lease expiry, diagnostics and transitions.
+ */
 void irr_vc_step(irr_vc_t *vc, const irr_vc_inputs_t *in, irr_vc_outputs_t *out)
 {
     irr_time_us now = in->now_us;
@@ -272,6 +296,7 @@ void irr_vc_step(irr_vc_t *vc, const irr_vc_inputs_t *in, irr_vc_outputs_t *out)
 /* Identity persistence                                                       */
 /* ------------------------------------------------------------------------- */
 
+/** @brief Store a 32-bit value in little-endian byte order. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFF);
@@ -280,12 +305,16 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/**
+ * @brief Pack the identity blob (8 bytes).
+ */
 uint16_t irr_vc_identity_pack(uint8_t out[8], uint32_t address, uint32_t boot_count)
 {
     put_u32(&out[0], address);
@@ -293,6 +322,9 @@ uint16_t irr_vc_identity_pack(uint8_t out[8], uint32_t address, uint32_t boot_co
     return 8u;
 }
 
+/**
+ * @brief Unpack the identity blob (8 bytes).
+ */
 bool irr_vc_identity_unpack(const uint8_t in[8], uint32_t *address,
                             uint32_t *boot_count)
 {
@@ -305,6 +337,9 @@ bool irr_vc_identity_unpack(const uint8_t in[8], uint32_t *address,
     return true;
 }
 
+/**
+ * @brief Bind the identity to a two-slot store at the given slot offsets.
+ */
 void irr_vc_identity_init(irr_vc_identity_t *id, irr_media_t *media,
                           uint32_t slot_a_off, uint32_t slot_b_off,
                           uint32_t default_address)
@@ -315,6 +350,10 @@ void irr_vc_identity_init(irr_vc_identity_t *id, irr_media_t *media,
     id->loaded = false;
 }
 
+/**
+ * @brief Load the persisted identity; falls back to default_address and
+ *        boot_count 0.
+ */
 void irr_vc_identity_load(irr_vc_identity_t *id)
 {
     if (irr_config_store_recover(&id->store) == 0) {
@@ -331,6 +370,9 @@ void irr_vc_identity_load(irr_vc_identity_t *id)
     id->loaded = false;
 }
 
+/**
+ * @brief Commit the current identity (one two-slot write).
+ */
 int irr_vc_identity_commit(irr_vc_identity_t *id)
 {
     uint8_t data[8];
@@ -338,11 +380,14 @@ int irr_vc_identity_commit(irr_vc_identity_t *id)
     return irr_config_store_commit(&id->store, 1u, data, 8u);
 }
 
-/*
- * C bridge for the target skeleton: exercises the valve logic and a persisted
- * identity round-trip so the linker keeps both in the image and the S11
- * resource report measures a real footprint. The static backing stands in for
- * the external FRAM (no MCU SRAM is actually reserved by the product).
+/**
+ * @brief C bridge for the target skeleton: exercise the valve logic and a
+ *        persisted identity round-trip.
+ *
+ * Keeps both in the image and gives the S11 resource report a real footprint.
+ * The static backing stands in for the external FRAM (no MCU SRAM is actually
+ * reserved by the product).
+ *
  */
 int irr_vc_selfcheck(void)
 {

@@ -28,7 +28,7 @@ Filter by label: `ctest --test-dir build/host -L integration --output-on-failure
 | --- | --- |
 | `test_units`, `test_time` | scaled arithmetic, two-clock contract |
 | `test_crc24`, `test_hash`, `test_codec`, `test_codec_json` | error detection, codec |
-| `test_link`, `test_transport`, `test_discovery`, `test_wire_budget`, `test_host_adapter` | bus/framing/discovery |
+| `test_link`, `test_transport`, `test_discovery`, `test_wire_budget`, `test_bus_service`, `test_node_identity`, `test_pc_status_poll` | bus/framing/discovery |
 | `test_media`, `test_record`, `test_config_store`, `test_revision`, `test_append_log` | storage commit/recovery |
 | `test_history`, `test_query`, `test_persist`, `test_update` | durable history/query/update |
 | `test_scheduler`, `test_moisture`, `test_standalone` | recurrence (incl. monthly), moisture, standalone |
@@ -272,6 +272,49 @@ assertions:
 Assertion kinds: `always`/`never` hold across every sample, `eventually_within`
 holds once before `within_ms`, and `finally` checks the value at the end of the
 run.
+
+#### Scenario header comment convention
+
+Every `scenarios/sc*.yaml` begins with a structured `#` comment block (a YAML
+comment, not part of the schema) so the scenario is understandable without
+opening this document. The block is generated from the scenario's own fields and
+kept in sync by hand when the scenario changes:
+
+```yaml
+# SC001 - Drop delivery ACK
+#
+# Summary: <what behavior the scenario verifies>
+# Setup: fixture `<config>`, seed <seed>, duration <duration_ms> ms.
+#
+# Stimulus:
+#   at <at_ms> ms: <type> (<key>=<value>, ...)
+#
+# Expectation:
+#   <kind>: <observation> <op> <value> [within <within_ms> ms]
+#
+# Cross-reference: SC001; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
+schema: 1
+id: SC001
+...
+```
+
+Rules:
+
+- **Summary** — one sentence describing the verified behavior.
+- **Setup** — the fixture (`config:`), seed and duration.
+- **Stimulus** — each `actions` entry in plain language (what is injected and
+  when), derived mechanically from `at_ms`, `type` and the remaining fields.
+- **Expectation** — each `assertions` entry in plain language (`kind`,
+  `observation`, `op`, `value`, `within_ms`).
+- **Cross-reference** — the scenario `id` plus the vocabulary section below;
+  add the corresponding requirement (`GR-*`) or audit finding (`F*`) when one
+  applies.
+
+Only the leading comment block is generated/changed; the YAML body (`schema`,
+`id`, `config`, `seed`, `duration_ms`, `actions`, `assertions`) is the source of
+truth and must not be edited by tooling.
 
 ### Config fixture (`configs/*.yaml`)
 

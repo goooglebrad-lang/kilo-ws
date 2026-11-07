@@ -1,6 +1,32 @@
-# SC079 — Power-on with a missing VC and an unavailable SD: startup does not
-# reach readiness, per-subsystem evidence (fail + degraded scope) is produced,
-# and no automatic hydraulic test actuates anything.
+# SC079 - Boot missing VC sd
+#
+# Summary: Power-on with a missing VC and an unavailable SD: startup does
+# not ...
+# Setup: fixture `default`, seed 76, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: boot.add (id=1, deadline_us=100000)
+#   at 0 ms: boot.add (id=2, deadline_us=100000)
+#   at 0 ms: boot.add (id=3, dependency=1, deadline_us=100000)
+#   at 0 ms: boot.start
+#   at 0 ms: store.init
+#   at 50 ms: store.corrupt
+#   at 50 ms: store.recover
+#   at 50 ms: boot.record (id=1, pass=0)
+#   at 50 ms: boot.record (id=2, pass=0)
+#   at 50 ms: boot.record (id=3, pass=1)
+#   at 100 ms: boot.finalize
+#
+# Expectation:
+#   finally: boot.ready eq 0
+#   finally: boot.fail_count eq 2
+#   finally: boot.degraded_count eq 1
+#   finally: store.recovered eq 0
+#   never: pc.pump_on eq 1
+#
+# Cross-reference: SC079; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC079
 config: default

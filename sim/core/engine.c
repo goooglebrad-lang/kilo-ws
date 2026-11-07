@@ -1,5 +1,13 @@
+/**
+ * @file engine.c
+ * @brief Implementation of the deterministic single-thread event engine (see engine.h).
+ */
+
 #include "sim/core/engine.h"
 
+/**
+ * @brief Initialise an engine to an empty first generation.
+ */
 void irr_engine_init(irr_engine_t *e)
 {
     e->size = 0;
@@ -13,6 +21,9 @@ void irr_engine_init(irr_engine_t *e)
     e->trace_size = 0;
 }
 
+/**
+ * @brief Start a new boot generation: clears queued events, resets virtual time and trace.
+ */
 void irr_engine_reset(irr_engine_t *e)
 {
     e->size = 0;
@@ -24,12 +35,15 @@ void irr_engine_reset(irr_engine_t *e)
     e->trace_size = 0;
 }
 
+/**
+ * @brief Set the zero-time budget.
+ */
 void irr_engine_set_zero_time_budget(irr_engine_t *e, uint32_t budget)
 {
     e->zero_time_budget = budget;
 }
 
-/* Insert keeping the array sorted by irr_event_compare. */
+/** @brief Insert an event keeping the array sorted by @ref irr_event_compare. */
 static irr_engine_status_t engine_insert(irr_engine_t *e, const irr_event_t *ev)
 {
     if (e->size >= IRR_ENGINE_MAX_EVENTS) {
@@ -46,6 +60,7 @@ static irr_engine_status_t engine_insert(irr_engine_t *e, const irr_event_t *ev)
     return IRR_ENGINE_OK;
 }
 
+/** @brief Append one consumed event to the bounded canonical trace. */
 static void engine_record_trace(irr_engine_t *e, const irr_event_t *ev)
 {
     if (e->trace_size >= IRR_ENGINE_MAX_TRACE) {
@@ -58,6 +73,9 @@ static void engine_record_trace(irr_engine_t *e, const irr_event_t *ev)
     e->trace_size++;
 }
 
+/**
+ * @brief Insert an event (seq is assigned here) and return a generation-tagged handle.
+ */
 irr_engine_status_t irr_engine_schedule(irr_engine_t *e, const irr_event_t *ev,
                                         irr_event_handle_t *handle)
 {
@@ -76,6 +94,10 @@ irr_engine_status_t irr_engine_schedule(irr_engine_t *e, const irr_event_t *ev,
     return IRR_ENGINE_OK;
 }
 
+/**
+ * @brief Consume the next event in total order; advances virtual time to it.
+ *             @ref IRR_ENGINE_ZERO_TIME_LOOP.
+ */
 irr_engine_status_t irr_engine_advance(irr_engine_t *e, irr_event_t *out)
 {
     if (e->size == 0) {
@@ -107,51 +129,81 @@ irr_engine_status_t irr_engine_advance(irr_engine_t *e, irr_event_t *out)
     return IRR_ENGINE_OK;
 }
 
+/**
+ * @brief Test whether a handle belongs to the current generation.
+ */
 bool irr_engine_handle_valid(const irr_engine_t *e, irr_event_handle_t h)
 {
     return h.generation == e->generation;
 }
 
+/**
+ * @brief Current virtual monotonic time.
+ */
 irr_time_us irr_engine_now(const irr_engine_t *e)
 {
     return e->now;
 }
 
+/**
+ * @brief Current engine generation.
+ */
 uint64_t irr_engine_generation(const irr_engine_t *e)
 {
     return e->generation;
 }
 
+/**
+ * @brief Number of queued (pending) events.
+ */
 size_t irr_engine_pending(const irr_engine_t *e)
 {
     return e->size;
 }
 
+/**
+ * @brief Pause wall-clock pacing (never moves or freezes virtual time).
+ */
 void irr_engine_pause(irr_engine_t *e)
 {
     e->paused = true;
 }
 
+/**
+ * @brief Resume wall-clock pacing.
+ */
 void irr_engine_resume(irr_engine_t *e)
 {
     e->paused = false;
 }
 
+/**
+ * @brief Test whether the engine is paused.
+ */
 bool irr_engine_paused(const irr_engine_t *e)
 {
     return e->paused;
 }
 
+/**
+ * @brief Number of recorded trace entries.
+ */
 size_t irr_engine_trace_count(const irr_engine_t *e)
 {
     return e->trace_size;
 }
 
+/**
+ * @brief Borrow the canonical trace array (engine-owned; do not free).
+ */
 const irr_trace_entry_t *irr_engine_trace(const irr_engine_t *e)
 {
     return e->trace;
 }
 
+/**
+ * @brief Compare two engines' traces for determinism.
+ */
 bool irr_engine_trace_equal(const irr_engine_t *a, const irr_engine_t *b)
 {
     if (a->trace_size != b->trace_size) {

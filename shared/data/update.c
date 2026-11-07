@@ -1,18 +1,26 @@
+/**
+ * @file update.c
+ * @brief Implementation of the host update/recovery workflow (see update.h).
+ */
+
 #include "shared/data/update.h"
 
 #include <string.h>
 
 #include "shared/comm/hash.h"
 
-/* Durable state blob (21 bytes, little-endian):
- *   [0..3]   role (u32)
- *   [4..7]   version (u32)
- *   [8..11]  length (u32)
- *   [12..15] hash (u32)
- *   [16..19] received (u32)
- *   [20]     state (u8): 0 idle, 1 staging, 2 active
+/**
+ * @brief Durable state blob (21 bytes, little-endian).
+ *
+ * - [0..3] role (u32)
+ * - [4..7] version (u32)
+ * - [8..11] length (u32)
+ * - [12..15] hash (u32)
+ * - [16..19] received (u32)
+ * - [20] state (u8): 0 idle, 1 staging, 2 active
  */
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -21,12 +29,14 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
 
+/** @brief Initialise the update workflow. */
 void irr_update_init(irr_update_t *u, irr_config_store_t *store, irr_media_t *media,
                      uint32_t stage_off, uint32_t stage_size, uint32_t role,
                      bool role_updatable)
@@ -45,7 +55,7 @@ void irr_update_init(irr_update_t *u, irr_config_store_t *store, irr_media_t *me
     u->state = IRR_UPDATE_ST_IDLE;
 }
 
-/* Recompute the running hash over staged bytes [0, received). */
+/** @brief Recompute the running hash over staged bytes [0, received). */
 static void recompute_hash(irr_update_t *u)
 {
     irr_hash_ctx_t c;
@@ -66,6 +76,7 @@ static void recompute_hash(irr_update_t *u)
     u->running_hash = irr_hash_final(&c);
 }
 
+/** @brief Load durable progress and resume the appropriate state. */
 void irr_update_recover(irr_update_t *u)
 {
     u->state = IRR_UPDATE_ST_IDLE;
@@ -113,11 +124,18 @@ void irr_update_recover(irr_update_t *u)
     }
 }
 
+/** @brief Declare maintenance ownership. */
 void irr_update_set_maintenance(irr_update_t *u, bool held)
 {
     u->maintenance = held;
 }
 
+/**
+ * @brief Persist the durable progress record.
+ * @param u   Update state.
+ * @param st  Durable state byte.
+ * @return    0 on success.
+ */
 static int persist_state(irr_update_t *u, uint8_t st)
 {
     uint8_t blob[IRR_UPDATE_STATE_BLOB_SIZE];
@@ -131,6 +149,7 @@ static int persist_state(irr_update_t *u, uint8_t st)
                                    IRR_UPDATE_STATE_BLOB_SIZE);
 }
 
+/** @brief Begin a transfer with a validated manifest. */
 int irr_update_begin(irr_update_t *u, const irr_manifest_t *m)
 {
     if (!u->role_updatable) {
@@ -168,6 +187,7 @@ int irr_update_begin(irr_update_t *u, const irr_manifest_t *m)
     return IRR_UPDATE_OK;
 }
 
+/** @brief Stage the next chunk and advance durable progress. */
 int irr_update_chunk(irr_update_t *u, const uint8_t *data, uint32_t len)
 {
     if (u->state != IRR_UPDATE_ST_STAGING) {
@@ -203,6 +223,7 @@ int irr_update_chunk(irr_update_t *u, const uint8_t *data, uint32_t len)
     return IRR_UPDATE_OK;
 }
 
+/** @brief Verify received length and content hash. */
 int irr_update_finalize(irr_update_t *u)
 {
     if (u->state != IRR_UPDATE_ST_STAGING) {
@@ -219,6 +240,7 @@ int irr_update_finalize(irr_update_t *u)
     return IRR_UPDATE_OK;
 }
 
+/** @brief Atomically commit activation from VERIFIED. */
 int irr_update_activate(irr_update_t *u)
 {
     if (u->state != IRR_UPDATE_ST_VERIFIED) {
@@ -231,6 +253,7 @@ int irr_update_activate(irr_update_t *u)
     return IRR_UPDATE_OK;
 }
 
+/** @brief Discard the staged image and clear durable progress. */
 void irr_update_reject(irr_update_t *u)
 {
     u->state = IRR_UPDATE_ST_REJECTED;
@@ -239,22 +262,25 @@ void irr_update_reject(irr_update_t *u)
     (void)persist_state(u, 0u); /* clear the durable record */
 }
 
+/** @brief Current update state. */
 irr_update_state_t irr_update_state(const irr_update_t *u)
 {
     return u->state;
 }
 
+/** @brief Durable bytes received. */
 uint32_t irr_update_received(const irr_update_t *u)
 {
     return u->received;
 }
 
+/** @brief Test whether an update is in progress. */
 bool irr_update_in_progress(const irr_update_t *u)
 {
     return u->state == IRR_UPDATE_ST_STAGING || u->state == IRR_UPDATE_ST_VERIFIED;
 }
 
-/* Target self-check: full staged transfer, verification and activation. */
+/** @brief Target self-check: full staged transfer, verification and activation. */
 int irr_update_selfcheck(void)
 {
     static uint8_t backing[2u * IRR_CONFIG_SLOT_SIZE + 64u];

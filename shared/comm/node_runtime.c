@@ -1,7 +1,13 @@
+/**
+ * @file node_runtime.c
+ * @brief Implementation of the portable node command loop (see node_runtime.h).
+ */
+
 #include "shared/comm/node_runtime.h"
 
 #include <string.h>
 
+/** @brief Initialise a node runtime. */
 void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
                    irr_link_addr_t addr, irr_node_apply_fn apply, void *ctx)
 {
@@ -13,6 +19,7 @@ void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
     irr_stream_parser_init(&node->parser, IRR_NODE_IDLE_GAP);
 }
 
+/** @brief Install the optional transport rebind hook. */
 void irr_node_set_rebind(irr_node_t *node,
                          void (*rebind)(void *ctx, irr_link_addr_t new_addr),
                          void *rebind_ctx)
@@ -21,6 +28,12 @@ void irr_node_set_rebind(irr_node_t *node,
     node->rebind_ctx = rebind_ctx;
 }
 
+/**
+ * @brief Pack a response on the request's session/sequence and queue it.
+ * @param node  Node runtime.
+ * @param req   Request frame.
+ * @param out   Response message.
+ */
 static void send_response(irr_node_t *node, const irr_link_frame_t *req,
                           const irr_msg_t *out)
 {
@@ -53,6 +66,12 @@ static void send_response(irr_node_t *node, const irr_link_frame_t *req,
     node->pending = true;
 }
 
+/**
+ * @brief Validate, unpack and dispatch one inbound frame to the controller.
+ * @param node    Node runtime.
+ * @param frame   Inbound link frame.
+ * @param now_us  Current monotonic instant.
+ */
 static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
                      irr_time_us now_us)
 {
@@ -92,6 +111,7 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
     }
 }
 
+/** @brief Service one beat: drain RX, dispatch frames and transmit a response. */
 void irr_node_tick(irr_node_t *node, irr_time_us now_us)
 {
     bool got_byte = false;

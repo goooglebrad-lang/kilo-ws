@@ -1,5 +1,25 @@
-# SC070 — Uncertain closure of the active VC on the trunk: the coordinator
-# inhibits the destination and aborts without recording the delivery.
+# SC070 - Uncertain closure
+#
+# Summary: Uncertain closure of the active VC on the trunk: the coordinator
+# inhibits the destination and terminates without claiming isolation.
+# Setup: fixture `default`, seed 25, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: set (signal=vc.vc1.feedback_supported, value=1)
+#   at 0 ms: set (signal=vc.vc1.open_feedback, value=1)
+#   at 0 ms: set (signal=vc.vc1.closed_feedback, value=0)
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 4000 ms: wc.link (device=vc1, up=0)
+#
+# Expectation:
+#   eventually_within: wc.aborted eq 1 (within 12000 ms)
+#   never: wc.done eq 1
+#   finally: wc.volume eq 0
+#
+# Cross-reference: SC070; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC070
 config: default

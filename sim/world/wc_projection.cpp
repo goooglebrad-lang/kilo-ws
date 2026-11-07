@@ -1,9 +1,17 @@
+/**
+ * @file wc_projection.cpp
+ * @brief Implementation of the sim-to-WC world projection (see wc_projection.h).
+ */
+
 #include "sim/world/wc_projection.h"
 
 #include <cstring>
 
 namespace irr {
 
+/**
+ * @brief Fill @p out with the projected WC world view.
+ */
 void projectWcView(const SimTopology &topo, irr_wc_world_t *out)
 {
     if (out == nullptr) {

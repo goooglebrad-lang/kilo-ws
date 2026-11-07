@@ -1,11 +1,18 @@
+/**
+ * @file command.c
+ * @brief Implementation of the bounded command-output ring (see command.h).
+ */
+
 #include "shared/control/command.h"
 
+/** @brief Initialise an empty command queue. */
 void irr_command_queue_init(irr_command_queue_t *q)
 {
     q->head = 0;
     q->count = 0;
 }
 
+/** @brief Push a command; returns false when the queue is full. */
 bool irr_command_queue_push(irr_command_queue_t *q, const irr_command_t *cmd)
 {
     if (q->count >= IRR_COMMAND_QUEUE_CAPACITY) {
@@ -17,6 +24,7 @@ bool irr_command_queue_push(irr_command_queue_t *q, const irr_command_t *cmd)
     return true;
 }
 
+/** @brief Pop the oldest command; returns false when the queue is empty. */
 bool irr_command_queue_pop(irr_command_queue_t *q, irr_command_t *out)
 {
     if (q->count == 0) {
@@ -28,11 +36,13 @@ bool irr_command_queue_pop(irr_command_queue_t *q, irr_command_t *out)
     return true;
 }
 
+/** @brief Number of queued commands. */
 uint8_t irr_command_queue_count(const irr_command_queue_t *q)
 {
     return q->count;
 }
 
+/** @brief Test whether no further push can succeed. */
 bool irr_command_queue_full(const irr_command_queue_t *q)
 {
     return q->count >= IRR_COMMAND_QUEUE_CAPACITY;

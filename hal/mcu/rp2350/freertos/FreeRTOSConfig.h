@@ -1,5 +1,6 @@
-/*
- * FreeRTOS configuration for the WC/CCU on RP2350 (Pico 2 W).
+/**
+ * @file FreeRTOSConfig.h
+ * @brief FreeRTOS configuration for the WC/CCU on RP2350 (Pico 2 W).
  *
  * Cortex-M33, non-secure / non-TrustZone mode, 150 MHz, with lwIP + cyw43
  * requiring mutexes, counting semaphores, timers and a dynamic heap.
@@ -19,8 +20,11 @@
 #define configCPU_CLOCK_HZ                  (150000000UL)
 #define configSYSTICK_CLOCK_HZ              (configCPU_CLOCK_HZ)
 
-/* RP2350 has 4-bit NVIC priorities. Keep interrupt priorities 0..13 unmasked;
- * mask 14..15 (BASEPRI = 0xE0). */
+/**
+ * @brief RP2350 has 4-bit NVIC priorities.
+ *
+ * Keep interrupt priorities 0..13 unmasked; mask 14..15 (BASEPRI = 0xE0).
+ */
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY 0xE0
 
 /*-----------------------------------------------------------
@@ -71,11 +75,16 @@
 #define configTIMER_QUEUE_LENGTH                16
 #define configTIMER_TASK_STACK_DEPTH            (configMINIMAL_STACK_SIZE)
 
+/** @brief Trap a failed FreeRTOS assertion with a breakpoint. */
 #define configASSERT(x)                         do { if ((x) == 0) { __asm volatile("bkpt #0"); } } while (0)
 
-/* Compatibility: the Pico SDK's async_context_freertos uses the pre-V11
- * macro name portCHECK_IF_IN_ISR (which returned a value in older FreeRTOS);
- * V11's portASSERT_IF_IN_ISR is a no-op, so map to the port's runtime check. */
+/**
+ * @brief Compatibility shim for the Pico SDK's async_context_freertos.
+ *
+ * The SDK uses the pre-V11 macro name portCHECK_IF_IN_ISR (which returned a
+ * value); V11's portASSERT_IF_IN_ISR is a no-op, so map to the port's runtime
+ * check.
+ */
 #define portCHECK_IF_IN_ISR()                   (xPortIsInsideInterrupt())
 
 /*-----------------------------------------------------------

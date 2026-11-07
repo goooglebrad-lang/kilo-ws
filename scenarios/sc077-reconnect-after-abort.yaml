@@ -1,5 +1,23 @@
-# SC077 — Transient loss followed by reconnection: the link clears only, and the
-# aborted dose never resumes.
+# SC077 - Reconnect after abort
+#
+# Summary: Transient loss followed by reconnection: the link clears only,
+# and the ...
+# Setup: fixture `default`, seed 26, duration 8000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 1000 ms: wc.link (device=pc, up=0)
+#   at 3000 ms: wc.link (device=pc, up=1)
+#
+# Expectation:
+#   eventually_within: wc.aborted eq 1 (within 8000 ms)
+#   never: wc.done eq 1
+#   finally: wc.phase eq 0
+#
+# Cross-reference: SC077; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC077
 config: default

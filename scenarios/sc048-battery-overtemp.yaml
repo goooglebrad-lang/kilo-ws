@@ -1,4 +1,19 @@
-# SC48 — Overtemperature: local protection trips and latches the fault.
+# SC048 - Battery overtemp
+#
+# Summary: Overtemperature: local protection trips and latches the fault.
+# Setup: fixture `default`, seed 61, duration 100 ms.
+#
+# Stimulus:
+#   at 50 ms: set (signal=psu.temp_mc, value=80000)
+#
+# Expectation:
+#   finally: psu.fault eq 1
+#   eventually_within: psu.indicator eq 4 (within 80 ms)
+#   finally: psu.rail0 eq 0
+#
+# Cross-reference: SC048; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC048
 config: default

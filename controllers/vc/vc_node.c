@@ -1,5 +1,13 @@
+/**
+ * @file vc_node.c
+ * @brief Implementation of the VC dispatch binding (see vc_node.h).
+ */
+
 #include "controllers/vc/vc_node.h"
 
+/**
+ * @brief Apply one wire message to the VC core and build the response.
+ */
 bool irr_vc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
                        irr_time_us now_us)
 {

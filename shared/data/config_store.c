@@ -1,9 +1,15 @@
+/**
+ * @file config_store.c
+ * @brief Implementation of the two-slot configuration store (see config_store.h).
+ */
+
 #include "shared/data/config_store.h"
 
 #include <string.h>
 
 #include "shared/data/record.h"
 
+/** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFF);
@@ -12,18 +18,25 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/**
+ * @brief Media offset of a configuration slot.
+ * @param cs    Store.
+ * @param slot  Slot index (0 = A, otherwise B).
+ * @return      Byte offset.
+ */
 static uint32_t slot_off(const irr_config_store_t *cs, int slot)
 {
     return slot == 0 ? cs->slot_a_off : cs->slot_b_off;
 }
 
-/* Payload of a slot record: [counter u32][user config]. */
+/** @brief Decoded slot record payload: [counter u32][user config]. */
 typedef struct {
     uint16_t version;
     uint32_t counter;
@@ -31,6 +44,7 @@ typedef struct {
     uint8_t len;
 } slot_payload_t;
 
+/** @brief Bind a configuration store to two media slots. */
 void irr_config_store_init(irr_config_store_t *cs, irr_media_t *media,
                            uint32_t slot_a_off, uint32_t slot_b_off)
 {
@@ -41,7 +55,13 @@ void irr_config_store_init(irr_config_store_t *cs, irr_media_t *media,
     cs->active_slot = -1;
 }
 
-/* Decode one slot; returns 0 and fills payload on success. */
+/**
+ * @brief Decode and CRC-check one configuration slot.
+ * @param cs    Store.
+ * @param slot  Slot index.
+ * @param out   Receives the decoded payload.
+ * @return      0 on success, -1 when the slot is invalid.
+ */
 static int decode_slot(const irr_config_store_t *cs, int slot, slot_payload_t *out)
 {
     uint8_t scratch[IRR_CONFIG_SLOT_SIZE];
@@ -71,6 +91,7 @@ static int decode_slot(const irr_config_store_t *cs, int slot, slot_payload_t *o
     return 0;
 }
 
+/** @brief Recover the valid slot with the highest commit counter. */
 int irr_config_store_recover(irr_config_store_t *cs)
 {
     cs->active_slot = -1;
@@ -95,6 +116,7 @@ int irr_config_store_recover(irr_config_store_t *cs)
     return 0;
 }
 
+/** @brief Commit a new configuration to the inactive slot. */
 int irr_config_store_commit(irr_config_store_t *cs, uint16_t version,
                             const uint8_t *data, uint16_t len)
 {
@@ -133,6 +155,7 @@ int irr_config_store_commit(irr_config_store_t *cs, uint16_t version,
     return 0;
 }
 
+/** @brief Load the active configuration. */
 int irr_config_store_load(irr_config_store_t *cs, uint16_t *version,
                           uint8_t *data, size_t data_size, uint16_t *len)
 {

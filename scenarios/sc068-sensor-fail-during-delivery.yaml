@@ -1,5 +1,22 @@
-# SC068 — A flow sensor fails during a Trunk delivery: the affected operation
-# stops locally within its deadline and never claims a successful volume.
+# SC068 - Sensor fail during delivery
+#
+# Summary: A flow sensor fails during a Trunk delivery: the affected
+# operation ...
+# Setup: fixture `default`, seed 71, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=10000, deadline_us=60000000, permit_us=20000000)
+#   at 2500 ms: set (signal=flow_sensor_ok, value=0)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 8 (within 12000 ms)
+#   never: pc.dose_complete eq 1
+#   finally: pc.pump_on eq 0
+#
+# Cross-reference: SC068; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC068
 config: default

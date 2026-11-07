@@ -8,9 +8,10 @@ controllers, over a real serial adapter (S19) or the virtual transport
 
 ## Transport
 
-- Adapter interface: `shared/comm/host_adapter.h` (`open`, `write_frame`,
-  `read_frame`, `close`). A virtual-bus adapter
-  (`irr_virtual_adapter_init`) validates the same contract without hardware.
+- Adapter interface: the HAL byte-link seam (`hal/include/byte_link.h`,
+  `irr_byte_link_t`) over a UART/RS-485 driver (`hal/include/uart_driver.h`), or
+  the virtual bus (`shared/comm/transport.h`) for validation. The master-side
+  transaction service is `shared/comm/bus_service.h`.
 - The host observes bus-idle discipline: it must not key up while the bus is
   busy, otherwise the frame collides and is discarded.
 

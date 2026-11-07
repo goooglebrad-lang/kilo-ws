@@ -1,5 +1,22 @@
-# SC028 — Main pump verified failed -> one reserve attempt, delivery completes.
-# Exercises the real irr_pc_t core against the hydraulic world.
+# SC028 - Reserve once
+#
+# Summary: Main pump verified failed -> one reserve attempt, delivery
+# completes.
+# Setup: fixture `default`, seed 1, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 1600 ms: set (signal=main_pump_failed, value=1)
+#
+# Expectation:
+#   eventually_within: pc.pump_sel eq 1 (within 10000 ms)
+#   eventually_within: pc.dose_complete eq 1 (within 10000 ms)
+#   never: pc.fault eq 9
+#
+# Cross-reference: SC028; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC028
 config: default

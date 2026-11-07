@@ -1,5 +1,25 @@
-# SC55 — Standalone PC boot with an enabled program: authority reaches AUTO
-# only after load + read-back + explicit enable.
+# SC055 - Standalone boot
+#
+# Summary: Standalone PC boot with an enabled program: authority reaches
+# AUTO ...
+# Setup: fixture `default`, seed 44, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: sa.load (recur=daily, hour=6, minute=0, window_minutes=30,
+#     volume_ul=5000)
+#   at 50 ms: sa.readback (match=1)
+#   at 100 ms: sa.enable
+#   at 150 ms: sa.mode (mode=auto)
+#
+# Expectation:
+#   finally: sa.valid eq 1
+#   finally: sa.enabled eq 1
+#   finally: sa.mode eq 1
+#   finally: sa.mode_rejected eq 0
+#
+# Cross-reference: SC055; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC055
 config: default

@@ -1,3 +1,8 @@
+/**
+ * @file link.c
+ * @brief Implementation of link framing and the per-link supervisor (see link.h).
+ */
+
 #include "shared/comm/link.h"
 
 #include <string.h>
@@ -6,12 +11,22 @@
 
 /* ---- little-endian helpers -------------------------------------------- */
 
+/**
+ * @brief Store a little-endian 16-bit value.
+ * @param p  Destination.
+ * @param v  Value.
+ */
 static void put_u16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFF);
     p[1] = (uint8_t)((v >> 8) & 0xFF);
 }
 
+/**
+ * @brief Load a little-endian 16-bit value.
+ * @param p  Source.
+ * @return   Value.
+ */
 static uint16_t get_u16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -19,11 +34,13 @@ static uint16_t get_u16(const uint8_t *p)
 
 /* ---- frame codec ------------------------------------------------------- */
 
+/** @brief Total on-wire frame size for a payload length. */
 size_t irr_link_frame_size(size_t payload_len)
 {
     return IRR_LINK_HEADER_SIZE + payload_len + IRR_LINK_CRC_SIZE;
 }
 
+/** @brief Encode a link frame with its CRC-24 trailer. */
 irr_link_status_t irr_link_frame_pack(const irr_link_frame_t *f, uint8_t *buf,
                                       size_t buf_size, size_t *out_len)
 {
@@ -52,6 +69,7 @@ irr_link_status_t irr_link_frame_pack(const irr_link_frame_t *f, uint8_t *buf,
     return IRR_LINK_OK;
 }
 
+/** @brief Decode and CRC-check a byte-exact link frame. */
 irr_link_status_t irr_link_frame_unpack(const uint8_t *buf, size_t len,
                                         irr_link_frame_t *out)
 {
@@ -85,6 +103,7 @@ irr_link_status_t irr_link_frame_unpack(const uint8_t *buf, size_t len,
     return IRR_LINK_OK;
 }
 
+/** @brief Test whether a frame targets an address or is a broadcast. */
 bool irr_link_frame_is_for(const irr_link_frame_t *f, irr_link_addr_t addr)
 {
     return f->dst == addr || f->dst == IRR_LINK_ADDR_BROADCAST;
@@ -92,6 +111,7 @@ bool irr_link_frame_is_for(const irr_link_frame_t *f, irr_link_addr_t addr)
 
 /* ---- supervisor -------------------------------------------------------- */
 
+/** @brief Initialise a link supervisor. */
 void irr_link_init(irr_link_t *l, uint32_t retry_limit, uint32_t timeout_ticks)
 {
     memset(l, 0, sizeof(*l));
@@ -99,6 +119,7 @@ void irr_link_init(irr_link_t *l, uint32_t retry_limit, uint32_t timeout_ticks)
     l->timeout_ticks = timeout_ticks;
 }
 
+/** @brief Start a new session, resetting sequence and response cache. */
 void irr_link_new_session(irr_link_t *l)
 {
     l->session = (uint16_t)(l->session + 1u);
@@ -110,6 +131,7 @@ void irr_link_new_session(irr_link_t *l)
     l->retries_left = 0;
 }
 
+/** @brief Begin one outstanding request (terminal requests fence the link). */
 bool irr_link_request(irr_link_t *l, bool terminal)
 {
     if (l->state != IRR_LINK_IDLE) {
@@ -122,6 +144,7 @@ bool irr_link_request(irr_link_t *l, bool terminal)
     return true;
 }
 
+/** @brief Advance the timeout and report when a retransmit is due. */
 bool irr_link_tick(irr_link_t *l)
 {
     if (l->state == IRR_LINK_IDLE) {
@@ -137,6 +160,7 @@ bool irr_link_tick(irr_link_t *l)
     return false;
 }
 
+/** @brief Accept, suppress or reject an incoming response token. */
 irr_link_rx_result_t irr_link_accept(irr_link_t *l, uint16_t session, uint16_t seq)
 {
     if (session != l->session) {
@@ -174,11 +198,13 @@ irr_link_rx_result_t irr_link_accept(irr_link_t *l, uint16_t session, uint16_t s
 
 /* ---- idempotent lease renewal ----------------------------------------- */
 
+/** @brief Initialise lease-renewal state. */
 void irr_lease_init(irr_lease_t *lease)
 {
     memset(lease, 0, sizeof(*lease));
 }
 
+/** @brief Apply a lease renewal; duplicate IDs are an idempotent no-op. */
 bool irr_lease_renew(irr_lease_t *lease, uint16_t lease_id)
 {
     if (lease->have_lease && lease->last_lease_id == lease_id) {

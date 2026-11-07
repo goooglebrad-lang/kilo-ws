@@ -1,20 +1,52 @@
+/**
+ * @file layout_manifest.c
+ * @brief Implementation of the two-slot layout manifest (see layout_manifest.h).
+ */
+
 #include "shared/data/layout_manifest.h"
 #include "shared/comm/crc24.h"
 #include <string.h>
 
+/**
+ * @brief Process-global monotonic verification-epoch source.
+ *
+ * A store re-initialization can never reuse a previously pinned verification
+ * epoch and silently resurrect a stale view. Single-threaded owner; UINT64_MAX
+ * remains the exhausted fence.
+ */
+static uint64_t g_epoch_source = 0u;
+
+/**
+ * @brief Allocate the next verification epoch stamp.
+ * @return New nonzero epoch.
+ */
+static uint64_t next_epoch_stamp(void)
+{
+    if (g_epoch_source >= UINT64_MAX - 2u) g_epoch_source = 0u;
+    return ++g_epoch_source;
+}
+
+/** @brief Load a little-endian 32-bit value. */
 static uint32_t get32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
 }
+/** @brief Store a little-endian 32-bit value. */
 static void put32(uint8_t *p, uint32_t v) {
     p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); p[2]=(uint8_t)(v>>16); p[3]=(uint8_t)(v>>24);
 }
+/** @brief Load a little-endian 64-bit value. */
 static uint64_t get64(const uint8_t *p) { return get32(p) | (uint64_t)get32(p+4)<<32; }
+/** @brief Store a little-endian 64-bit value. */
 static void put64(uint8_t *p, uint64_t v) { put32(p,(uint32_t)v); put32(p+4,(uint32_t)(v>>32)); }
+/** @brief Load a little-endian 16-bit value. */
 static uint16_t get16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0] | (uint16_t)p[1]<<8); }
+/** @brief Store a little-endian 16-bit value. */
 static void put16(uint8_t *p, uint16_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); }
+/** @brief Test whether two byte spans overlap. */
 static bool overlap(uint32_t a, uint32_t al, uint32_t b, uint32_t bl) {
     return a < b+bl && b < a+al;
 }
+/** @brief Validate media geometry and the two manifest slot placements. */
 static bool geometry(const irr_media_t *m, uint32_t a, uint32_t b) {
     return m && (unsigned)m->kind <= IRR_MEDIA_MCU_FLASH &&
         m->size && m->erase_size && m->erase_size <= 512 &&
@@ -24,12 +56,14 @@ static bool geometry(const irr_media_t *m, uint32_t a, uint32_t b) {
         m->size >= 512 && a <= m->size-512 && b <= m->size-512 &&
         a % m->erase_size == 0 && b % m->erase_size == 0 && !overlap(a,512,b,512);
 }
+/** @brief Test whether the store still references its captured media identity. */
 static bool identity(const irr_layout_store_t *s) {
     const irr_media_t *m=s->media;
     return m && m->ops==s->identity_ops && m->ctx==s->identity_ctx && m->backing==s->identity_backing &&
         m->kind==s->identity_kind && m->size==s->identity_size && m->erase_size==s->identity_erase_size &&
         m->incarnation==s->identity_incarnation;
 }
+/** @brief Test whether the store is recovered, unfenced and consistent. */
 bool irr_layout_store_ready(const irr_layout_store_t *s) {
     return s && s->snapshot.valid && s->snapshot.ready && !s->write_fenced && identity(s) &&
         geometry(s->media,s->slot_a,s->slot_b) &&
@@ -40,10 +74,12 @@ bool irr_layout_store_ready(const irr_layout_store_t *s) {
         (s->active_slot==0 || s->active_slot==1) &&
         s->snapshot.slot_a==s->slot_a && s->snapshot.slot_b==s->slot_b;
 }
+/** @brief Advance the verification epoch, fencing on exhaustion. */
 static bool advance_epoch(irr_layout_store_t *s) {
     if (s->verification_epoch>=UINT64_MAX-1) { s->verification_epoch=UINT64_MAX; s->snapshot.ready=false; s->write_fenced=true; s->provision_allowed=false; return false; }
     s->verification_epoch++; return true;
 }
+/** @brief Validate region descriptors against the snapshot geometry. */
 static bool valid_layout(const irr_layout_snapshot_t *v) {
     unsigned i,j;
     if (v->count > IRR_LAYOUT_MAX_REGIONS) return false;
@@ -61,6 +97,7 @@ static bool valid_layout(const irr_layout_snapshot_t *v) {
     }
     return true;
 }
+/** @brief Encode a snapshot into the canonical 512-byte record. */
 static void encode(const irr_layout_snapshot_t *v, uint8_t *p) {
     unsigned i; uint32_t crc;
     memset(p,0,512); memcpy(p,"ILM1",4); p[4]=1; p[5]=40; p[6]=v->count;
@@ -74,7 +111,13 @@ static void encode(const irr_layout_snapshot_t *v, uint8_t *p) {
     }
     crc=irr_crc24(p,509); p[509]=(uint8_t)(crc>>16); p[510]=(uint8_t)(crc>>8); p[511]=(uint8_t)crc;
 }
-/* 0 erased, 1 valid, 2 torn, 3 incompatible. */
+/**
+ * @brief Decode one manifest slot.
+ * @param s  Store.
+ * @param p  512-byte slot.
+ * @param v  Receives the snapshot.
+ * @return   0 erased, 1 valid, 2 torn, 3 incompatible.
+ */
 static int decode(const irr_layout_store_t *s, const uint8_t *p, irr_layout_snapshot_t *v) {
     unsigned i; bool erased=true; uint32_t crc;
     for (i=0;i<512;i++) if (p[i]!=0xff) { erased=false; break; }
@@ -99,14 +142,17 @@ static int decode(const irr_layout_store_t *s, const uint8_t *p, irr_layout_snap
     if (!valid_layout(v)) return 3;
     return 1;
 }
+/** @brief Begin a new owner lifetime for a manifest store. */
 int irr_layout_store_init(irr_layout_store_t *s, irr_media_t *m, uint32_t a, uint32_t b) {
     if (!s || !geometry(m,a,b)) return IRR_LAYOUT_ERR_ARG;
     memset(s,0,sizeof(*s)); s->media=m; s->slot_a=a; s->slot_b=b; s->active_slot=-1; s->write_fenced=true;
+    s->verification_epoch = next_epoch_stamp();
     s->identity_ops=m->ops; s->identity_ctx=m->ctx; s->identity_backing=m->backing;
     s->identity_kind=m->kind; s->identity_size=m->size; s->identity_erase_size=m->erase_size;
     s->identity_incarnation=m->incarnation;
     return IRR_LAYOUT_OK;
 }
+/** @brief Recover the newest valid manifest slot and fence stale views. */
 int irr_layout_recover(irr_layout_store_t *s, irr_layout_workspace_t *w) {
     irr_layout_snapshot_t a,b; int x,y;
     if (!s || !w || !s->media) return IRR_LAYOUT_ERR_ARG;
@@ -130,6 +176,7 @@ int irr_layout_recover(irr_layout_store_t *s, irr_layout_workspace_t *w) {
     else { s->snapshot=b; s->active_slot=1; }
     s->write_fenced=false; return IRR_LAYOUT_OK;
 }
+/** @brief Encode, sync, write and read-back one manifest slot. */
 static int commit(irr_layout_store_t *s, irr_layout_snapshot_t *v, irr_layout_workspace_t *w, int slot, uint64_t *out) {
     uint32_t off=slot ? s->slot_b : s->slot_a;
     encode(v,w->a); s->write_fenced=true; s->provision_allowed=false; s->snapshot.ready=false;
@@ -139,6 +186,7 @@ static int commit(irr_layout_store_t *s, irr_layout_snapshot_t *v, irr_layout_wo
     s->snapshot=*v; s->active_slot=slot; s->write_fenced=false; if (out) *out=v->generation;
     return IRR_LAYOUT_OK;
 }
+/** @brief Explicitly provision a manifest after an EMPTY recovery. */
 int irr_layout_provision(irr_layout_store_t *s, const irr_layout_region_t *r, uint8_t count, irr_layout_workspace_t *w, uint64_t *out) {
     irr_layout_snapshot_t v; unsigned i,j; int rc;
     if (!s || !w || (count && !r) || count>8) return IRR_LAYOUT_ERR_ARG;
@@ -152,6 +200,7 @@ int irr_layout_provision(irr_layout_store_t *s, const irr_layout_region_t *r, ui
     if (!advance_epoch(s)) return IRR_LAYOUT_ERR_EXHAUSTED;
     return commit(s,&v,w,0,out);
 }
+/** @brief Re-read and verify the manifest using a generation CAS. */
 int irr_layout_refresh(irr_layout_store_t *s, uint64_t expected, irr_layout_workspace_t *w, uint64_t *out) {
     irr_layout_snapshot_t v, backup; uint32_t off;
     if (!s || !w) return IRR_LAYOUT_ERR_ARG;
@@ -177,11 +226,13 @@ int irr_layout_refresh(irr_layout_store_t *s, uint64_t expected, irr_layout_work
     }
     v=s->snapshot; v.generation++; return commit(s,&v,w,1-s->active_slot,out);
 }
+/** @brief Find a region descriptor by ID. */
 bool irr_layout_find(const irr_layout_snapshot_t *v, uint16_t id, irr_layout_region_t *out) {
     unsigned i; if (!v || !v->valid || v->count>IRR_LAYOUT_MAX_REGIONS || !out || !id) return false;
     for (i=0;i<v->count;i++) if (v->regions[i].id==id) { *out=v->regions[i]; return true; }
     return false;
 }
+/** @brief Summarise essential/optional readiness from available regions. */
 int irr_layout_readiness(const irr_layout_snapshot_t *v, uint8_t available, irr_layout_readiness_t *out) {
     irr_layout_readiness_t r={true,true,0,0}; unsigned i; unsigned mask;
     if (!v || !out || !v->ready || !v->valid || v->count>8) return IRR_LAYOUT_ERR_STATE;

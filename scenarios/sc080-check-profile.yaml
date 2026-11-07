@@ -1,6 +1,27 @@
-# SC080 — User starts a check profile from the WC WebUI: the full planned list
-# is retained, per-subsystem results (pass/fail/skipped/unsupported) are
-# recorded distinctly, and no skipped/unsupported check is fabricated as PASS.
+# SC080 - Check profile
+#
+# Summary: User starts a check profile from the WC WebUI: the full planned
+# list ...
+# Setup: fixture `default`, seed 75, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: check.start (plan=1,2,3,4,5)
+#   at 50 ms: check.record (id=1, pass=1)
+#   at 50 ms: check.record (id=2, pass=1)
+#   at 50 ms: check.record (id=3, pass=0)
+#   at 50 ms: check.record (id=4, pass=0, skipped=1, supported=1)
+#   at 50 ms: check.record (id=5, pass=0, skipped=1, supported=0)
+#
+# Expectation:
+#   finally: check.planned eq 5
+#   finally: check.results eq 5
+#   finally: check.pass_count eq 2
+#   finally: check.skipped_count eq 1
+#   finally: check.unsupported_count eq 1
+#
+# Cross-reference: SC080; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC080
 config: default

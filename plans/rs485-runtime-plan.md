@@ -24,7 +24,7 @@ injection) in the simulator.
   real poll loop (`irr_node_tick` → `irr_pc_step`/`irr_vc_step`) through the
   `irr_uart_driver_t` seam + `uart_byte_link`, with `pc_node`/`vc_node` bound;
   a mock-UART host test covers the loop. The STM32G0 LL is vendored and a real
-  polling USART driver is pin-muxed from `input_documents/` (PC: USART1
+  polling USART driver is pin-muxed from `requirements/input_documents/` (PC: USART1
   PA9/PA10/PA12; VC: USART1 PA2/PA3/PA1). Remaining: on-silicon verification,
   clock/PLL, DE-turnaround timing.
 - **Phase C — PARTIAL.** `master_runtime` + `pc_node`/`vc_node` (host) and the

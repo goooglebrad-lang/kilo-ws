@@ -1,8 +1,10 @@
 #ifndef IRR_CONTROLLERS_PC_PC_NODE_H
 #define IRR_CONTROLLERS_PC_PC_NODE_H
 
-/*
- * PC dispatch binding for the portable node runtime (S10 + transport glue).
+/**
+ * @file pc_node.h
+ * @brief PC dispatch binding for the portable node runtime (S10 + transport
+ *        glue).
  *
  * Maps wire messages onto the `irr_pc_t` command API and back:
  *   HELLO      -> HELLO_ACK (serial + role)
@@ -30,13 +32,25 @@
 extern "C" {
 #endif
 
+/**
+ * @brief Dispatch context for the PC node runtime.
+ */
 typedef struct {
-    irr_pc_t *core;
-    uint32_t serial;   /* reported in HELLO_ACK */
-    int64_t level_ml;  /* PC LEVEL sensor (pc.md:15), served by TELEMETRY */
-    bool level_valid;
+    irr_pc_t *core;    /**< PC controller core */
+    uint32_t serial;   /**< reported in HELLO_ACK */
+    int64_t level_ml;  /**< PC LEVEL sensor (pc.md:15), served by TELEMETRY */
+    bool level_valid;  /**< level_ml validity flag */
 } irr_pc_node_ctx_t;
 
+/**
+ * @brief Apply one wire message to the PC core and build the response.
+ * @param ctx     PC node dispatch context.
+ * @param in      Received message.
+ * @param out     Response message when a reply is required.
+ * @param now_us  Current monotonic time.
+ * @return true when @p out carries a response; false when the message is
+ *         fire-and-forget or unsupported.
+ */
 bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
                        irr_time_us now_us);
 

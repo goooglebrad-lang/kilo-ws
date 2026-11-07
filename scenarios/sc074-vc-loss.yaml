@@ -1,5 +1,22 @@
-# SC074 — Active-VC-only loss while PC is reachable: WC aborts and stops the PC
-# immediately; the VC de-energizes on its own lease expiry.
+# SC074 - VC loss
+#
+# Summary: Active-VC-only loss while PC is reachable: WC aborts and stops
+# the PC ...
+# Setup: fixture `default`, seed 24, duration 15000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#   at 1000 ms: wc.link (device=vc1, up=0)
+#
+# Expectation:
+#   eventually_within: wc.aborted eq 1 (within 5000 ms)
+#   eventually_within: pc.terminal_stopped eq 1 (within 5000 ms)
+#   finally: vc.vc1.valve_energized eq 0
+#
+# Cross-reference: SC074; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC074
 config: default

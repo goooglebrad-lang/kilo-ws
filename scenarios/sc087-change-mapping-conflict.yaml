@@ -1,5 +1,23 @@
-# SC087 — Change network/feed mapping: a destination already owned by another
-# device is rejected, and the topology remains valid.
+# SC087 - Change mapping conflict
+#
+# Summary: Change network/feed mapping: a destination already owned by
+# another ...
+# Setup: fixture `default`, seed 82, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: comm.add (serial=10, role=1, address=100)
+#   at 0 ms: comm.add (serial=11, role=1, address=101)
+#   at 0 ms: comm.bind (serial=10, destination=0)
+#   at 10 ms: comm.bind (serial=11, destination=0)
+#   at 20 ms: comm.validate
+#
+# Expectation:
+#   eventually_within: comm.result eq 0 (within 20 ms)
+#   finally: comm.topology_valid eq 1
+#
+# Cross-reference: SC087; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC087
 config: default

@@ -1,7 +1,15 @@
+/**
+ * @file pump.cpp
+ * @brief Implementation of the pump ramp/state model (see pump.h).
+ */
+
 #include "sim/world/pump.h"
 
 namespace irr {
 
+/**
+ * @brief Configure the pump and reset it to the off state.
+ */
 void Pump::init(double max_flow_lps, double prime_time_s, double coast_time_s)
 {
     max_flow_ = max_flow_lps > 0.0 ? max_flow_lps : 0.0;
@@ -12,6 +20,9 @@ void Pump::init(double max_flow_lps, double prime_time_s, double coast_time_s)
     state_ = PumpState::Off;
 }
 
+/**
+ * @brief Command the pump on or off.
+ */
 void Pump::set_on(bool on)
 {
     on_ = on;
@@ -23,6 +34,9 @@ void Pump::set_on(bool on)
     }
 }
 
+/**
+ * @brief Advance the ramp/state machine by one time step.
+ */
 void Pump::step(double dt)
 {
     if (dt <= 0.0) {
@@ -63,21 +77,33 @@ void Pump::step(double dt)
     }
 }
 
+/**
+ * @brief Current flow.
+ */
 double Pump::flow_lps() const
 {
     return max_flow_ * ramp_;
 }
 
+/**
+ * @brief Current pump state.
+ */
 PumpState Pump::state() const
 {
     return state_;
 }
 
+/**
+ * @brief Test whether the pump is priming.
+ */
 bool Pump::priming() const
 {
     return state_ == PumpState::Priming;
 }
 
+/**
+ * @brief Test whether the pump is coasting.
+ */
 bool Pump::coasting() const
 {
     return state_ == PumpState::Coasting;

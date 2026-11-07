@@ -1,3 +1,8 @@
+/**
+ * @file watering_loop.cpp
+ * @brief Implementation of the end-to-end watering loop.
+ */
+
 #include "controllers/wc/ccu/watering_loop.h"
 
 namespace irr {
@@ -7,6 +12,9 @@ namespace {
 
 /* A fresh claim-free scheduler shares the full bounded window-span predicate,
  * independent of occurrence claims. Even multi-day windows remain eligible. */
+/**
+ * @brief Test whether a recurrence window is open at @p now_epoch.
+ */
 bool window_open_for(const irr_recurrence_t *r, int64_t now_epoch,
                       int64_t *open_epoch, int64_t *close_epoch)
 {
@@ -15,6 +23,13 @@ bool window_open_for(const irr_recurrence_t *r, int64_t now_epoch,
     return irr_scheduler_due(&gate, now_epoch, open_epoch, close_epoch);
 }
 
+/**
+ * @brief Convert a civil window-close epoch into a monotonic close instant.
+ *
+ * Trims one whole second to avoid inventing a subsecond clock phase; returns
+ * @p now_us when the window is not in the future.
+ *
+ */
 irr_time_us window_close_at(int64_t close_epoch, int64_t epoch_s, irr_time_us now_us)
 {
     if (epoch_s < 0 || close_epoch <= epoch_s) return now_us;
@@ -28,12 +43,19 @@ irr_time_us window_close_at(int64_t close_epoch, int64_t epoch_s, irr_time_us no
 
 } // namespace
 
+/**
+ * @brief Construct a loop over the given coordinators.
+ */
 WateringLoop::WateringLoop(CommissioningCoordinator &cc, DeviceSupervisor &sup,
                            WateringCoordinator &wc)
     : cc_(cc), sup_(sup), wc_(wc)
 {
 }
 
+/**
+ * @brief Add a plan entry.
+ *           selected recurrence/moisture config is invalid.
+ */
 bool WateringLoop::addEntry(const WateringEntry &e)
 {
     if (count_ >= kMaxEntries ||
@@ -58,6 +80,9 @@ bool WateringLoop::addEntry(const WateringEntry &e)
     return true;
 }
 
+/**
+ * @brief Read-only recurrence preview for one plan entry.
+ */
 bool WateringLoop::nextScheduledOccurrence(size_t index, int64_t from_epoch,
                                             int64_t *occurrence_epoch,
                                             int64_t *window_close) const
@@ -68,6 +93,9 @@ bool WateringLoop::nextScheduledOccurrence(size_t index, int64_t from_epoch,
                              occurrence_epoch, window_close);
 }
 
+/**
+ * @brief Change an entry's moisture parameters.
+ */
 bool WateringLoop::reconfigureMoisture(size_t index, const irr_moisture_config_t &cfg,
                                        irr_time_us now_us)
 {
@@ -80,6 +108,9 @@ bool WateringLoop::reconfigureMoisture(size_t index, const irr_moisture_config_t
     return true;
 }
 
+/**
+ * @brief Re-arm moisture policy for an entry.
+ */
 bool WateringLoop::rearmMoisture(size_t index, irr_time_us now_us)
 {
     return index < count_ && entries_[index].moisture_enabled &&
@@ -88,6 +119,9 @@ bool WateringLoop::rearmMoisture(size_t index, irr_time_us now_us)
         irr_moisture_rearm(&states_[index].moisture, now_us);
 }
 
+/**
+ * @brief Read an entry's moisture state.
+ */
 bool WateringLoop::moistureState(size_t index, irr_moisture_t &out) const
 {
     if (index >= count_ || !entries_[index].moisture_enabled) return false;
@@ -95,6 +129,9 @@ bool WateringLoop::moistureState(size_t index, irr_moisture_t &out) const
     return true;
 }
 
+/**
+ * @brief Queue a manual one-shot delivery.
+ */
 bool WateringLoop::manualDeliver(int destination, uint32_t vc_serial,
                                  uint32_t pc_serial, uint8_t valve_index,
                                  uint64_t volume_ul, irr_time_us deadline_us,
@@ -112,6 +149,9 @@ bool WateringLoop::manualDeliver(int destination, uint32_t vc_serial,
     return wc_.enqueue(r, now_us);
 }
 
+/**
+ * @brief Build a delivery request for an entry and enqueue it.
+ */
 bool WateringLoop::enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
                                 irr_operation_trigger_t trigger,
                                 irr_time_us now_us, irr_operation_id_t *admitted_id,
@@ -134,6 +174,9 @@ bool WateringLoop::enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
     return wc_.enqueue(r, now_us, admitted_id);
 }
 
+/**
+ * @brief Maintain admitted moisture work independently of calendar eligibility.
+ */
 void WateringLoop::trackPending(irr_time_us now_us)
 {
     for (size_t i = 0; i < count_; ++i) {
@@ -150,6 +193,9 @@ void WateringLoop::trackPending(irr_time_us now_us)
     }
 }
 
+/**
+ * @brief Advance one step: evaluate, enqueue, then step the coordinator.
+ */
 WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
                              const WateringCoordinator::Feedback &fb,
                              MoistureSampleFn moisture_fn, void *moisture_ctx)

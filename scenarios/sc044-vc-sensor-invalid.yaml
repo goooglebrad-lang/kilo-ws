@@ -1,4 +1,20 @@
-# SC044 (VC) — Missing electrical sensor: energized VC reports SENSOR fault.
+# SC044 - VC sensor invalid
+#
+# Summary: SC044 (VC) — Missing electrical sensor: energized VC reports
+# SENSOR fault.
+# Setup: fixture `default`, seed 18, duration 2000 ms.
+#
+# Stimulus:
+#   at 0 ms: vc.command (vc=vc1, cmd=open, arg_us=5000000)
+#   at 0 ms: set (signal=vc.vc1.sensor_valid, value=0)
+#
+# Expectation:
+#   eventually_within: vc.vc1.fault eq 3 (within 1000 ms)
+#   eventually_within: vc.vc1.state eq 5 (within 1000 ms)
+#
+# Cross-reference: SC044; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC044
 config: default

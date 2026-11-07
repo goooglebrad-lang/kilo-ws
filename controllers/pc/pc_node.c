@@ -1,5 +1,13 @@
+/**
+ * @file pc_node.c
+ * @brief Implementation of the PC dispatch binding (see pc_node.h).
+ */
+
 #include "controllers/pc/pc_node.h"
 
+/**
+ * @brief Apply one wire message to the PC core and build the response.
+ */
 bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
                        irr_time_us now_us)
 {

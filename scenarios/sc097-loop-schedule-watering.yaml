@@ -1,5 +1,24 @@
-# SC097 — End-to-end schedule-driven watering: a daily recurrence drives a real
-# delivery through the coordinator to the PC/VC cores.
+# SC097 - Loop schedule watering
+#
+# Summary: End-to-end schedule-driven watering: a daily recurrence drives a
+# real ...
+# Setup: fixture `default`, seed 100, duration 8000 ms.
+#
+# Stimulus:
+#   at 0 ms: loop.init
+#   at 0 ms: loop.add (destination=0, vc=vc1, pc=pc, volume_ul=5000,
+#     deadline_us=60000000, permit_us=10000000, schedule_enabled=1, recur=daily,
+#     hour=6, minute=0, window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767247200)
+#
+# Expectation:
+#   eventually_within: loop.schedules_claimed eq 1 (within 8000 ms)
+#   eventually_within: wc.volume ge 5000 (within 8000 ms)
+#   eventually_within: wc.done eq 1 (within 8000 ms)
+#
+# Cross-reference: SC097; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC097
 config: default

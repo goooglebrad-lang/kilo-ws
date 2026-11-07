@@ -1,5 +1,24 @@
-# SC07 — Discovery replies collide (duplicate serials): serial resolution
-# succeeds with a bounded fault for the duplicate.
+# SC007 - Discovery collision
+#
+# Summary: Discovery replies collide with duplicate serials; collision resolution
+# assigns an unambiguous address per device.
+# Setup: fixture `default`, seed 65, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: disc.add (value=2863311530)
+#   at 0 ms: disc.add (value=3149642683)
+#   at 0 ms: disc.add (value=2863311530)
+#   at 0 ms: disc.add (value=3435973836)
+#   at 50 ms: disc.assign
+#
+# Expectation:
+#   finally: disc.status eq 1
+#   finally: disc.assigned eq 3
+#   finally: disc.duplicate_count eq 1
+#
+# Cross-reference: SC007; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC007
 config: default

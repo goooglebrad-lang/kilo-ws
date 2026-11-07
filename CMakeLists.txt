@@ -115,6 +115,31 @@ add_subdirectory(webui)
 # Host-only executables (WC HTTP server).
 add_subdirectory(apps)
 
+# Optional API documentation (Doxygen). Disabled by default; see rebuild.doc.sh.
+option(IRR_BUILD_DOCS "Generate API documentation with Doxygen" OFF)
+if(IRR_BUILD_DOCS)
+    find_package(Doxygen QUIET)
+    if(DOXYGEN_FOUND)
+        add_custom_target(docs
+            COMMAND "${CMAKE_COMMAND}" -E make_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/build/docs/doxygen"
+            COMMAND "${DOXYGEN_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/docs/doxygen/Doxyfile"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            COMMENT "Generating Doxygen API documentation (build/docs/doxygen/html)"
+            VERBATIM)
+        add_custom_target(doc_clean
+            COMMAND "${CMAKE_COMMAND}" -E rm -rf
+                    "${CMAKE_CURRENT_SOURCE_DIR}/build/docs/doxygen"
+            COMMENT "Removing generated Doxygen documentation"
+            VERBATIM)
+    else()
+        message(WARNING
+            "IRR_BUILD_DOCS=ON but Doxygen was not found; install doxygen and "
+            "graphviz (e.g. sudo apt-get install -y doxygen graphviz)")
+    endif()
+endif()
+
 if(IRR_BUILD_TESTS)
     enable_testing()
     include(cmake/unity.cmake)

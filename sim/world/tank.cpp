@@ -1,13 +1,24 @@
+/**
+ * @file tank.cpp
+ * @brief Implementation of the conservatively bounded tank (see tank.h).
+ */
+
 #include "sim/world/tank.h"
 
 namespace irr {
 
+/**
+ * @brief Configure the tank and empty it.
+ */
 void Tank::init(double capacity_l)
 {
     capacity_ = capacity_l > 0.0 ? capacity_l : 0.0;
     volume_ = 0.0;
 }
 
+/**
+ * @brief Add water, rejecting anything beyond capacity.
+ */
 double Tank::add(double liters)
 {
     if (liters <= 0.0) {
@@ -19,6 +30,9 @@ double Tank::add(double liters)
     return liters - accepted;
 }
 
+/**
+ * @brief Remove water, clamped to the available volume.
+ */
 double Tank::remove(double liters)
 {
     if (liters <= 0.0) {
@@ -29,16 +43,25 @@ double Tank::remove(double liters)
     return taken;
 }
 
+/**
+ * @brief Current stored volume.
+ */
 double Tank::volume() const
 {
     return volume_;
 }
 
+/**
+ * @brief Configured capacity.
+ */
 double Tank::capacity() const
 {
     return capacity_;
 }
 
+/**
+ * @brief Fraction of capacity currently filled.
+ */
 double Tank::level_ratio() const
 {
     return capacity_ > 0.0 ? volume_ / capacity_ : 0.0;

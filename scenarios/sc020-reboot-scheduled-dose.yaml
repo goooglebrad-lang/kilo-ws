@@ -1,5 +1,23 @@
-# SC20 — Reboot during a scheduled dose: the claimed occurrence is restored
-# from durable state and is never repeated.
+# SC020 - Reboot scheduled dose
+#
+# Summary: Reboot during a scheduled dose: the claimed occurrence is
+# restored ...
+# Setup: fixture `default`, seed 50, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=daily, hour=6, minute=0, window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767247800)
+#   at 50 ms: sched.claim
+#   at 100 ms: sched.init (recur=daily, hour=6, minute=0, window_minutes=30)
+#   at 150 ms: sched.restore (epoch=1767247200)
+#
+# Expectation:
+#   eventually_within: sched.due eq 1 (within 20 ms)
+#   finally: sched.due eq 0
+#
+# Cross-reference: SC020; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC020
 config: default

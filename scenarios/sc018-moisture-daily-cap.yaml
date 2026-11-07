@@ -1,4 +1,36 @@
-# SC018 — Sensor stays dry: the rolling daily cap prevents unlimited dosing.
+# SC018 - Moisture daily cap
+#
+# Summary: Sensor stays dry: the rolling daily cap prevents unlimited
+# dosing.
+# Setup: fixture `default`, seed 38, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: moist.init (volume_ul=5000, daily_cap_ul=15000,
+#     max_sample_age_us=1000000, campaign_cap_ul=30000 # separate bound, so this
+#     case reaches the daily cap first, max_campaign_doses=6, dry_threshold=300,
+#     wet_threshold=600, soak_minutes=0 # component cap fixture; not physical
+#     soak qualification)
+#   at 0 ms: moist.window (window=1)
+#   at 0 ms: moist.reading (reading=100, quality=2)
+#   at 0 ms: clock.set (epoch=0)
+#   at 10 ms: moist.record
+#   at 20 ms: clock.advance (seconds=1800)
+#   at 20 ms: moist.reading (reading=100 # a new post-dose acquisition, not a
+#     lookup of the first sample)
+#   at 30 ms: moist.record
+#   at 40 ms: clock.advance (seconds=1800)
+#   at 40 ms: moist.reading (reading=100)
+#   at 50 ms: moist.record
+#   at 60 ms: clock.advance (seconds=1800)
+#   at 60 ms: moist.reading (reading=100)
+#
+# Expectation:
+#   finally: moist.reserved_ul eq 15000
+#   finally: moist.dose_now eq 0
+#
+# Cross-reference: SC018; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC018
 config: default

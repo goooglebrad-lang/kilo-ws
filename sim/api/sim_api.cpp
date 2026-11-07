@@ -1,3 +1,8 @@
+/**
+ * @file sim_api.cpp
+ * @brief Host-only simulator API implementation (see sim_api.h).
+ */
+
 #include "sim/api/sim_api.h"
 
 #include <cstdio>
@@ -25,41 +30,46 @@ using irr::SimTopology;
 
 namespace {
 
+/** @brief Simulator run state: physics, faults and execution control. */
 struct SimState {
-    HydraulicSystem hydraulic;
-    FaultInjector faults;
-    int64_t now_us = 0;
-    int64_t step_dt_us = 10000; /* 10 ms base step */
-    double speed = 1.0;
-    bool paused = false;
-    uint64_t generation = 0;
-    uint64_t step_count = 0;
+    HydraulicSystem hydraulic;   /**< Hydraulic physics model. */
+    FaultInjector faults;        /**< Scoped fault injector. */
+    int64_t now_us = 0;          /**< Simulated virtual time (microseconds). */
+    int64_t step_dt_us = 10000;  /**< 10 ms base step. */
+    double speed = 1.0;          /**< Time multiplier. */
+    bool paused = false;         /**< When true, ticks do not advance. */
+    uint64_t generation = 0;     /**< Run generation; bumped by reset. */
+    uint64_t step_count = 0;     /**< Number of executed steps. */
 };
 
-SimState g_sim;
+SimState g_sim; /**< Global simulator run state. */
 
-/* Configurable device topology + its persistence fixture path. */
+/** @brief Configurable device topology + its persistence fixture path. */
 SimTopology g_topo;
-std::string g_fixture_path = "configs/simui_topology.json";
+std::string g_fixture_path = "configs/simui_topology.json"; /**< Topology fixture path. */
 
-/* RS-485 network: the WC master + one real VC core per topology VC. */
+/** @brief RS-485 network: the WC master + one real VC core per topology VC. */
 irr::Rs485Network g_network;
 
-/* Host-only watering loop runtime (T11): ties the WC-local watering/schedule
- * configuration to the live WateringLoop over the RS-485 network. */
+/**
+ * @brief Host-only watering loop runtime (T11): ties the WC-local
+ * watering/schedule configuration to the live WateringLoop over the RS-485
+ * network.
+ */
 struct WateringRuntime {
-    irr::wc::CommissioningCoordinator cc;
-    irr::wc::DeviceSupervisor sup{cc};
-    irr::wc::WateringCoordinator wc{cc, sup};
-    std::unique_ptr<irr::wc::WateringLoop> loop;
-    bool plan_overflow = false; /* some entries were rejected (plan full) */
-    bool config_pending = false;
-    bool config_unsupported = false;
+    irr::wc::CommissioningCoordinator cc;                    /**< Device commissioning. */
+    irr::wc::DeviceSupervisor sup{cc};                       /**< Link supervision. */
+    irr::wc::WateringCoordinator wc{cc, sup};                /**< Delivery coordination. */
+    std::unique_ptr<irr::wc::WateringLoop> loop;             /**< Stepped watering loop. */
+    bool plan_overflow = false;                              /**< Some entries were rejected (plan full). */
+    bool config_pending = false;                             /**< A config change waits for the owner. */
+    bool config_unsupported = false;                         /**< Topology/config is not actuatable. */
 };
-std::unique_ptr<WateringRuntime> g_watering;
-uint64_t g_watering_fingerprint = 0;
-irr_sim_watering_cfg_fn g_watering_cfg_fn = nullptr;
+std::unique_ptr<WateringRuntime> g_watering;                  /**< Current watering runtime, if any. */
+uint64_t g_watering_fingerprint = 0;                          /**< Topology/config fingerprint. */
+irr_sim_watering_cfg_fn g_watering_cfg_fn = nullptr;          /**< Registered config reader. */
 
+/** @brief True when an active/queued/automatic watering owns the runtime. */
 bool wateringOwnerMustBePreserved()
 {
     if (g_watering == nullptr || g_watering->loop == nullptr) return false;
@@ -75,28 +85,32 @@ int64_t g_active_since_us = 0;
 uint32_t g_active_serial = 0;
 int32_t g_max_duration_s = 600;
 
-/* WC -> PSU power lines + ready-for-power-off state (D15). Host-only. */
+/** @brief WC -> PSU power lines + ready-for-power-off state (D15). Host-only. */
 struct PowerState {
-    bool pwr1 = false;
-    bool pwr2 = false;
-    bool ready_for_power_off = false;
+    bool pwr1 = false;              /**< PWR1 line enabled. */
+    bool pwr2 = false;              /**< PWR2 line enabled. */
+    bool ready_for_power_off = false; /**< Ready-for-power-off signalled. */
 };
-PowerState g_power;
+PowerState g_power; /**< Global power state. */
 
-/* Per-device/sensor telemetry history (D7). The sim samples each live sensor
- * once per simulated second into a flat ring; /history/telemetry buckets it on
- * demand. Host-only. */
+/**
+ * @brief One telemetry sample stored in the rolling history ring (D7).
+ *
+ * The sim samples each live sensor once per simulated second into a flat ring;
+ * /history/telemetry buckets it on demand. Host-only.
+ */
 struct SensorSample {
-    int64_t ts_epoch;
-    char device[16];
-    char sensor[16];
-    int64_t value;
+    int64_t ts_epoch;    /**< Sample time (epoch seconds). */
+    char device[16];     /**< Device serial. */
+    char sensor[16];     /**< Sensor name. */
+    int64_t value;       /**< Scaled sample value. */
 };
-static constexpr size_t kSensorRing = 4096;
-SensorSample g_sensor_ring[kSensorRing];
-size_t g_sensor_count = 0;
-int64_t g_sensor_last_sample_s = -1;
+static constexpr size_t kSensorRing = 4096; /**< Rolling ring capacity. */
+SensorSample g_sensor_ring[kSensorRing];    /**< Rolling telemetry ring. */
+size_t g_sensor_count = 0;                  /**< Total samples recorded. */
+int64_t g_sensor_last_sample_s = -1;        /**< Last sampled second, or -1. */
 
+/** @brief Record one sensor sample into the rolling ring. */
 static void sensor_record(int64_t ts_epoch, const char *device, const char *sensor,
                           int64_t value)
 {
@@ -108,6 +122,7 @@ static void sensor_record(int64_t ts_epoch, const char *device, const char *sens
     g_sensor_count++;
 }
 
+/** @brief Sample all live PC/VC sensors once per simulated second. */
 static void sample_sensors()
 {
     irr_wc_topology_t topo;
@@ -132,6 +147,7 @@ static void sample_sensors()
     }
 }
 
+/** @brief Parse "PC-N"/"VC-N" into a 32-bit serial (PC sets the high bit). */
 uint32_t net_serial(const char *s)
 {
     if (s == nullptr) return 0;
@@ -151,6 +167,7 @@ uint32_t net_serial(const char *s)
 
 /* The current supervisor/feedback owner supports one PC, not a partial
  * multi-PC plan. A displayable inventory is not actuation permission. */
+/** @brief Check the topology is a single-PC inventory the watering runtime can actuate. */
 bool supportedWateringTopology(const irr_wc_topology_t &topo)
 {
     size_t inventory_vcs = 0;
@@ -187,6 +204,7 @@ bool supportedWateringTopology(const irr_wc_topology_t &topo)
 /* Per-zone schedule -> shared recurrence (D12). Weekly + interval_days > 1 is
  * an every-N-days rule anchored at epoch 0; month basis uses interval_days as
  * the day-of-month (clamped by the scheduler to the month length). */
+/** @brief Translate a per-zone schedule into a shared recurrence (D12). */
 irr_recurrence_t zone_recurrence(const irr_wc_zone_cfg_t &z)
 {
     irr_recurrence_t r;
@@ -242,6 +260,7 @@ irr_recurrence_t zone_recurrence(const irr_wc_zone_cfg_t &z)
     return r;
 }
 
+/** @brief Find the VC-kind zone config matching a VC serial. */
 const irr_wc_zone_cfg_t *find_vc_zone(const irr_wc_zone_cfg_t *zones,
                                      size_t count, const char *serial)
 {
@@ -254,6 +273,7 @@ const irr_wc_zone_cfg_t *find_vc_zone(const irr_wc_zone_cfg_t *zones,
     return nullptr;
 }
 
+/** @brief Find the line-kind zone config matching a (PC, line) pair. */
 const irr_wc_zone_cfg_t *find_line_zone(const irr_wc_zone_cfg_t *zones,
                                        size_t count, uint8_t pc_id, uint8_t line)
 {
@@ -266,6 +286,7 @@ const irr_wc_zone_cfg_t *find_line_zone(const irr_wc_zone_cfg_t *zones,
     return nullptr;
 }
 
+/** @brief Translate the global watering config into a shared recurrence. */
 irr_recurrence_t translate_schedule(const irr_wc_watering_cfg_t &cfg)
 {
     irr_recurrence_t r;
@@ -302,6 +323,7 @@ irr_recurrence_t translate_schedule(const irr_wc_watering_cfg_t &cfg)
     return r;
 }
 
+/** @brief Rebuild the watering runtime when the topology/config fingerprint changes. */
 void syncWatering()
 {
     irr_wc_topology_t topo;
@@ -535,8 +557,13 @@ void syncWatering()
     g_watering = std::move(rt);
 }
 
-/* Per-zone soil-moisture source: each moisture entry samples its own VC, never
- * a shared reading (F07). */
+/**
+ * @brief Sample a zone's own VC soil moisture (never a shared reading, F07).
+ * @param ctx        Unused context.
+ * @param vc_serial  VC serial to sample; 0 reports unsupported.
+ * @param now_us     Current virtual time.
+ * @param out        Receives the telemetry value.
+ */
 static void sample_zone_moisture(void *ctx, uint32_t vc_serial,
                                  irr_time_us now_us, irr_telemetry_t *out)
 {
@@ -546,6 +573,7 @@ static void sample_zone_moisture(void *ctx, uint32_t vc_serial,
     if (vc_serial != 0) (void)g_network.vcMoistureTelemetry(vc_serial, now_us, out);
 }
 
+/** @brief Step the watering loop and apply its resulting bus commands. */
 void stepWatering(int64_t now_us)
 {
     if (g_watering == nullptr || g_watering->loop == nullptr) {
@@ -642,23 +670,27 @@ void stepWatering(int64_t now_us)
     }
 }
 
+/** @brief Send a JSON writer buffer as an HTTP response. */
 void write_json_body(irr_http_response_t *resp, int status, irr_json_writer_t *w)
 {
     irr_http_respond_json(resp, status, w->buf, w->len);
 }
 
+/** @brief Send the standard 400 JSON error response. */
 void bad_request(irr_http_response_t *resp)
 {
     irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}",
                           sizeof("{\"error\":\"bad_request\"}") - 1u);
 }
 
+/** @brief Send the standard 404 JSON error response. */
 void not_found(irr_http_response_t *resp)
 {
     irr_http_respond_json(resp, 404, "{\"error\":\"not_found\"}",
                           sizeof("{\"error\":\"not_found\"}") - 1u);
 }
 
+/** @brief Send the standard 500 JSON error response. */
 void server_error(irr_http_response_t *resp)
 {
     irr_http_respond_json(resp, 500, "{\"error\":\"internal\"}",
@@ -667,6 +699,7 @@ void server_error(irr_http_response_t *resp)
 
 /* ---- topology patch parsing (subset-of-props, strict) ----------------- */
 
+/** @brief Strictly parse a WC faults object (all fields required, no duplicates). */
 bool read_wc_faults_obj(irr_json_reader_t *r, irr::WcState *wc)
 {
     if (!irr_json_begin_object(r)) {
@@ -697,6 +730,7 @@ bool read_wc_faults_obj(irr_json_reader_t *r, irr::WcState *wc)
     return s1 && s2 && s3 && s4;
 }
 
+/** @brief Strictly parse a PC faults object (required fields, no duplicates). */
 bool read_pc_faults_obj(irr_json_reader_t *r, irr::PcState *pc)
 {
     if (!irr_json_begin_object(r)) {
@@ -735,6 +769,7 @@ bool read_pc_faults_obj(irr_json_reader_t *r, irr::PcState *pc)
     return s1 && s2 && s3 && s4 && s5 && s6;
 }
 
+/** @brief Strictly parse a VC faults object (required fields, no duplicates). */
 bool read_vc_faults_obj(irr_json_reader_t *r, irr::VcState *vc)
 {
     if (!irr_json_begin_object(r)) {
@@ -767,6 +802,7 @@ bool read_vc_faults_obj(irr_json_reader_t *r, irr::VcState *vc)
     return s1 && s2 && s3 && s4;
 }
 
+/** @brief Strictly parse a WC datetime object into validated fields. */
 bool read_datetime_obj(irr_json_reader_t *r, irr::WcState *wc)
 {
     if (!irr_json_begin_object(r)) {
@@ -815,6 +851,7 @@ bool read_datetime_obj(irr_json_reader_t *r, irr::WcState *wc)
     return sy && smo && sd && sh && smi && ss;
 }
 
+/** @brief Strictly parse a WC schedule object into validated fields. */
 bool read_schedule_obj(irr_json_reader_t *r, irr::WcState *wc)
 {
     if (!irr_json_begin_object(r)) {
@@ -845,6 +882,7 @@ bool read_schedule_obj(irr_json_reader_t *r, irr::WcState *wc)
 
 /* ---- topology route handlers ------------------------------------------ */
 
+/** @brief GET /topology: propagate physics and serialise the topology. */
 void handle_topology_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -858,6 +896,7 @@ void handle_topology_get(const irr_http_request_t *req, irr_http_response_t *res
     irr_http_respond_json(resp, 200, buf, n);
 }
 
+/** @brief POST /topology/settings: update the physical_sim flag. */
 void handle_topology_settings(const irr_http_request_t *req,
                               irr_http_response_t *resp)
 {
@@ -898,6 +937,7 @@ void handle_topology_settings(const irr_http_request_t *req,
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /topology/wc: patch WC state and respond with the WC object. */
 void handle_topology_wc(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -976,6 +1016,7 @@ void handle_topology_wc(const irr_http_request_t *req, irr_http_response_t *resp
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /topology/pc: patch one PC and respond with the PC object. */
 void handle_topology_pc(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -1123,6 +1164,7 @@ void handle_topology_pc(const irr_http_request_t *req, irr_http_response_t *resp
 }
 
 
+/** @brief POST /topology/driver-faults: set VC/PC driver fault parameters. */
 void handle_topology_driver_faults(const irr_http_request_t *req,
                                    irr_http_response_t *resp)
 {
@@ -1195,6 +1237,7 @@ void handle_topology_driver_faults(const irr_http_request_t *req,
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /topology/line: patch a line and respond with the line object. */
 void handle_topology_line(const irr_http_request_t *req,
                           irr_http_response_t *resp)
 {
@@ -1274,6 +1317,7 @@ void handle_topology_line(const irr_http_request_t *req,
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /topology/vc: patch one VC and respond with the VC object. */
 void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     irr_json_reader_t r;
@@ -1406,6 +1450,7 @@ void handle_topology_vc(const irr_http_request_t *req, irr_http_response_t *resp
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /topology/vc/add: add a VC to a line and resync the bus. */
 void handle_topology_vc_add(const irr_http_request_t *req,
                             irr_http_response_t *resp)
 {
@@ -1475,6 +1520,7 @@ void handle_topology_vc_add(const irr_http_request_t *req,
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /topology/vc/remove: remove a VC from a line and resync the bus. */
 void handle_topology_vc_remove(const irr_http_request_t *req,
                                irr_http_response_t *resp)
 {
@@ -1536,6 +1582,7 @@ void handle_topology_vc_remove(const irr_http_request_t *req,
     irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
 }
 
+/** @brief POST /topology/save: persist the topology to the fixture path. */
 void handle_topology_save(const irr_http_request_t *req,
                           irr_http_response_t *resp)
 {
@@ -1548,6 +1595,7 @@ void handle_topology_save(const irr_http_request_t *req,
     irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
 }
 
+/** @brief POST /topology/load: reload the topology from the fixture path. */
 void handle_topology_load(const irr_http_request_t *req,
                           irr_http_response_t *resp)
 {
@@ -1570,6 +1618,7 @@ void handle_topology_load(const irr_http_request_t *req,
 
 /* ---- route handlers --------------------------------------------------- */
 
+/** @brief GET /world: report hydraulic ground truth. */
 void handle_world_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1592,6 +1641,7 @@ void handle_world_get(const irr_http_request_t *req, irr_http_response_t *resp)
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /world: apply a tank refill model edit. */
 void handle_world_edit(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     /* Body: {"tank_add_l": 0.5} -- model edit (refill). */
@@ -1626,6 +1676,7 @@ void handle_world_edit(const irr_http_request_t *req, irr_http_response_t *resp)
     irr_http_respond_json(resp, 200, "{\"ok\":true}", 11);
 }
 
+/** @brief POST /faults: inject or clear a scoped fault. */
 void handle_faults(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     /* Body: {"scope":0,"id":1,"active":true} */
@@ -1690,6 +1741,7 @@ void handle_faults(const irr_http_request_t *req, irr_http_response_t *resp)
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /control: pause, resume, single-step, reset or set speed. */
 void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     /* Body: {"action":"pause"|"resume"|"step"|"reset"|"speed","speed":0.5} */
@@ -1783,6 +1835,7 @@ void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
     write_json_body(resp, 200, &w);
 }
 
+/** @brief GET /engine: report virtual time, pause, generation and step count. */
 void handle_engine(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1808,6 +1861,7 @@ void handle_engine(const irr_http_request_t *req, irr_http_response_t *resp)
     write_json_body(resp, 200, &w);
 }
 
+/** @brief POST /scenarios/run: run the built-in reach scenario. */
 void handle_scenario_run(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
@@ -1837,6 +1891,7 @@ void handle_scenario_run(const irr_http_request_t *req, irr_http_response_t *res
     write_json_body(resp, 200, &w);
 }
 
+/** @brief Simulator HTTP route table. */
 const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/world", handle_world_get},
     {"POST", "/api/v1/world", handle_world_edit},
@@ -1861,6 +1916,12 @@ const irr_http_route_t g_routes[] = {
 
 extern "C" {
 
+/**
+ * @brief Initialise the simulator API and load the configured topology.
+ *
+ * @note Resets the world, faults, watering runtime and sensor ring; a missing
+ *       or invalid fixture falls back to the default topology.
+ */
 void irr_sim_api_init(void)
 {
     g_sim = SimState{};
@@ -1884,6 +1945,11 @@ void irr_sim_api_init(void)
     irr_hal_host_set_now((irr_time_us)g_sim.now_us);
 }
 
+/**
+ * @brief Set the topology fixture path.
+ *
+ * @note Must be called before @ref irr_sim_api_init so init can load it.
+ */
 void irr_sim_api_set_fixture_path(const char *path)
 {
     if (path == nullptr || path[0] == '\0') {
@@ -1892,11 +1958,21 @@ void irr_sim_api_set_fixture_path(const char *path)
     g_fixture_path = path;
 }
 
+/**
+ * @brief Register a WC watering-config reader.
+ */
 void irr_sim_api_set_watering_cfg_source(irr_sim_watering_cfg_fn fn)
 {
     g_watering_cfg_fn = fn;
 }
 
+/**
+ * @brief Advance the world one step (unless paused).
+ *
+ * @note When paused the call returns without advancing simulated time. A step
+ *       applies faults/physics, advances the network, samples sensors once per
+ *       simulated second and steps the watering loop.
+ */
 void irr_sim_api_tick(void)
 {
     if (g_sim.paused) {
@@ -1919,6 +1995,9 @@ void irr_sim_api_tick(void)
     stepWatering(g_sim.now_us);
 }
 
+/**
+ * @brief Set the time multiplier.
+ */
 void irr_sim_api_set_speed(double speed)
 {
     if (speed > 0.0) {
@@ -1926,17 +2005,29 @@ void irr_sim_api_set_speed(double speed)
     }
 }
 
+/**
+ * @brief Current simulated time in microseconds.
+ */
 irr_time_us irr_sim_api_now_us(void)
 {
     return g_sim.now_us;
 }
 
+/**
+ * @brief Borrow the simulator's HTTP route table.
+ */
 const irr_http_route_t *irr_sim_api_routes(size_t *count)
 {
     *count = sizeof(g_routes) / sizeof(g_routes[0]);
     return g_routes;
 }
 
+/**
+ * @brief Project the topology's physical/observed state into a WC world view.
+ *
+ * @note Level is reported valid only when a real PC level reading is available;
+ *       otherwise the WC tank model is used (no fabricated data).
+ */
 void irr_sim_api_world_read(irr_wc_world_t *out)
 {
     irr::projectWcView(g_topo, out);
@@ -1967,11 +2058,17 @@ void irr_sim_api_world_read(irr_wc_world_t *out)
     }
 }
 
+/**
+ * @brief Read-only network/VC topology projection (S28/S29).
+ */
 void irr_sim_api_world_read_topology(irr_wc_topology_t *out)
 {
     (void)g_network.snapshot(out);
 }
 
+/**
+ * @brief Read the host-only watering-loop run state (T11).
+ */
 void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out)
 {
     std::memset(out, 0, sizeof(*out));
@@ -1998,6 +2095,10 @@ void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out)
     }
 }
 
+/**
+ * @brief Mutate the first PC's pump and propagate the topology.
+ *             pump with multiple PCs or an unsupported watering configuration.
+ */
 bool irr_sim_api_world_set_pump(bool run)
 {
     if (g_topo.pcs.empty() || (run && (g_topo.pcs.size() != 1 ||
@@ -2009,6 +2110,11 @@ bool irr_sim_api_world_set_pump(bool run)
     return true;
 }
 
+/**
+ * @brief Mutate the first PC's valve and propagate the topology.
+ *                  no PC, or when opening with multiple PCs or an unsupported
+ *                  configuration.
+ */
 bool irr_sim_api_world_set_valve(uint8_t valve_id, bool open)
 {
     if (g_topo.pcs.empty() || valve_id == 0u || (open &&
@@ -2024,6 +2130,9 @@ bool irr_sim_api_world_set_valve(uint8_t valve_id, bool open)
     return true;
 }
 
+/**
+ * @brief Set a PSU power line state (D3/D4/D15).
+ */
 bool irr_sim_api_world_set_power(uint8_t line, bool on)
 {
     if (line == 0u) {
@@ -2036,12 +2145,18 @@ bool irr_sim_api_world_set_power(uint8_t line, bool on)
     return true;
 }
 
+/**
+ * @brief Signal ready-for-power-off (D3/D4/D15).
+ */
 bool irr_sim_api_world_poweroff(void)
 {
     g_power.ready_for_power_off = true;
     return true;
 }
 
+/**
+ * @brief Select the active pump (D3/D4/D15).
+ */
 bool irr_sim_api_world_set_pump_select(uint8_t select)
 {
     if (select > 2u || g_topo.pcs.empty()) {
@@ -2052,6 +2167,11 @@ bool irr_sim_api_world_set_pump_select(uint8_t select)
     return true;
 }
 
+/**
+ * @brief Reset simulator statistics (D3/D4/D15).
+ *
+ * @note Valve counters live in the WC config store, not the simulator.
+ */
 bool irr_sim_api_world_reset_stats(uint32_t scope)
 {
     if (scope > 3u) {
@@ -2063,6 +2183,11 @@ bool irr_sim_api_world_reset_stats(uint32_t scope)
     return true;
 }
 
+/**
+ * @brief Issue a manual watering command.
+ *
+ * @note START requires a supported, fully-synced configuration.
+ */
 bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume_ul)
 {
     if (g_watering == nullptr || g_watering->loop == nullptr) {
@@ -2107,6 +2232,12 @@ bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume
                                            (irr_time_us)g_sim.now_us);
 }
 
+/**
+ * @brief Apply a zone mutation command.
+ *             invalid target.
+ *
+ * @note On success the topology is propagated and the RS-485 network is resynced.
+ */
 bool irr_sim_api_world_zone_cmd(const irr_wc_zone_cmd_t *cmd)
 {
     if (cmd == nullptr || wateringOwnerMustBePreserved()) {
@@ -2189,6 +2320,11 @@ bool irr_sim_api_world_zone_cmd(const irr_wc_zone_cmd_t *cmd)
     return true;
 }
 
+/**
+ * @brief Read bucketed per-device/sensor telemetry history (D7).
+ *
+ * @note Buckets the simulator's rolling sensor ring over [start, end).
+ */
 void irr_sim_api_world_read_sensor_history(const char *device, const char *sensor,
                                            int64_t start, int64_t end,
                                            uint32_t bucket_sec,

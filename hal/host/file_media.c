@@ -1,3 +1,8 @@
+/**
+ * @file file_media.c
+ * @brief Implementation of the file-backed host media (see file_media.h).
+ */
+
 #define _GNU_SOURCE 1
 #include "hal/host/file_media.h"
 
@@ -10,6 +15,9 @@
 #define IRR_FILE_TMP_SUFFIX ".tmp"
 #define IRR_FILE_PATH_MAX 1024
 
+/**
+ * @brief Bind a media region to a backing file path.
+ */
 void irr_file_media_init(irr_file_media_t *fm, irr_media_t *media,
                          const char *path)
 {
@@ -17,7 +25,13 @@ void irr_file_media_init(irr_file_media_t *fm, irr_media_t *media,
     fm->path = path;
 }
 
-/* Best-effort directory sync so an atomic rename is durable. */
+/**
+ * @brief Best-effort sync of the directory containing @p path.
+ *
+ * Makes an atomic rename durable; failures are ignored.
+ *
+ * @param path  File whose parent directory should be synced.
+ */
 static void fsync_parent_dir(const char *path)
 {
     char dir[IRR_FILE_PATH_MAX];
@@ -41,6 +55,13 @@ static void fsync_parent_dir(const char *path)
     }
 }
 
+/**
+ * @brief Load the backing file into @c media->backing.
+ *
+ * @note Reads through a temporary buffer and publishes only a complete,
+ *       size-correct image, so a short file never partially overwrites the live
+ *       backing (F19).
+ */
 int irr_file_media_load(irr_file_media_t *fm)
 {
     FILE *f;
@@ -77,6 +98,13 @@ int irr_file_media_load(irr_file_media_t *fm)
     return 0;
 }
 
+/**
+ * @brief Save @c media->backing to the backing file.
+ *
+ * @note Writes a sibling temp file, fsyncs it, renames it atomically over the
+ *       target and syncs the parent directory, so a crash never leaves a
+ *       truncated live image (F19).
+ */
 int irr_file_media_save(irr_file_media_t *fm)
 {
     FILE *f;

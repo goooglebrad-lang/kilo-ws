@@ -1,7 +1,15 @@
+/**
+ * @file environment.cpp
+ * @brief Implementation of the host-only pressure propagation pass.
+ */
+
 #include "sim/world/environment.h"
 
 namespace irr {
 
+/**
+ * @brief Recompute derived per-VC pressure for the whole topology.
+ */
 void SimEnvironment::propagate(SimTopology &topo)
 {
     for (PcState &pc : topo.pcs) {

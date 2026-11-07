@@ -1,6 +1,26 @@
-# SC053 — SD removed/full during logging: buffers stay bounded, previously
-# recorded essential events are retained, and the lost/partial write shows up
-# as a visible gap rather than fabricated data.
+# SC053 - Sd full gaps
+#
+# Summary: SD removed or full during logging: buffers stay bounded, previously
+# written history is retained, and the gap is visible.
+# Setup: fixture `default`, seed 77, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: hist.init (capacity_ul=4)
+#   at 10 ms: hist.append (channel=1, flags=3, ts_epoch=100, value=10)
+#   at 20 ms: hist.append (channel=1, flags=3, ts_epoch=101, value=20)
+#   at 30 ms: hist.append (channel=1, flags=3, ts_epoch=102, value=30)
+#   at 40 ms: hist.fault (field=tear_write_after, value=10)
+#   at 50 ms: hist.append (channel=1, flags=3, ts_epoch=103, value=40)
+#   at 60 ms: hist.recover
+#
+# Expectation:
+#   finally: hist.count eq 3
+#   finally: hist.gaps eq 1
+#   finally: hist.evicted eq 0
+#
+# Cross-reference: SC053; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC053
 config: default

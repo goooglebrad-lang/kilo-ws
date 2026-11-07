@@ -1,5 +1,26 @@
-# SC42 — Medium self-test: configured controllers pass; a missing device is
-# reported (Fail) and readiness is blocked.
+# SC042 - Medium self test
+#
+# Summary: Medium self-test: configured controllers pass; a missing device
+# is ...
+# Setup: fixture `default`, seed 56, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: boot.add (id=1, deadline_us=100000)
+#   at 0 ms: boot.add (id=2, dependency=1, deadline_us=100000)
+#   at 0 ms: boot.add (id=3, deadline_us=100000)
+#   at 0 ms: boot.start
+#   at 50 ms: boot.record (id=1, pass=1)
+#   at 50 ms: boot.record (id=2, pass=1)
+#   at 50 ms: boot.record (id=3, pass=0)
+#   at 100 ms: boot.finalize
+#
+# Expectation:
+#   finally: boot.ready eq 0
+#   finally: boot.fail_count eq 1
+#
+# Cross-reference: SC042; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC042
 config: default

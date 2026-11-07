@@ -1,5 +1,22 @@
-# SC81 — Intrusive test requested during an active run: BUSY response, then
-# explicit cancellation releases ownership (never PASS).
+# SC081 - Check busy cancel
+#
+# Summary: Intrusive test requested during an active run: BUSY response,
+# then ...
+# Setup: fixture `default`, seed 58, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: check.start (plan=1,2)
+#   at 50 ms: check.start (plan=1,2)
+#   at 100 ms: check.cancel
+#   at 150 ms: check.verify
+#
+# Expectation:
+#   finally: check.busy_rejected eq 1
+#   finally: check.status eq 4
+#
+# Cross-reference: SC081; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC081
 config: default

@@ -1,5 +1,24 @@
-# SC015 — Every-N-days recurrence anchored to a start: Jan 1 and Jan 4 fire,
-# Jan 2 does not.
+# SC015 - N days
+#
+# Summary: Every-N-days recurrence anchored to a start: Jan 1 and Jan 4
+# fire, ...
+# Setup: fixture `default`, seed 32, duration 200 ms.
+#
+# Stimulus:
+#   at 0 ms: sched.init (recur=n_days, n_days=3, anchor_epoch=1767225600,
+#     hour=6, minute=0, window_minutes=30)
+#   at 0 ms: clock.set (epoch=1767247800)
+#   at 50 ms: clock.set (epoch=1767334200)
+#   at 100 ms: clock.set (epoch=1767507000)
+#
+# Expectation:
+#   eventually_within: sched.due eq 1 (within 20 ms)
+#   eventually_within: sched.due eq 0 (within 80 ms)
+#   finally: sched.due eq 1
+#
+# Cross-reference: SC015; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC015
 config: default

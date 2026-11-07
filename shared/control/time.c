@@ -1,12 +1,23 @@
+/**
+ * @file time.c
+ * @brief Implementation of the two-clock time contract (see time.h).
+ */
+
 #include "shared/control/time.h"
 
 #include "shared/control/units.h"
 
+/**
+ * @brief Saturating monotonic addition.
+ */
 irr_time_us irr_time_add_us(irr_time_us base, int64_t delta_us)
 {
     return irr_sat_add_i64(base, delta_us);
 }
 
+/**
+ * @brief Non-negative saturating duration between two instants.
+ */
 irr_time_us irr_time_between(irr_time_us start, irr_time_us end)
 {
     if (end <= start) {
@@ -15,6 +26,9 @@ irr_time_us irr_time_between(irr_time_us start, irr_time_us end)
     return irr_sat_sub_i64(end, start);
 }
 
+/**
+ * @brief Compare two monotonic instants.
+ */
 int irr_time_compare(irr_time_us a, irr_time_us b)
 {
     if (a < b) {
@@ -26,6 +40,9 @@ int irr_time_compare(irr_time_us a, irr_time_us b)
     return 0;
 }
 
+/**
+ * @brief Test whether a deadline has been reached.
+ */
 bool irr_time_is_due(irr_time_us deadline, irr_time_us now)
 {
     return deadline <= now;

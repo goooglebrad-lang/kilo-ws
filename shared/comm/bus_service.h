@@ -1,11 +1,12 @@
 #ifndef IRR_SHARED_COMM_BUS_SERVICE_H
 #define IRR_SHARED_COMM_BUS_SERVICE_H
 
-/*
- * Portable master-side bus service: one outstanding unicast transaction with
- * explicit class priority, bounded waits and pre-transmission send retries,
- * response turnaround, and exact destination/source/session/sequence/type
- * correlation.
+/**
+ * @file bus_service.h
+ * @brief Portable master-side bus service: one outstanding unicast transaction
+ *        with explicit class priority, bounded waits and pre-transmission send
+ *        retries, response turnaround, and exact
+ *        destination/source/session/sequence/type correlation.
  *
  * SAFETY requests cancel an outstanding lower-class transaction and all older
  * queued CONTROL/POLL requests. The service refuses such a cancellation unless
@@ -55,170 +56,248 @@
 extern "C" {
 #endif
 
+/** @brief Fixed request queue depth. */
 #define IRR_BUS_SERVICE_QUEUE_DEPTH 8u
+/** @brief Hard cap on pre-transmission send retries. */
 #define IRR_BUS_SERVICE_MAX_SEND_RETRY_LIMIT 3u
+/** @brief Maximum bounded wait (60 seconds). */
 #define IRR_BUS_SERVICE_MAX_WAIT_US 60000000
+/** @brief Default response timeout. */
 #define IRR_BUS_SERVICE_DEFAULT_RESPONSE_TIMEOUT_US 500000
+/** @brief Default send timeout. */
 #define IRR_BUS_SERVICE_DEFAULT_SEND_TIMEOUT_US 500000
+/** @brief Default post-transmit turnaround. */
 #define IRR_BUS_SERVICE_DEFAULT_TURNAROUND_US 1000
+/** @brief Default backoff between send attempts. */
 #define IRR_BUS_SERVICE_DEFAULT_SEND_BACKOFF_US 1000
+/** @brief Default partial-RX grace period. */
 #define IRR_BUS_SERVICE_DEFAULT_RX_GRACE_US 1000
+/** @brief Default send-retry limit. */
 #define IRR_BUS_SERVICE_DEFAULT_SEND_RETRY_LIMIT 2u
 
+/** @brief Request priority class (a lower value preempts). */
 typedef enum {
-    IRR_BUS_CLASS_SAFETY = 0,
-    IRR_BUS_CLASS_CONTROL = 1,
-    IRR_BUS_CLASS_POLL = 2
+    IRR_BUS_CLASS_SAFETY = 0,  /**< Safety traffic; preempts lower classes. */
+    IRR_BUS_CLASS_CONTROL = 1, /**< Actuation control traffic. */
+    IRR_BUS_CLASS_POLL = 2     /**< Status polling traffic. */
 } irr_bus_class_t;
 
+/** @brief Request submission result. */
 typedef enum {
-    IRR_BUS_SUBMIT_OK = 0,
-    IRR_BUS_SUBMIT_INVALID = 1,
-    IRR_BUS_SUBMIT_FULL = 2,
-    IRR_BUS_SUBMIT_NO_NOTIFIER = 3,
-    IRR_BUS_SUBMIT_FAULT = 4
+    IRR_BUS_SUBMIT_OK = 0,        /**< Request queued. */
+    IRR_BUS_SUBMIT_INVALID = 1,   /**< Invalid request. */
+    IRR_BUS_SUBMIT_FULL = 2,      /**< Queue is full. */
+    IRR_BUS_SUBMIT_NO_NOTIFIER = 3, /**< Safety preemption has no notifier. */
+    IRR_BUS_SUBMIT_FAULT = 4      /**< Service latched a bus fault. */
 } irr_bus_submit_result_t;
 
+/** @brief Completion event kind. */
 typedef enum {
-    IRR_BUS_EVENT_NONE = 0,
-    IRR_BUS_EVENT_COMPLETE = 1,
-    IRR_BUS_EVENT_TIMEOUT = 2,
-    IRR_BUS_EVENT_SEND_FAILED = 3,    /* provably not transmitted */
-    IRR_BUS_EVENT_SEND_UNCERTAIN = 4, /* partial or unobserved completion */
-    IRR_BUS_EVENT_CANCELLED = 5,
-    IRR_BUS_EVENT_BUS_FAULT = 6
+    IRR_BUS_EVENT_NONE = 0,          /**< No event. */
+    IRR_BUS_EVENT_COMPLETE = 1,      /**< Transaction completed. */
+    IRR_BUS_EVENT_TIMEOUT = 2,       /**< Response timeout. */
+    IRR_BUS_EVENT_SEND_FAILED = 3,   /**< Provably not transmitted. */
+    IRR_BUS_EVENT_SEND_UNCERTAIN = 4,/**< Partial or unobserved completion. */
+    IRR_BUS_EVENT_CANCELLED = 5,     /**< Cancelled by preemption. */
+    IRR_BUS_EVENT_BUS_FAULT = 6      /**< Bus fault latched. */
 } irr_bus_event_t;
 
+/** @brief Why a transaction was cancelled. */
 typedef enum {
-    IRR_BUS_CANCEL_NONE = 0,
-    IRR_BUS_CANCEL_PREEMPTED = 1,
-    IRR_BUS_CANCEL_SAFETY_PURGE = 2,
-    IRR_BUS_CANCEL_BUS_FAULT = 3
+    IRR_BUS_CANCEL_NONE = 0,       /**< Not cancelled. */
+    IRR_BUS_CANCEL_PREEMPTED = 1,  /**< Preempted by a higher class. */
+    IRR_BUS_CANCEL_SAFETY_PURGE = 2, /**< Purged by a safety request. */
+    IRR_BUS_CANCEL_BUS_FAULT = 3   /**< Bus fault. */
 } irr_bus_cancel_reason_t;
 
+/** @brief Latched bus-fault cause. */
 typedef enum {
-    IRR_BUS_FAULT_NONE = 0,
-    IRR_BUS_FAULT_TX_SETTLE_TIMEOUT = 1
+    IRR_BUS_FAULT_NONE = 0,            /**< No fault. */
+    IRR_BUS_FAULT_TX_SETTLE_TIMEOUT = 1 /**< TX never observed settling. */
 } irr_bus_fault_reason_t;
 
+/** @brief Transaction state machine states. */
 typedef enum {
-    IRR_BUS_TXN_IDLE = 0,
-    IRR_BUS_TXN_WAIT_SEND = 1,
-    IRR_BUS_TXN_WAIT_TX_COMPLETE = 2,
-    IRR_BUS_TXN_WAIT_RESPONSE = 3
+    IRR_BUS_TXN_IDLE = 0,          /**< No active transaction. */
+    IRR_BUS_TXN_WAIT_SEND = 1,     /**< Waiting for the next send attempt. */
+    IRR_BUS_TXN_WAIT_TX_COMPLETE = 2, /**< Waiting for TX to settle. */
+    IRR_BUS_TXN_WAIT_RESPONSE = 3  /**< Waiting for a response. */
 } irr_bus_txn_state_t;
 
+/** @brief Bus service timing and retry configuration. */
 typedef struct {
-    irr_time_us response_timeout_us;
-    irr_time_us send_timeout_us;
-    irr_time_us turnaround_us;
-    irr_time_us send_backoff_us;
-    irr_time_us rx_grace_us;
-    uint32_t send_retry_limit;
+    irr_time_us response_timeout_us; /**< Response timeout. */
+    irr_time_us send_timeout_us;     /**< Send settle timeout. */
+    irr_time_us turnaround_us;       /**< Post-transmit turnaround. */
+    irr_time_us send_backoff_us;     /**< Backoff between send attempts. */
+    irr_time_us rx_grace_us;         /**< Partial-RX grace period. */
+    uint32_t send_retry_limit;       /**< Maximum send retries. */
 } irr_bus_service_config_t;
 
+/** @brief One queued bus request. */
 typedef struct {
-    irr_bus_class_t cls;
-    irr_link_addr_t dst;
-    irr_msg_t msg;
-    irr_msg_type_t expected_type;
-    uint32_t tag;
+    irr_bus_class_t cls;         /**< Priority class. */
+    irr_link_addr_t dst;         /**< Destination address. */
+    irr_msg_t msg;               /**< Request message. */
+    irr_msg_type_t expected_type;/**< Expected response type. */
+    uint32_t tag;                /**< Caller correlation tag. */
 } irr_bus_request_t;
 
+/** @brief Completed transaction report. */
 typedef struct {
-    irr_bus_event_t event;
-    irr_bus_cancel_reason_t cancel_reason;
-    irr_bus_fault_reason_t fault_reason;
-    irr_bus_class_t cls;
-    irr_link_addr_t dst;
-    irr_msg_type_t request_type;
-    irr_msg_type_t expected_type;
-    uint16_t session;
-    uint16_t seq;
-    uint32_t attempts;
-    uint32_t tag;
-    bool has_response;
-    irr_msg_t response;
+    irr_bus_event_t event;             /**< Completion event. */
+    irr_bus_cancel_reason_t cancel_reason; /**< Cancellation reason. */
+    irr_bus_fault_reason_t fault_reason;   /**< Fault reason. */
+    irr_bus_class_t cls;               /**< Request class. */
+    irr_link_addr_t dst;               /**< Destination address. */
+    irr_msg_type_t request_type;       /**< Request message type. */
+    irr_msg_type_t expected_type;      /**< Expected response type. */
+    uint16_t session;                  /**< Request session token. */
+    uint16_t seq;                      /**< Request sequence token. */
+    uint32_t attempts;                 /**< Send attempts made. */
+    uint32_t tag;                      /**< Caller correlation tag. */
+    bool has_response;                 /**< A response is present. */
+    irr_msg_t response;                /**< Accepted response. */
 } irr_bus_completion_t;
 
+/**
+ * @brief Cancellation notifier callback.
+ * @param ctx         Caller context.
+ * @param completion  Description of the cancelled transaction.
+ */
 typedef void (*irr_bus_cancel_fn)(void *ctx,
                                   const irr_bus_completion_t *completion);
 
+/** @brief The single in-flight transaction. */
 typedef struct {
-    irr_bus_request_t request;
-    irr_bus_txn_state_t state;
-    uint16_t token_session;
-    uint16_t token_seq;
-    bool token_valid;
-    bool tx_in_flight;
-    irr_time_us next_send_us;
-    irr_time_us wait_deadline_us;
-    irr_time_us tx_complete_us;
-    irr_time_us grace_deadline_us;
-    uint32_t attempts;
-    uint32_t send_failures;
+    irr_bus_request_t request;    /**< Active request. */
+    irr_bus_txn_state_t state;    /**< Transaction state. */
+    uint16_t token_session;       /**< Assigned session token. */
+    uint16_t token_seq;           /**< Assigned sequence token. */
+    bool token_valid;             /**< A token is assigned. */
+    bool tx_in_flight;            /**< Transmit is in flight. */
+    irr_time_us next_send_us;     /**< Earliest next send attempt. */
+    irr_time_us wait_deadline_us; /**< Response deadline. */
+    irr_time_us tx_complete_us;   /**< Observed TX-complete instant. */
+    irr_time_us grace_deadline_us;/**< Partial-RX grace deadline. */
+    uint32_t attempts;            /**< Send attempts made. */
+    uint32_t send_failures;       /**< Failed send attempts. */
 } irr_bus_active_t;
 
+/** @brief Bus service state. */
 typedef struct {
-    irr_master_t *master;
-    irr_bus_service_config_t config;
-    irr_bus_cancel_fn on_cancel;
-    void *on_cancel_ctx;
+    irr_master_t *master;            /**< Master runtime. */
+    irr_bus_service_config_t config; /**< Timing/retry configuration. */
+    irr_bus_cancel_fn on_cancel;     /**< Cancellation notifier. */
+    void *on_cancel_ctx;             /**< Notifier context. */
 
-    irr_bus_request_t queue[IRR_BUS_SERVICE_QUEUE_DEPTH];
-    uint8_t queue_count;
+    irr_bus_request_t queue[IRR_BUS_SERVICE_QUEUE_DEPTH]; /**< Request queue. */
+    uint8_t queue_count;             /**< Queued requests. */
 
-    irr_bus_active_t active;
-    irr_time_us not_before_us;
-    irr_time_us quiet_until_us;
-    irr_time_us tx_settle_deadline_us;
-    bool tx_settle_pending;
-    bool preempt_response_after_tx;
-    bool fault_latched;
-    irr_bus_fault_reason_t fault_reason;
+    irr_bus_active_t active;         /**< Active transaction. */
+    irr_time_us not_before_us;       /**< Earliest next activity. */
+    irr_time_us quiet_until_us;      /**< Bus quiet window end. */
+    irr_time_us tx_settle_deadline_us; /**< TX-settle deadline. */
+    bool tx_settle_pending;          /**< Waiting for TX to settle. */
+    bool preempt_response_after_tx;  /**< Preserve preempted response window. */
+    bool fault_latched;              /**< Bus fault latched. */
+    irr_bus_fault_reason_t fault_reason; /**< Fault cause. */
 
-    uint32_t submitted;
-    uint32_t completed;
-    uint32_t timeouts;
-    uint32_t send_failures;
-    uint32_t send_timeouts;
-    uint32_t responses_accepted;
-    uint32_t responses_rejected;
-    uint32_t responses_wrong_destination;
-    uint32_t responses_wrong_source;
-    uint32_t responses_wrong_token;
-    uint32_t responses_wrong_type;
-    uint32_t responses_early;
-    uint32_t responses_unsolicited;
-    uint32_t preempted;
-    uint32_t purged;
+    uint32_t submitted;              /**< Requests submitted. */
+    uint32_t completed;              /**< Transactions completed. */
+    uint32_t timeouts;               /**< Response timeouts. */
+    uint32_t send_failures;          /**< Send failures. */
+    uint32_t send_timeouts;          /**< Send-settle timeouts. */
+    uint32_t responses_accepted;     /**< Responses accepted. */
+    uint32_t responses_rejected;     /**< Responses rejected. */
+    uint32_t responses_wrong_destination; /**< Wrong-address responses. */
+    uint32_t responses_wrong_source; /**< Wrong-source responses. */
+    uint32_t responses_wrong_token;  /**< Wrong-token responses. */
+    uint32_t responses_wrong_type;   /**< Wrong-type responses. */
+    uint32_t responses_early;        /**< Early responses. */
+    uint32_t responses_unsolicited;  /**< Unsolicited responses. */
+    uint32_t preempted;              /**< Preempted transactions. */
+    uint32_t purged;                 /**< Purged queued requests. */
 } irr_bus_service_t;
 
+/**
+ * @brief Test whether a priority class is defined.
+ * @param cls  Class.
+ * @return     true when defined.
+ */
 bool irr_bus_class_valid(irr_bus_class_t cls);
 
+/**
+ * @brief Fill a configuration with the documented defaults.
+ * @param cfg  Configuration.
+ */
 void irr_bus_service_config_default(irr_bus_service_config_t *cfg);
 
+/**
+ * @brief Initialise a bus service.
+ * @param service  Service state.
+ * @param master   Master runtime.
+ * @param cfg      Configuration, or NULL for defaults.
+ */
 void irr_bus_service_init(irr_bus_service_t *service, irr_master_t *master,
                           const irr_bus_service_config_t *cfg);
 
-/* Install the cancellation notifier. Without one, a SAFETY request that would
- * cancel active or queued work fails closed with NO_NOTIFIER and changes no
- * state. */
+/**
+ * @brief Install the cancellation notifier.
+ *
+ * Without one, a SAFETY request that would cancel active or queued work fails
+ * closed with NO_NOTIFIER and changes no state.
+ *
+ * @param service  Service state.
+ * @param fn       Notifier callback, or NULL to clear.
+ * @param ctx      Context passed to @p fn.
+ */
 void irr_bus_service_set_cancel_notifier(irr_bus_service_t *service,
                                          irr_bus_cancel_fn fn, void *ctx);
 
+/**
+ * @brief Submit a request.
+ * @param service  Service state.
+ * @param request  Request.
+ * @return         Submission result.
+ */
 irr_bus_submit_result_t irr_bus_service_submit(irr_bus_service_t *service,
                                                const irr_bus_request_t *request);
 
-/* Advance RX, timeout and transmit state. Buffered RX is processed first.
- * Returns at most one completion per call; `out` is filled when an event is
- * returned. */
+/**
+ * @brief Advance RX, timeout and transmit state.
+ *
+ * Buffered RX is processed first. Returns at most one completion per call;
+ * @p out is filled when an event is returned.
+ *
+ * @param service  Service state.
+ * @param now_us   Current monotonic instant.
+ * @param out      Receives the completion.
+ * @return         Completion event, or @ref IRR_BUS_EVENT_NONE.
+ */
 irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
                                      irr_time_us now_us,
                                      irr_bus_completion_t *out);
 
+/**
+ * @brief Test whether no transaction is active and the queue is empty.
+ * @param service  Service state.
+ * @return         true when idle.
+ */
 bool irr_bus_service_idle(const irr_bus_service_t *service);
+
+/**
+ * @brief Number of queued requests.
+ * @param service  Service state.
+ * @return         Queued request count.
+ */
 uint8_t irr_bus_service_queued(const irr_bus_service_t *service);
+
+/**
+ * @brief Test whether a bus fault is latched.
+ * @param service  Service state.
+ * @return         true when faulted.
+ */
 bool irr_bus_service_faulted(const irr_bus_service_t *service);
 
 #ifdef __cplusplus

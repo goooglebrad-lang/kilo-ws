@@ -1,4 +1,21 @@
-# SC036 — PRESS1/PRESS2 disagreement > 5% full scale trips the integrity fault.
+# SC036 - Pressure disagreement
+#
+# Summary: PRESS1/PRESS2 disagreement > 5% full scale trips the integrity
+# fault.
+# Setup: fixture `default`, seed 7, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=10000, deadline_us=60000000,
+#     permit_us=60000000)
+#   at 1600 ms: set (signal=pressure_in_pa, value=300000)
+#   at 1600 ms: set (signal=pressure_out_pa, value=250000)
+#
+# Expectation:
+#   eventually_within: pc.fault eq 2 (within 10000 ms)
+#
+# Cross-reference: SC036; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC036
 config: default

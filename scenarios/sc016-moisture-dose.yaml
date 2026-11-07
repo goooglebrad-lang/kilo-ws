@@ -1,4 +1,24 @@
-# SC016 — Moisture below threshold inside the window: one bounded dose.
+# SC016 - Moisture dose
+#
+# Summary: Moisture below threshold inside the window: one bounded dose.
+# Setup: fixture `default`, seed 36, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: moist.init (volume_ul=5000, daily_cap_ul=15000,
+#     max_sample_age_us=1000000, campaign_cap_ul=15000, max_campaign_doses=3,
+#     dry_threshold=300, wet_threshold=600, soak_minutes=30)
+#   at 0 ms: moist.window (window=1)
+#   at 0 ms: moist.reading (reading=100, quality=2)
+#   at 0 ms: clock.set (epoch=0)
+#   at 50 ms: moist.record
+#
+# Expectation:
+#   eventually_within: moist.dose_now eq 1 (within 20 ms)
+#   finally: moist.reserved_ul eq 5000
+#
+# Cross-reference: SC016; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC016
 config: default

@@ -1,5 +1,23 @@
-# SC009 — Duplicate stored address: a duplicate serial is rejected and the
-# device is reassigned a fresh serial/address before arming.
+# SC009 - Duplicate address reassign
+#
+# Summary: A duplicate serial with a conflicting stored address is rejected and the
+# remaining topology stays valid.
+# Setup: fixture `default`, seed 83, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: comm.add (serial=1, role=1, address=16)
+#   at 0 ms: comm.add (serial=1, role=1, address=17)
+#   at 10 ms: comm.add (serial=2, role=1, address=17)
+#   at 20 ms: comm.validate
+#
+# Expectation:
+#   eventually_within: comm.result eq 0 (within 10 ms)
+#   finally: comm.count eq 2
+#   finally: comm.topology_valid eq 1
+#
+# Cross-reference: SC009; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC009
 config: default

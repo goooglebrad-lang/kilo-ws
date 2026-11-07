@@ -1,20 +1,40 @@
+/**
+ * @file journal.c
+ * @brief Implementation of the bounded append-only journal (see journal.h).
+ */
+
 #include "shared/control/journal.h"
 
 #include <string.h>
 
 #include "shared/comm/crc24.h"
 
+/**
+ * @brief Store a little-endian 16-bit value.
+ * @param p  Destination.
+ * @param v  Value.
+ */
 static void put_u16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
     p[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
+/**
+ * @brief Load a little-endian 16-bit value.
+ * @param p  Source.
+ * @return   Value.
+ */
 static uint16_t get_u16(const uint8_t *p)
 {
     return (uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8);
 }
 
+/**
+ * @brief Store a little-endian 64-bit value.
+ * @param p  Destination.
+ * @param v  Value.
+ */
 static void put_u64(uint8_t *p, uint64_t v)
 {
     for (int i = 0; i < 8; i++) {
@@ -22,6 +42,11 @@ static void put_u64(uint8_t *p, uint64_t v)
     }
 }
 
+/**
+ * @brief Load a little-endian 64-bit value.
+ * @param p  Source.
+ * @return   Value.
+ */
 static uint64_t get_u64(const uint8_t *p)
 {
     uint64_t v = 0;
@@ -31,6 +56,12 @@ static uint64_t get_u64(const uint8_t *p)
     return v;
 }
 
+/**
+ * @brief Test whether a byte range is fully erased (0xFF).
+ * @param p  Bytes.
+ * @param n  Byte count.
+ * @return   true when every byte is 0xFF.
+ */
 static bool slot_is_erased(const uint8_t *p, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
@@ -41,6 +72,7 @@ static bool slot_is_erased(const uint8_t *p, uint32_t n)
     return true;
 }
 
+/** @brief Encode one framed record (header, payload, CRC-24). */
 uint32_t irr_journal_encode(uint8_t *out, uint32_t out_cap, uint64_t seq,
                             uint8_t kind, const uint8_t *payload,
                             uint8_t payload_len)
@@ -68,6 +100,7 @@ uint32_t irr_journal_encode(uint8_t *out, uint32_t out_cap, uint64_t seq,
     return total;
 }
 
+/** @brief Decode and CRC-check one framed record. */
 uint32_t irr_journal_decode(const uint8_t *in, uint32_t in_cap, uint64_t *seq,
                             uint8_t *kind, uint8_t *payload,
                             uint8_t *payload_len)
@@ -109,6 +142,7 @@ uint32_t irr_journal_decode(const uint8_t *in, uint32_t in_cap, uint64_t *seq,
     return total;
 }
 
+/** @brief Bind a journal to a media region (recovery still required). */
 void irr_journal_init(irr_journal_t *j, irr_media_t *media, uint32_t base_off,
                       uint32_t region_size)
 {
@@ -126,6 +160,11 @@ void irr_journal_init(irr_journal_t *j, irr_media_t *media, uint32_t base_off,
     j->status = IRR_JOURNAL_ERR_NOT_RECOVERED;
 }
 
+/**
+ * @brief Test whether the configured region is inside byte-erasable media.
+ * @param j  Journal instance.
+ * @return   true when the region is valid.
+ */
 static bool valid_region(const irr_journal_t *j)
 {
     return j != NULL && j->media != NULL && j->media->erase_size == 1u &&
@@ -134,6 +173,7 @@ static bool valid_region(const irr_journal_t *j)
            j->base_off <= j->media->size - j->region_size;
 }
 
+/** @brief Sync pending writes, then scan and retain a valid ordered prefix. */
 uint32_t irr_journal_recover(irr_journal_t *j)
 {
     if (j == NULL) {
@@ -191,6 +231,7 @@ uint32_t irr_journal_recover(irr_journal_t *j)
     return j->count;
 }
 
+/** @brief Append a record with write, sync and read-back verification. */
 uint64_t irr_journal_append(irr_journal_t *j, uint8_t kind,
                             const uint8_t *payload, uint8_t payload_len)
 {
@@ -251,6 +292,7 @@ uint64_t irr_journal_append(irr_journal_t *j, uint8_t kind,
     return seq;
 }
 
+/** @brief Target self-check: append two records and recover them. */
 int irr_journal_selfcheck(void)
 {
     static uint8_t backing[512];

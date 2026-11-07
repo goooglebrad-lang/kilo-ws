@@ -1,10 +1,11 @@
 #ifndef IRR_HAL_MCU_LINK_EXERCISE_H
 #define IRR_HAL_MCU_LINK_EXERCISE_H
 
-/*
- * Link-layer self-check exercised by the target skeletons so the link frame
- * codec and supervisor are actually linked and measured in the resource
- * reports.
+/**
+ * @file link_exercise.h
+ * @brief Link-layer self-check exercised by the target skeletons so the link
+ *        frame codec and supervisor are actually linked and measured in the
+ *        resource reports.
  */
 
 #include <stddef.h>
@@ -12,6 +13,14 @@
 
 #include "shared/comm/link.h"
 
+/**
+ * @brief Exercise the message codec, the link frame codec, the link supervisor
+ *        and the lease counter.
+ *
+ * @return 0 on success; a non-zero value identifies the failing step (1 pack
+ *         message, 2 pack frame, 3 unpack frame, 4 compare sequence, 5 link
+ *         request, 6 link accept, 7 lease renew).
+ */
 static int irr_link_selfcheck(void)
 {
     irr_msg_t msg;

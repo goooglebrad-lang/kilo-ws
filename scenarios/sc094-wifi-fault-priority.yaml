@@ -1,6 +1,24 @@
-# SC094 — WiFi credentials change with local buttons: local operation stays
-# safe — a physical fault during provisioning still inhibits actuation and
-# takes LED priority over the provisioning pattern.
+# SC094 - Wifi fault priority
+#
+# Summary: A WiFi credential change while disconnected and a fault present:
+# provisioning and the fault are both retained and the UI stays inhibited.
+# Setup: fixture `default`, seed 88, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: ui.init
+#   at 0 ms: ui.set (field=provisioning, value=1)
+#   at 0 ms: ui.set (field=wifi_connected, value=0)
+#   at 10 ms: ui.fault (value=1)
+#
+# Expectation:
+#   finally: ui.fault eq 1
+#   finally: ui.provisioning eq 1
+#   finally: ui.inhibited eq 1
+#   finally: ui.led eq 2
+#
+# Cross-reference: SC094; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC094
 config: default

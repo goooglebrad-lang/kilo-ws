@@ -1,3 +1,9 @@
+/**
+ * @file paged_file_media.c
+ * @brief Implementation of the bounded-memory file-backed media (see
+ *        paged_file_media.h).
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "hal/host/paged_file_media.h"
@@ -12,6 +18,10 @@
 #define PAGED_CHUNK_SIZE 512u
 #define PAGED_DIR_PATH_MAX 4096u
 
+/**
+ * @brief Reset an instance to the closed state with invalid media.
+ * @param p  Instance to invalidate.
+ */
 static void paged_invalidate(irr_paged_file_media_t *p)
 {
     p->fd = -1;
@@ -19,6 +29,14 @@ static void paged_invalidate(irr_paged_file_media_t *p)
     memset(&p->media, 0, sizeof(p->media));
 }
 
+/**
+ * @brief pread() that retries on EINTR.
+ * @param fd   Open descriptor.
+ * @param buf  Destination buffer.
+ * @param len  Byte count.
+ * @param off  File offset.
+ * @return     Bytes read, or a negative error.
+ */
 static ssize_t pread_retry(int fd, void *buf, size_t len, off_t off)
 {
     for (;;) {
@@ -30,6 +48,14 @@ static ssize_t pread_retry(int fd, void *buf, size_t len, off_t off)
     }
 }
 
+/**
+ * @brief pwrite() that retries on EINTR.
+ * @param fd   Open descriptor.
+ * @param buf  Source buffer.
+ * @param len  Byte count.
+ * @param off  File offset.
+ * @return     Bytes written, or a negative error.
+ */
 static ssize_t pwrite_retry(int fd, const void *buf, size_t len, off_t off)
 {
     for (;;) {
@@ -41,6 +67,11 @@ static ssize_t pwrite_retry(int fd, const void *buf, size_t len, off_t off)
     }
 }
 
+/**
+ * @brief fsync() that retries on EINTR.
+ * @param fd  Open descriptor.
+ * @return    0 on success, -1 on error.
+ */
 static int fsync_retry(int fd)
 {
     int r;
@@ -50,6 +81,16 @@ static int fsync_retry(int fd)
     return r;
 }
 
+/**
+ * @brief Fill a byte range with 0xFF in bounded chunks.
+ *
+ * Models the erased state without allocating a range-sized buffer.
+ *
+ * @param fd   Open descriptor.
+ * @param off  Starting offset.
+ * @param len  Byte count.
+ * @return     0 on success, -1 on short write or error.
+ */
 static int fill_ff(int fd, uint32_t off, uint32_t len)
 {
     uint8_t ff[PAGED_CHUNK_SIZE];
@@ -67,6 +108,14 @@ static int fill_ff(int fd, uint32_t off, uint32_t len)
     return 0;
 }
 
+/**
+ * @brief Sync the directory containing @p path.
+ *
+ * Makes a create/rename durable; retries EINTR.
+ *
+ * @param path  File whose parent directory should be synced.
+ * @return      0 on success, -1 on error.
+ */
 static int sync_parent_dir(const char *path)
 {
     char dir[PAGED_DIR_PATH_MAX];
@@ -102,6 +151,14 @@ static int sync_parent_dir(const char *path)
     return r == 0 ? 0 : -1;
 }
 
+/**
+ * @brief Media read callback backed by pread().
+ * @param ctx  @ref irr_paged_file_media_t instance.
+ * @param off  Byte offset.
+ * @param dst  Destination buffer.
+ * @param len  Byte count.
+ * @return     @ref IRR_MEDIA_OK or a media error.
+ */
 static int paged_read(void *ctx, uint32_t off, uint8_t *dst, uint32_t len)
 {
     irr_paged_file_media_t *p = (irr_paged_file_media_t *)ctx;
@@ -120,6 +177,14 @@ static int paged_read(void *ctx, uint32_t off, uint8_t *dst, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/**
+ * @brief Media write callback backed by pwrite().
+ * @param ctx  @ref irr_paged_file_media_t instance.
+ * @param off  Byte offset.
+ * @param src  Source buffer.
+ * @param len  Byte count.
+ * @return     @ref IRR_MEDIA_OK or a media error.
+ */
 static int paged_write(void *ctx, uint32_t off, const uint8_t *src, uint32_t len)
 {
     irr_paged_file_media_t *p = (irr_paged_file_media_t *)ctx;
@@ -138,6 +203,13 @@ static int paged_write(void *ctx, uint32_t off, const uint8_t *src, uint32_t len
     return IRR_MEDIA_OK;
 }
 
+/**
+ * @brief Media erase callback that fills the range with 0xFF.
+ * @param ctx  @ref irr_paged_file_media_t instance.
+ * @param off  Byte offset.
+ * @param len  Byte count.
+ * @return     @ref IRR_MEDIA_OK or a media error.
+ */
 static int paged_erase(void *ctx, uint32_t off, uint32_t len)
 {
     irr_paged_file_media_t *p = (irr_paged_file_media_t *)ctx;
@@ -154,6 +226,11 @@ static int paged_erase(void *ctx, uint32_t off, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/**
+ * @brief Media sync callback backed by fsync().
+ * @param ctx  @ref irr_paged_file_media_t instance.
+ * @return     @ref IRR_MEDIA_OK or a media error.
+ */
 static int paged_sync(void *ctx)
 {
     irr_paged_file_media_t *p = (irr_paged_file_media_t *)ctx;
@@ -164,6 +241,7 @@ static int paged_sync(void *ctx)
     return fsync_retry(p->fd) == 0 ? IRR_MEDIA_OK : IRR_MEDIA_ERR_FAULT;
 }
 
+/** @brief Backend operations table for the paged file media. */
 static const irr_media_ops_t PAGED_OPS = {
     paged_read,
     paged_write,
@@ -171,6 +249,9 @@ static const irr_media_ops_t PAGED_OPS = {
     paged_sync,
 };
 
+/**
+ * @brief Initialize an instance before its first open.
+ */
 void irr_paged_file_media_init(irr_paged_file_media_t *p)
 {
     if (p == NULL) {
@@ -180,6 +261,13 @@ void irr_paged_file_media_init(irr_paged_file_media_t *p)
     p->incarnation = 0;
 }
 
+/**
+ * @brief Open (or create) the backing file and publish the embedded media.
+ *                code.
+ *
+ * @note A rejected re-open leaves the existing open file and media untouched;
+ *       every other failure leaves @c fd == -1 and the media invalid.
+ */
 int irr_paged_file_media_open(irr_paged_file_media_t *p, const char *path,
                               uint32_t size, bool create)
 {
@@ -255,6 +343,9 @@ int irr_paged_file_media_open(irr_paged_file_media_t *p, const char *path,
     return IRR_PAGED_FILE_OK;
 }
 
+/**
+ * @brief Close the descriptor (if any) and invalidate the embedded media.
+ */
 void irr_paged_file_media_close(irr_paged_file_media_t *p)
 {
     if (p == NULL) {

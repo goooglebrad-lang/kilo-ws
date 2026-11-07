@@ -1,4 +1,6 @@
-/* Shared FreeRTOS configuration for STM32G0 target skeletons.
+/**
+ * @file FreeRTOSConfig.h
+ * @brief Shared FreeRTOS configuration for STM32G0 target skeletons.
  *
  * Values that differ per target (heap size, CPU clock) are supplied as compile
  * definitions and defaulted here so the header remains usable standalone.
@@ -45,7 +47,12 @@
 #define configTIMER_QUEUE_LENGTH 4
 #define configTIMER_TASK_STACK_DEPTH 128
 
-/* Cortex-M0+ NVIC priority configuration (2 implemented priority bits). */
+/**
+ * @brief Cortex-M0+ NVIC priority configuration (2 implemented priority bits).
+ *
+ * Unmasked priorities are shifted into the implemented high bits so the
+ * kernel sees the intended preemption levels.
+ */
 #define configPRIO_BITS 2
 #define configLIBRARY_LOWEST_INTERRUPT_PRIORITY 3
 #define configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY 1
@@ -61,6 +68,9 @@
 #define INCLUDE_vTaskDelayUntil 1
 #define INCLUDE_vTaskDelay 1
 
+/**
+ * @brief Trap a failed FreeRTOS assertion by disabling interrupts and spinning.
+ */
 #define configASSERT(x)             \
     if ((x) == 0) {                 \
         taskDISABLE_INTERRUPTS();   \

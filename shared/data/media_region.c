@@ -1,3 +1,8 @@
+/**
+ * @file media_region.c
+ * @brief Implementation of the borrowed verified-region view (see media_region.h).
+ */
+
 #include "media_region.h"
 
 #include <string.h>
@@ -11,17 +16,25 @@ static const irr_media_ops_t region_ops = {
     region_read, region_write, region_erase, region_sync
 };
 
+/** @brief Initialise a detached region view. */
 void irr_media_region_init(irr_media_region_t *r)
 {
     if (r != NULL) memset(r, 0, sizeof(*r));
 }
 
+/**
+ * @brief Compare two region descriptors.
+ * @param a  First descriptor.
+ * @param b  Second descriptor.
+ * @return   true when identical.
+ */
 static bool region_equal(const irr_layout_region_t *a, const irr_layout_region_t *b)
 {
     return a->id == b->id && a->flags == b->flags && a->offset == b->offset &&
            a->length == b->length && a->unit_size == b->unit_size;
 }
 
+/** @brief Test whether the view is bound, current and internally consistent. */
 bool irr_media_region_valid(const irr_media_region_t *r)
 {
     if (r == NULL || !r->bound || r->layout == NULL || r->parent == NULL ||
@@ -43,6 +56,7 @@ bool irr_media_region_valid(const irr_media_region_t *r)
            region_equal(&r->region, &current);
 }
 
+/** @brief Bind the view to a verified layout region. */
 int irr_media_region_bind(irr_media_region_t *r, const irr_layout_store_t *layout,
                            uint16_t region_id)
 {
@@ -81,6 +95,13 @@ int irr_media_region_bind(irr_media_region_t *r, const irr_layout_store_t *layou
     return IRR_MEDIA_OK;
 }
 
+/**
+ * @brief Validate the view and an access against the region bounds.
+ * @param r    Region view.
+ * @param off  Offset within the region.
+ * @param len  Byte count.
+ * @return     @ref IRR_MEDIA_OK or an error.
+ */
 static int check_view(irr_media_region_t *r, uint32_t off, uint32_t len)
 {
     if (!irr_media_region_valid(r)) return IRR_MEDIA_ERR_UNAVAILABLE;
@@ -89,6 +110,7 @@ static int check_view(irr_media_region_t *r, uint32_t off, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/** @brief Region backend read callback, translated to the parent media. */
 static int region_read(void *ctx, uint32_t off, uint8_t *dst, uint32_t len)
 {
     irr_media_region_t *r = ctx;
@@ -97,6 +119,7 @@ static int region_read(void *ctx, uint32_t off, uint8_t *dst, uint32_t len)
         irr_media_read(r->parent, r->region.offset + off, dst, len);
 }
 
+/** @brief Region backend write callback, translated to the parent media. */
 static int region_write(void *ctx, uint32_t off, const uint8_t *src, uint32_t len)
 {
     irr_media_region_t *r = ctx;
@@ -105,6 +128,7 @@ static int region_write(void *ctx, uint32_t off, const uint8_t *src, uint32_t le
         irr_media_write(r->parent, r->region.offset + off, src, len);
 }
 
+/** @brief Region backend erase callback, translated to the parent media. */
 static int region_erase(void *ctx, uint32_t off, uint32_t len)
 {
     irr_media_region_t *r = ctx;
@@ -113,6 +137,7 @@ static int region_erase(void *ctx, uint32_t off, uint32_t len)
         irr_media_erase(r->parent, r->region.offset + off, len);
 }
 
+/** @brief Region backend sync callback, translated to the parent media. */
 static int region_sync(void *ctx)
 {
     irr_media_region_t *r = ctx;
@@ -120,6 +145,7 @@ static int region_sync(void *ctx)
         irr_media_sync(r->parent);
 }
 
+/** @brief Invalidate the borrowed view without altering parent storage. */
 void irr_media_region_close(irr_media_region_t *r)
 {
     if (r != NULL) memset(r, 0, sizeof(*r));

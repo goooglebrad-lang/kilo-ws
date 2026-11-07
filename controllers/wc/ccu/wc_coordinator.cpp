@@ -1,3 +1,9 @@
+/**
+ * @file wc_coordinator.cpp
+ * @brief Implementation of the WC commissioning, supervision and delivery
+ *        sequencing classes.
+ */
+
 #include "controllers/wc/ccu/wc_coordinator.h"
 
 namespace irr {
@@ -7,6 +13,9 @@ namespace {
 
 /* Every ordinary PC stop is bound to the operation it terminates so a stale
  * frame cannot stop a newer delivery on the same outlet. */
+/**
+ * @brief Build an operation-bound PC-stop command.
+ */
 WcCommand stopPc(const DeliveryRequest &r)
 {
     WcCommand cmd{WcCmdKind::PcStop, r.pc_serial, 0};
@@ -14,6 +23,9 @@ WcCommand stopPc(const DeliveryRequest &r)
     return cmd;
 }
 
+/**
+ * @brief True when @p now lies within the request's monotonic window.
+ */
 bool withinWindow(const DeliveryRequest &r, irr_time_us now)
 {
     return now >= 0 && now != IRR_TIME_NEVER &&
@@ -21,6 +33,9 @@ bool withinWindow(const DeliveryRequest &r, irr_time_us now)
         (r.window_close_us == IRR_TIME_NEVER || now < r.window_close_us);
 }
 
+/**
+ * @brief Latest instant a delivery can finish, including stop/isolation.
+ */
 irr_time_us completionBound(const DeliveryRequest &r, irr_time_us now)
 {
     irr_time_us end = r.deadline > now ? r.deadline : now;
@@ -28,6 +43,9 @@ irr_time_us completionBound(const DeliveryRequest &r, irr_time_us now)
         (r.vc_serial == 0 ? 0 : WateringCoordinator::kVcCloseTimeoutUs));
 }
 
+/**
+ * @brief True when a request fits the remaining civil window.
+ */
 bool withinCivilWindow(const DeliveryRequest &r, int64_t epoch_s, irr_time_us now)
 {
     if (r.civil_close_epoch_s == 0) return true;
@@ -49,6 +67,9 @@ bool withinCivilWindow(const DeliveryRequest &r, int64_t epoch_s, irr_time_us no
 /* CommissioningCoordinator                                                    */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Add a device to the inventory.
+ */
 bool CommissioningCoordinator::addDevice(uint32_t serial, DeviceRole role,
                                          uint32_t address)
 {
@@ -67,6 +88,9 @@ bool CommissioningCoordinator::addDevice(uint32_t serial, DeviceRole role,
     return true;
 }
 
+/**
+ * @brief Bind a device serial to a destination.
+ */
 bool CommissioningCoordinator::bindDestination(uint32_t serial, int destination)
 {
     DeviceRecord *d = find(serial);
@@ -82,6 +106,9 @@ bool CommissioningCoordinator::bindDestination(uint32_t serial, int destination)
     return true;
 }
 
+/**
+ * @brief Publish an explicit commissioned zone identity.
+ */
 bool CommissioningCoordinator::bindZone(irr_zone_id_t zone_id, int destination,
                                          uint32_t pc_serial, uint32_t vc_serial,
                                          uint8_t physical_outlet)
@@ -110,6 +137,9 @@ bool CommissioningCoordinator::bindZone(irr_zone_id_t zone_id, int destination,
     return true;
 }
 
+/**
+ * @brief Find the zone binding for a destination.
+ */
 const ZoneBinding *CommissioningCoordinator::zoneForDestination(int destination) const
 {
     for (size_t i = 0; i < zone_count_; ++i)
@@ -117,6 +147,9 @@ const ZoneBinding *CommissioningCoordinator::zoneForDestination(int destination)
     return nullptr;
 }
 
+/**
+ * @brief Replace a device serial, preserving historical identity.
+ */
 bool CommissioningCoordinator::replaceDevice(uint32_t old_serial,
                                              uint32_t new_serial,
                                              uint32_t new_address)
@@ -161,6 +194,9 @@ bool CommissioningCoordinator::replaceDevice(uint32_t old_serial,
     return true;
 }
 
+/**
+ * @brief Set a device's configuration revision.
+ */
 bool CommissioningCoordinator::setRevision(uint32_t serial, uint32_t revision)
 {
     DeviceRecord *d = find(serial);
@@ -171,6 +207,9 @@ bool CommissioningCoordinator::setRevision(uint32_t serial, uint32_t revision)
     return true;
 }
 
+/**
+ * @brief Arm a device for actuation.
+ */
 bool CommissioningCoordinator::arm(uint32_t serial)
 {
     DeviceRecord *d = find(serial);
@@ -181,6 +220,9 @@ bool CommissioningCoordinator::arm(uint32_t serial)
     return true;
 }
 
+/**
+ * @brief Disarm a device.
+ */
 bool CommissioningCoordinator::disarm(uint32_t serial)
 {
     DeviceRecord *d = find(serial);
@@ -191,6 +233,9 @@ bool CommissioningCoordinator::disarm(uint32_t serial)
     return true;
 }
 
+/**
+ * @brief Validate the inventory topology.
+ */
 bool CommissioningCoordinator::validateTopology() const
 {
     for (size_t i = 0; i < count_; i++) {
@@ -209,6 +254,9 @@ bool CommissioningCoordinator::validateTopology() const
     return true;
 }
 
+/**
+ * @brief Find a device by serial.
+ */
 DeviceRecord *CommissioningCoordinator::find(uint32_t serial)
 {
     for (size_t i = 0; i < count_; i++) {
@@ -219,6 +267,9 @@ DeviceRecord *CommissioningCoordinator::find(uint32_t serial)
     return nullptr;
 }
 
+/**
+ * @brief Find a device by serial (const).
+ */
 const DeviceRecord *CommissioningCoordinator::find(uint32_t serial) const
 {
     for (size_t i = 0; i < count_; i++) {
@@ -229,6 +280,9 @@ const DeviceRecord *CommissioningCoordinator::find(uint32_t serial) const
     return nullptr;
 }
 
+/**
+ * @brief Find a device by destination.
+ */
 DeviceRecord *CommissioningCoordinator::findByDestination(int destination)
 {
     for (size_t i = 0; i < count_; i++) {
@@ -239,6 +293,9 @@ DeviceRecord *CommissioningCoordinator::findByDestination(int destination)
     return nullptr;
 }
 
+/**
+ * @brief Find a device by destination (const).
+ */
 const DeviceRecord *CommissioningCoordinator::findByDestination(int destination) const
 {
     for (size_t i = 0; i < count_; i++) {
@@ -249,11 +306,17 @@ const DeviceRecord *CommissioningCoordinator::findByDestination(int destination)
     return nullptr;
 }
 
+/**
+ * @brief Access a device by index.
+ */
 DeviceRecord *CommissioningCoordinator::at(size_t i)
 {
     return (i < count_) ? &devices_[i] : nullptr;
 }
 
+/**
+ * @brief Access a device by index (const).
+ */
 const DeviceRecord *CommissioningCoordinator::at(size_t i) const
 {
     return (i < count_) ? &devices_[i] : nullptr;
@@ -263,6 +326,9 @@ const DeviceRecord *CommissioningCoordinator::at(size_t i) const
 /* DeviceSupervisor                                                           */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Record link state for a device.
+ */
 void DeviceSupervisor::noteLink(uint32_t serial, bool up, irr_time_us now)
 {
     DeviceRecord *d = commissioning_.find(serial);
@@ -276,6 +342,9 @@ void DeviceSupervisor::noteLink(uint32_t serial, bool up, irr_time_us now)
     }
 }
 
+/**
+ * @brief Record pending-ACK state for a device.
+ */
 void DeviceSupervisor::markAckPending(uint32_t serial, bool pending, irr_time_us now)
 {
     DeviceRecord *d = commissioning_.find(serial);
@@ -288,6 +357,9 @@ void DeviceSupervisor::markAckPending(uint32_t serial, bool pending, irr_time_us
     }
 }
 
+/**
+ * @brief Record a confirmed lease expiry.
+ */
 void DeviceSupervisor::setLease(uint32_t serial, irr_time_us expiry_us)
 {
     DeviceRecord *d = commissioning_.find(serial);
@@ -297,12 +369,18 @@ void DeviceSupervisor::setLease(uint32_t serial, irr_time_us expiry_us)
     d->lease_expiry_us = expiry_us;
 }
 
+/**
+ * @brief True when the device link is up.
+ */
 bool DeviceSupervisor::reachable(uint32_t serial) const
 {
     const DeviceRecord *d = commissioning_.find(serial);
     return d != nullptr && !d->retired && d->link_up;
 }
 
+/**
+ * @brief True when the confirmed lease still holds.
+ */
 bool DeviceSupervisor::leaseHolds(uint32_t serial, irr_time_us now) const
 {
     const DeviceRecord *d = commissioning_.find(serial);
@@ -310,12 +388,18 @@ bool DeviceSupervisor::leaseHolds(uint32_t serial, irr_time_us now) const
         d->lease_expiry_us != IRR_TIME_NEVER && d->lease_expiry_us > now;
 }
 
+/**
+ * @brief True when an ACK is pending for the device.
+ */
 bool DeviceSupervisor::hasPendingAck(uint32_t serial) const
 {
     const DeviceRecord *d = commissioning_.find(serial);
     return d != nullptr && !d->retired && d->awaiting_ack;
 }
 
+/**
+ * @brief Check that the VC lease can cover the PC permit plus margins.
+ */
 bool DeviceSupervisor::permitAllowed(uint32_t vc_serial, irr_time_us pc_permit_us,
                                      irr_time_us margin_us, irr_time_us now) const
 {
@@ -330,6 +414,9 @@ bool DeviceSupervisor::permitAllowed(uint32_t vc_serial, irr_time_us pc_permit_u
            (d->lease_expiry_us - now) >= (pc_permit_us + margin_us);
 }
 
+/**
+ * @brief Report a reconnection; clears link uncertainty only.
+ */
 void DeviceSupervisor::reconcileReconnect(uint32_t serial, irr_time_us now)
 {
     DeviceRecord *d = commissioning_.find(serial);
@@ -345,12 +432,18 @@ void DeviceSupervisor::reconcileReconnect(uint32_t serial, irr_time_us now)
 /* WateringCoordinator                                                        */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Construct a sequencer over the given coordinators.
+ */
 WateringCoordinator::WateringCoordinator(CommissioningCoordinator &commissioning,
                                          DeviceSupervisor &supervisor)
     : commissioning_(commissioning), supervisor_(supervisor)
 {
 }
 
+/**
+ * @brief Legacy no-time admission form.
+ */
 bool WateringCoordinator::enqueue(const DeliveryRequest &request)
 {
     if (store_ != nullptr) {
@@ -359,6 +452,9 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request)
     return enqueue(request, 0);
 }
 
+/**
+ * @brief Admit and queue a delivery request.
+ */
 bool WateringCoordinator::enqueue(const DeliveryRequest &request,
                                   irr_time_us now_us, irr_operation_id_t *admitted_id)
 {
@@ -435,6 +531,9 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
     return true;
 }
 
+/**
+ * @brief Check necessary temporal capacity for a request.
+ */
 bool WateringCoordinator::windowFeasible(const DeliveryRequest &request,
                                          irr_time_us now, bool include_queue) const
 {
@@ -460,6 +559,9 @@ bool WateringCoordinator::windowFeasible(const DeliveryRequest &request,
            request.pc_permit_us <= request.deadline - start;
 }
 
+/**
+ * @brief True when the request matches its destination's zone binding.
+ */
 bool WateringCoordinator::bindingMatches(const DeliveryRequest &request) const
 {
     const ZoneBinding *z = commissioning_.zoneForDestination(request.destination);
@@ -475,6 +577,9 @@ bool WateringCoordinator::bindingMatches(const DeliveryRequest &request) const
          vc->destination == z->destination && supervisor_.reachable(vc->serial)));
 }
 
+/**
+ * @brief Initialize per-delivery state for a new active request.
+ */
 void WateringCoordinator::beginActive(const DeliveryRequest &request)
 {
     active_ = request;
@@ -493,6 +598,13 @@ void WateringCoordinator::beginActive(const DeliveryRequest &request)
     active_isolation_quality_ = (uint8_t)IRR_ISOLATION_NONE;
 }
 
+/**
+ * @brief Update the measured volume from feedback.
+ *
+ * Only explicitly valid readings count; absent or invalid feedback never
+ * erases an earlier observation.
+ *
+ */
 void WateringCoordinator::noteMeasuredVolume(const Feedback &fb)
 {
     /* Only an explicitly valid reading is a measurement. Missing, invalid or
@@ -512,6 +624,9 @@ void WateringCoordinator::noteMeasuredVolume(const Feedback &fb)
     }
 }
 
+/**
+ * @brief Record the first PC-stop request instant.
+ */
 void WateringCoordinator::notePcStopRequested(irr_time_us now)
 {
     if (pc_stop_requested_us_ == IRR_TIME_NEVER) {
@@ -519,6 +634,9 @@ void WateringCoordinator::notePcStopRequested(irr_time_us now)
     }
 }
 
+/**
+ * @brief True when the PC-stop wait window elapsed or the link is lost.
+ */
 bool WateringCoordinator::pcStopWaitExhausted(irr_time_us now) const
 {
     if (pc_stop_requested_us_ == IRR_TIME_NEVER) {
@@ -531,6 +649,9 @@ bool WateringCoordinator::pcStopWaitExhausted(irr_time_us now) const
            kPcTerminalTimeoutUs;
 }
 
+/**
+ * @brief Record the first VC-close request instant.
+ */
 void WateringCoordinator::noteVcCloseRequested(irr_time_us now)
 {
     if (vc_close_requested_us_ == IRR_TIME_NEVER) {
@@ -538,6 +659,9 @@ void WateringCoordinator::noteVcCloseRequested(irr_time_us now)
     }
 }
 
+/**
+ * @brief True when the VC-close wait window elapsed or the link is lost.
+ */
 bool WateringCoordinator::vcCloseWaitExhausted(irr_time_us now) const
 {
     if (vc_close_requested_us_ == IRR_TIME_NEVER) {
@@ -550,6 +674,9 @@ bool WateringCoordinator::vcCloseWaitExhausted(irr_time_us now) const
            kVcCloseTimeoutUs;
 }
 
+/**
+ * @brief Inhibit the active PC scope when the pump stop is unconfirmed.
+ */
 void WateringCoordinator::inhibitUnconfirmedStopScope()
 {
     if (active_.destination < 0 || active_.destination >= kMaxDestinations ||
@@ -562,6 +689,9 @@ void WateringCoordinator::inhibitUnconfirmedStopScope()
     inhibitDestination(active_.destination);
 }
 
+/**
+ * @brief Durably record a dispatch intent when a store is attached.
+ */
 bool WateringCoordinator::recordDispatchIntent(irr_operation_phase_t phase,
                                                irr_time_us now)
 {
@@ -581,6 +711,9 @@ bool WateringCoordinator::recordDispatchIntent(irr_operation_phase_t phase,
     return true;
 }
 
+/**
+ * @brief Durably record a terminal outcome.
+ */
 bool WateringCoordinator::recordTerminal(irr_operation_outcome_t outcome,
                                          irr_time_us now,
                                          uint8_t isolation_quality)
@@ -638,6 +771,9 @@ bool WateringCoordinator::recordTerminal(irr_operation_outcome_t outcome,
     return true;
 }
 
+/**
+ * @brief Durably finish a queued cancellation.
+ */
 bool WateringCoordinator::finishQueuedCancellation(const DeliveryRequest &r,
                                                    irr_time_us now)
 {
@@ -681,6 +817,9 @@ bool WateringCoordinator::finishQueuedCancellation(const DeliveryRequest &r,
     return true;
 }
 
+/**
+ * @brief Cancel all queued work.
+ */
 void WateringCoordinator::cancelQueued(irr_time_us now)
 {
     while (queue_count_ > 0) {
@@ -693,6 +832,9 @@ void WateringCoordinator::cancelQueued(irr_time_us now)
     }
 }
 
+/**
+ * @brief Cancel one queued operation by id.
+ */
 bool WateringCoordinator::cancelQueuedOperation(irr_operation_id_t id,
                                                 irr_time_us now)
 {
@@ -726,6 +868,10 @@ bool WateringCoordinator::cancelQueuedOperation(irr_operation_id_t id,
     return true;
 }
 
+/**
+ * @brief Stop the operation identified by @p id.
+ *                cancellation was committed.
+ */
 bool WateringCoordinator::stopOperation(irr_operation_id_t id,
                                         irr_time_us now_us)
 {
@@ -746,6 +892,9 @@ bool WateringCoordinator::stopOperation(irr_operation_id_t id,
     return cancelQueuedOperation(id, now_us);
 }
 
+/**
+ * @brief Enter the abort sequence for the active operation.
+ */
 void WateringCoordinator::abortActive()
 {
     if (phase_ == DeliveryPhase::Idle || phase_ == DeliveryPhase::Done ||
@@ -755,28 +904,43 @@ void WateringCoordinator::abortActive()
     phase_ = DeliveryPhase::Aborting;
 }
 
+/**
+ * @brief Safety-wide STOP_ALL: suspend the run and stop all work.
+ */
 void WateringCoordinator::abortAll(irr_time_us now)
 {
     irr_operation_store_suspend_run(store_);
     stopForSafety(now);
 }
 
+/**
+ * @brief Cancel queued work and abort the active operation.
+ */
 void WateringCoordinator::stopForSafety(irr_time_us now)
 {
     cancelQueued(now); /* cancel queued work so it cannot resume (F01) */
     abortActive();
 }
 
+/**
+ * @brief Legacy spelling of abortAll().
+ */
 void WateringCoordinator::abort(irr_time_us now)
 {
     abortAll(now);
 }
 
+/**
+ * @brief Report a device reconnection to the supervisor.
+ */
 void WateringCoordinator::reconcileReconnect(uint32_t serial, irr_time_us now)
 {
     supervisor_.reconcileReconnect(serial, now);
 }
 
+/**
+ * @brief Inhibit a destination and its shared hydraulic scope.
+ */
 void WateringCoordinator::inhibitDestination(int destination)
 {
     if (destination < 0 || destination >= kMaxDestinations) {
@@ -796,12 +960,18 @@ void WateringCoordinator::inhibitDestination(int destination)
     }
 }
 
+/**
+ * @brief True when a destination is inhibited.
+ */
 bool WateringCoordinator::isInhibited(int destination) const
 {
     return destination >= 0 && destination < kMaxDestinations &&
            inhibited_[destination];
 }
 
+/**
+ * @brief True when any inhibited destination belongs to @p pc_serial.
+ */
 bool WateringCoordinator::pcScopeInhibited(uint32_t pc_serial) const
 {
     if (pc_serial == 0u) {
@@ -815,6 +985,9 @@ bool WateringCoordinator::pcScopeInhibited(uint32_t pc_serial) const
     return false;
 }
 
+/**
+ * @brief Inhibit every destination (fail closed).
+ */
 void WateringCoordinator::inhibitAllDestinations()
 {
     for (int i = 0; i < kMaxDestinations; i++) {
@@ -822,6 +995,9 @@ void WateringCoordinator::inhibitAllDestinations()
     }
 }
 
+/**
+ * @brief Clear inhibition for one destination.
+ */
 void WateringCoordinator::clearInhibition(int destination)
 {
     if (destination >= 0 && destination < kMaxDestinations) {
@@ -829,6 +1005,9 @@ void WateringCoordinator::clearInhibition(int destination)
     }
 }
 
+/**
+ * @brief Volume accounted for a destination.
+ */
 uint64_t WateringCoordinator::volumeAccounted(int destination) const
 {
     if (destination < 0 || destination >= kMaxDestinations) {
@@ -837,11 +1016,17 @@ uint64_t WateringCoordinator::volumeAccounted(int destination) const
     return accounted_ul_[destination];
 }
 
+/**
+ * @brief Lease duration required for a delivery.
+ */
 irr_time_us WateringCoordinator::leaseFor(const DeliveryRequest &r)
 {
     return r.pc_permit_us + kStopMarginUs + kDriftMarginUs + kCommMarginUs;
 }
 
+/**
+ * @brief Build a VC-open command and record its lease.
+ */
 WcCommand WateringCoordinator::openVc(const DeliveryRequest &r, irr_time_us now)
 {
     irr_time_us lease = leaseFor(r);
@@ -849,6 +1034,9 @@ WcCommand WateringCoordinator::openVc(const DeliveryRequest &r, irr_time_us now)
     return WcCommand{WcCmdKind::VcOpen, r.vc_serial, lease};
 }
 
+/**
+ * @brief Advance one sequencing step.
+ */
 WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t civil_epoch_s)
 {
     const bool recovery_required = store_ != nullptr && irr_operation_store_recovery_required(store_);
@@ -1299,6 +1487,9 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
 /*
  * C bridge for the CCU target skeleton: exercises the coordinator so the linker
  * keeps it in the image and the S12 resource report measures a real footprint.
+ */
+/**
+ * @brief Target self-check: commissioning, supervision, and a first VC-open.
  */
 extern "C" int irr_wc_coordinator_selfcheck(void)
 {

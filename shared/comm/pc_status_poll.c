@@ -1,12 +1,27 @@
+/**
+ * @file pc_status_poll.c
+ * @brief Implementation of the bounded PC_STATUS poll scheduler (see
+ *        pc_status_poll.h).
+ */
+
 #include "shared/comm/pc_status_poll.h"
 
 #include <string.h>
 
+/**
+ * @brief Test whether a monotonic instant is usable.
+ * @param t  Instant.
+ * @return   true when non-negative and finite.
+ */
 static bool poll_time_valid(irr_time_us t)
 {
     return t >= 0 && t < IRR_TIME_NEVER;
 }
 
+/**
+ * @brief Increment a counter with saturation.
+ * @param counter  Counter to increment.
+ */
 static void poll_count(uint32_t *counter)
 {
     if (*counter != UINT32_MAX) {
@@ -14,6 +29,11 @@ static void poll_count(uint32_t *counter)
     }
 }
 
+/**
+ * @brief Initial send-failure backoff (at most one poll period).
+ * @param period_us  Poll period.
+ * @return           Backoff duration.
+ */
 static irr_time_us poll_initial_backoff(irr_time_us period_us)
 {
     return period_us < IRR_PC_STATUS_POLL_BACKOFF_MIN_US
@@ -21,6 +41,12 @@ static irr_time_us poll_initial_backoff(irr_time_us period_us)
                : IRR_PC_STATUS_POLL_BACKOFF_MIN_US;
 }
 
+/**
+ * @brief Double a backoff, capped at the poll period.
+ * @param backoff_us  Current backoff.
+ * @param period_us   Poll period cap.
+ * @return            Next backoff.
+ */
 static irr_time_us poll_grow_backoff(irr_time_us backoff_us,
                                      irr_time_us period_us)
 {
@@ -33,6 +59,7 @@ static irr_time_us poll_grow_backoff(irr_time_us backoff_us,
     return backoff_us * 2;
 }
 
+/** @brief Initialise the poll scheduler and clamp invalid timing values. */
 void irr_pc_status_poll_init(irr_pc_status_poll_t *p, irr_time_us period_us,
                              irr_time_us timeout_us)
 {
@@ -56,6 +83,7 @@ void irr_pc_status_poll_init(irr_pc_status_poll_t *p, irr_time_us period_us,
     p->last_result = IRR_PC_STATUS_RX_IDLE;
 }
 
+/** @brief Track the current operation, resetting state on a change. */
 void irr_pc_status_poll_track(irr_pc_status_poll_t *p,
                               irr_operation_id_t operation_id,
                               irr_time_us now_us)
@@ -86,6 +114,7 @@ void irr_pc_status_poll_track(irr_pc_status_poll_t *p,
     p->last_result = IRR_PC_STATUS_RX_NOT_POLLED;
 }
 
+/** @brief Stop polling and clear the outstanding request. */
 void irr_pc_status_poll_stop(irr_pc_status_poll_t *p)
 {
     if (p == NULL) {
@@ -105,6 +134,7 @@ void irr_pc_status_poll_stop(irr_pc_status_poll_t *p)
     p->last_result = IRR_PC_STATUS_RX_IDLE;
 }
 
+/** @brief Test whether a poll may be sent now. */
 bool irr_pc_status_poll_due(const irr_pc_status_poll_t *p, irr_time_us now_us)
 {
     if (p == NULL || !p->active || !poll_time_valid(now_us)) {
@@ -120,6 +150,7 @@ bool irr_pc_status_poll_due(const irr_pc_status_poll_t *p, irr_time_us now_us)
     return irr_time_compare(now_us, p->next_poll_us) >= 0;
 }
 
+/** @brief Choose the poll slot relative to a pending command. */
 irr_pc_status_poll_slot_t irr_pc_status_poll_slot(
     const irr_pc_status_poll_t *p, irr_time_us now_us, bool command_pending)
 {
@@ -132,6 +163,7 @@ irr_pc_status_poll_slot_t irr_pc_status_poll_slot(
     return IRR_PC_STATUS_SLOT_AFTER_COMMAND;
 }
 
+/** @brief Record a transmitted poll and its frame token. */
 void irr_pc_status_poll_note_sent(irr_pc_status_poll_t *p, uint16_t session,
                                   uint16_t seq, irr_time_us now_us)
 {
@@ -149,6 +181,7 @@ void irr_pc_status_poll_note_sent(irr_pc_status_poll_t *p, uint16_t session,
     poll_count(&p->polls_sent);
 }
 
+/** @brief Record a failed send and schedule a bounded exponential backoff. */
 void irr_pc_status_poll_note_send_failed(irr_pc_status_poll_t *p,
                                          irr_time_us now_us)
 {
@@ -176,6 +209,7 @@ void irr_pc_status_poll_note_send_failed(irr_pc_status_poll_t *p,
     p->backoff_us = poll_grow_backoff(delay, p->period_us);
 }
 
+/** @brief Correlate a PC_STATUS_ACK against the outstanding poll token. */
 irr_pc_status_rx_t irr_pc_status_poll_note_status(
     irr_pc_status_poll_t *p, irr_operation_id_t operation_id, uint16_t session,
     uint16_t seq, irr_time_us now_us)
@@ -221,6 +255,7 @@ irr_pc_status_rx_t irr_pc_status_poll_note_status(
     return result;
 }
 
+/** @brief Test whether a sufficiently fresh accepted response exists. */
 bool irr_pc_status_poll_fresh(const irr_pc_status_poll_t *p, irr_time_us now_us,
                               irr_time_us max_age_us)
 {

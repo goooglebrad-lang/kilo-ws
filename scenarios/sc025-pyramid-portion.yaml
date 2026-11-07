@@ -1,5 +1,21 @@
-# SC025 — Four-plant Pyramid portion: the group volume is delivered within one
-# pulse of tolerance (one pulse = 500 ul) and accounted exactly.
+# SC025 - Pyramid portion
+#
+# Summary: Four-plant Pyramid portion: the group volume is delivered within
+# one ...
+# Setup: fixture `default`, seed 47, duration 12000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=20000, deadline_us=60000000, permit_us=20000000)
+#
+# Expectation:
+#   eventually_within: wc.volume eq 20000 (within 12000 ms)
+#   eventually_within: pc.lifetime_ul ge 20000 (within 12000 ms)
+#   finally: pc.lifetime_ul le 20500
+#
+# Cross-reference: SC025; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC025
 config: default

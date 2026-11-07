@@ -1,4 +1,7 @@
-/* Minimal STM32G0 (Cortex-M0+) startup for the safe-output skeleton builds.
+/**
+ * @file startup_stm32g0.c
+ * @brief Minimal STM32G0 (Cortex-M0+) startup for the safe-output skeleton
+ *        builds.
  *
  * Defines the exception vector table and Reset_Handler. SVC_Handler,
  * PendSV_Handler and SysTick_Handler are provided by the FreeRTOS Cortex-M0
@@ -28,12 +31,19 @@ extern void SysTick_Handler(void);
 
 void Reset_Handler(void);
 
+/**
+ * @brief Trap handler used by every weak exception and IRQ alias.
+ */
 __attribute__((noreturn)) void Default_Handler(void)
 {
     for (;;) {
     }
 }
 
+/**
+ * @brief Define a weak, noreturn exception handler aliased to Default_Handler.
+ * @param name  Handler symbol name.
+ */
 #define IRQ_WEAK_ALIAS(name) \
     __attribute__((weak, alias("Default_Handler"), noreturn)) void name(void)
 
@@ -68,6 +78,9 @@ IRQ_WEAK_ALIAS(SPI2_IRQHandler);
 IRQ_WEAK_ALIAS(USART1_IRQHandler);
 IRQ_WEAK_ALIAS(USART2_IRQHandler);
 
+/**
+ * @brief Cortex-M0+ exception vector table, placed in the @c .isr_vector section.
+ */
 __attribute__((section(".isr_vector"), used))
 void (*const g_pfnVectors[])(void) = {
     (void (*)(void))(&_estack),
@@ -110,13 +123,22 @@ void (*const g_pfnVectors[])(void) = {
     0, 0, 0, 0,
 };
 
-/* Vector table offset register on Cortex-M0+. */
+/** @brief Vector table offset register on Cortex-M0+. */
 #define SCB_VTOR ((volatile uint32_t *)0xE000ED08UL)
 
+/**
+ * @brief Weak default system initialization; does nothing until the LL clock
+ *        driver replaces it.
+ */
 __attribute__((weak)) void SystemInit(void)
 {
 }
 
+/**
+ * @brief Reset entry: install the vector table, copy .data, zero .bss, call
+ *        SystemInit() and main().
+ * @note Does not return.
+ */
 void Reset_Handler(void)
 {
     unsigned long *src;

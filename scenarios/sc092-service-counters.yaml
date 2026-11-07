@@ -1,5 +1,24 @@
-# SC92 — Selected service-counter reset is audited while lifetime volume is
-# retained.
+# SC092 - Service counters
+#
+# Summary: Selected service-counter reset is audited while lifetime volume
+# is ...
+# Setup: fixture `default`, seed 48, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: maint.init (capacity_ul=100000)
+#   at 0 ms: maint.seed (pump_cycles=100, valve_cycles=200,
+#     pump_runtime_s=3600, lifetime_volume_ul=123456)
+#   at 50 ms: maint.reset_counters (cycles=1, runtime=1)
+#
+# Expectation:
+#   finally: maint.pump_cycles eq 0
+#   finally: maint.valve_cycles eq 0
+#   finally: maint.pump_runtime_s eq 0
+#   finally: maint.lifetime_volume_ul eq 123456
+#
+# Cross-reference: SC092; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC092
 config: default

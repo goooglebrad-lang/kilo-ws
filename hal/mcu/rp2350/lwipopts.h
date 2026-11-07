@@ -1,4 +1,6 @@
-/* lwIP options for the WC/CCU on Pico 2 W (RP2350 + CYW43).
+/**
+ * @file lwipopts.h
+ * @brief lwIP options for the WC/CCU on Pico 2 W (RP2350 + CYW43).
  *
  * NO_SYS=0: lwIP runs with the FreeRTOS sys-arch (pico_lwip_freertos), which
  * drives a dedicated tcpip task. TCP/UDP/DHCP/DNS for the WiFi station mode.
@@ -7,6 +9,7 @@
 #ifndef __LWIPOPTS_H__
 #define __LWIPOPTS_H__
 
+/** @brief Run lwIP with the FreeRTOS sys-arch and a dedicated tcpip task. */
 #define NO_SYS                      0
 #define LWIP_TIMERS                 1
 #define LWIP_NETCONN                1
@@ -14,6 +17,7 @@
 
 #define MEM_LIBC_MALLOC             0
 #define MEM_ALIGNMENT               4
+/** @brief lwIP heap size: 32 KiB managed by lwIP itself. */
 #define MEM_SIZE                    (32 * 1024)
 #define MEMP_NUM_TCP_SEG            32
 #define MEMP_NUM_ARP_QUEUE          10
@@ -30,6 +34,9 @@
 #define LWIP_IPV4                   1
 #define LWIP_TCP_KEEPALIVE          1
 #define LWIP_NETIF_TX_SINGLE_PBUF   1
+/**
+ * @brief TCP window and send buffer sized to eight 1460-byte segments.
+ */
 #define TCP_WND                     (8 * TCP_MSS)
 #define TCP_MSS                     1460
 #define TCP_SND_BUF                 (8 * TCP_MSS)
@@ -42,6 +49,7 @@
 #define DHCP_DOES_ARP_CHECK         0
 #define LWIP_DHCP_DOES_ACD_CHECK    0
 
+/** @brief Disable all lwIP statistics counters. */
 #define MEM_STATS                   0
 #define SYS_STATS                   0
 #define MEMP_STATS                  0

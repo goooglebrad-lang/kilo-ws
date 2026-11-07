@@ -1,8 +1,14 @@
+/**
+ * @file media.c
+ * @brief Implementation of the storage-media adapters (see media.h).
+ */
+
 #include "shared/data/media.h"
 
 #include <stdbool.h>
 #include <string.h>
 
+/** @brief Clear all fault injection. */
 void irr_fault_reset(irr_fault_injector_t *f)
 {
     f->fail_read_off = IRR_FAULT_NONE;
@@ -13,6 +19,7 @@ void irr_fault_reset(irr_fault_injector_t *f)
     f->fail_sync = false;
 }
 
+/** @brief Configure the caller-owned array backend. */
 void irr_media_init(irr_media_t *m, irr_media_kind_t kind, uint8_t *backing,
                     uint32_t size, uint32_t erase_size)
 {
@@ -29,6 +36,11 @@ void irr_media_init(irr_media_t *m, irr_media_kind_t kind, uint8_t *backing,
     m->incarnation = 0;
 }
 
+/**
+ * @brief Test whether a media kind is defined.
+ * @param kind  Media kind.
+ * @return      true when defined.
+ */
 static bool kind_valid(irr_media_kind_t kind)
 {
     switch (kind) {
@@ -42,6 +54,13 @@ static bool kind_valid(irr_media_kind_t kind)
     }
 }
 
+/**
+ * @brief Validate media kind and erase geometry.
+ * @param kind        Media kind.
+ * @param size        Media size.
+ * @param erase_size  Erase unit.
+ * @return            @ref IRR_MEDIA_OK or @ref IRR_MEDIA_ERR_ARG.
+ */
 static int check_geometry(irr_media_kind_t kind, uint32_t size,
                           uint32_t erase_size)
 {
@@ -54,6 +73,7 @@ static int check_geometry(irr_media_kind_t kind, uint32_t size,
     return IRR_MEDIA_OK;
 }
 
+/** @brief Configure a borrowed callback backend. */
 int irr_media_init_backend(irr_media_t *m, irr_media_kind_t kind,
                            const irr_media_ops_t *ops, void *ctx,
                            uint32_t size, uint32_t erase_size)
@@ -77,12 +97,25 @@ int irr_media_init_backend(irr_media_t *m, irr_media_kind_t kind,
     return IRR_MEDIA_OK;
 }
 
-/* True when off..off+len spans a configured fault offset. */
+/**
+ * @brief Test whether a range spans a configured fault offset.
+ * @param fail_off  Fault offset (IRR_FAULT_NONE disables).
+ * @param off       Range start.
+ * @param len       Range length.
+ * @return          true when the range covers the fault.
+ */
 static bool fault_covers(uint32_t fail_off, uint32_t off, uint32_t len)
 {
     return fail_off != IRR_FAULT_NONE && off <= fail_off && fail_off < off + len;
 }
 
+/**
+ * @brief Validate media state and access bounds.
+ * @param m    Media.
+ * @param off  Byte offset.
+ * @param len  Byte count.
+ * @return     @ref IRR_MEDIA_OK or an error.
+ */
 static int check_bounds(const irr_media_t *m, uint32_t off, uint32_t len)
 {
     if (m == NULL || !kind_valid(m->kind) || m->size == 0u || m->erase_size == 0u ||
@@ -97,6 +130,13 @@ static int check_bounds(const irr_media_t *m, uint32_t off, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/**
+ * @brief Validate erase/program-unit alignment.
+ * @param m    Media.
+ * @param off  Byte offset.
+ * @param len  Byte count.
+ * @return     @ref IRR_MEDIA_OK or @ref IRR_MEDIA_ERR_ALIGN.
+ */
 static int check_align(const irr_media_t *m, uint32_t off, uint32_t len)
 {
     if (off % m->erase_size != 0u || len % m->erase_size != 0u) {
@@ -105,6 +145,7 @@ static int check_align(const irr_media_t *m, uint32_t off, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/** @brief Read bytes from the media. */
 int irr_media_read(irr_media_t *m, uint32_t off, uint8_t *dst, uint32_t len)
 {
     if (m == NULL) {
@@ -135,6 +176,7 @@ int irr_media_read(irr_media_t *m, uint32_t off, uint8_t *dst, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/** @brief Write bytes using the media's programming physics. */
 int irr_media_write(irr_media_t *m, uint32_t off, const uint8_t *src, uint32_t len)
 {
     if (m == NULL) {
@@ -216,6 +258,7 @@ int irr_media_write(irr_media_t *m, uint32_t off, const uint8_t *src, uint32_t l
     return IRR_MEDIA_OK;
 }
 
+/** @brief Erase a media range. */
 int irr_media_erase(irr_media_t *m, uint32_t off, uint32_t len)
 {
     if (m == NULL) {
@@ -249,6 +292,7 @@ int irr_media_erase(irr_media_t *m, uint32_t off, uint32_t len)
     return IRR_MEDIA_OK;
 }
 
+/** @brief Flush pending writes, honouring the one-shot sync fault. */
 int irr_media_sync(irr_media_t *m)
 {
     if (check_bounds(m, 0u, 0u) != IRR_MEDIA_OK) {

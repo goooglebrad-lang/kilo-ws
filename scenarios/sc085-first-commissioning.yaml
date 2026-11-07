@@ -1,6 +1,25 @@
-# SC085 — First commissioning without WiFi or valid bindings: the inventory
-# stays in a safe unarmed state and the local UI indicates provisioning; no
-# device can water until explicitly armed.
+# SC085 - First commissioning
+#
+# Summary: First commissioning without WiFi or valid bindings: the inventory is
+# discovered but nothing automatic is armed.
+# Setup: fixture `default`, seed 86, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: comm.add (serial=1, role=1, address=16)
+#   at 0 ms: comm.add (serial=2, role=0, address=32)
+#   at 0 ms: comm.find (serial=1)
+#   at 0 ms: ui.init
+#   at 10 ms: ui.set (field=provisioning, value=1)
+#   at 10 ms: ui.set (field=url_available, value=0)
+#
+# Expectation:
+#   finally: comm.armed eq 0
+#   finally: ui.provisioning eq 1
+#   finally: ui.led eq 4
+#
+# Cross-reference: SC085; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC085
 config: default

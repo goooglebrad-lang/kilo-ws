@@ -1,3 +1,8 @@
+/**
+ * @file runner.cpp
+ * @brief Implementation of the headless scenario runner (see runner.h).
+ */
+
 #include "sim/scenario/runner.h"
 
 #include <algorithm>
@@ -10,16 +15,26 @@ namespace irr {
 
 namespace {
 
+/**
+ * @brief One sampled observation set at a virtual time.
+ */
 struct Sample {
-    int64_t time_ms;
-    std::map<std::string, int64_t> values;
+    int64_t time_ms;                          /**< sample time in milliseconds */
+    std::map<std::string, int64_t> values;    /**< observation values at that time */
 };
 
+/**
+ * @brief Test whether the fixture defines an observation with the given name.
+ */
 bool observationPresent(const Config &cfg, const std::string &name)
 {
     return cfg.observations.count(name) != 0;
 }
 
+/**
+ * @brief Evaluate every scenario assertion against the sampled timeline.
+ *
+ */
 bool evaluateAssertions(const Scenario &scenario,
                         const std::vector<Sample> &samples,
                         std::vector<AssertionOutcome> &outcomes,
@@ -98,6 +113,9 @@ bool evaluateAssertions(const Scenario &scenario,
     return allPassed;
 }
 
+/**
+ * @brief Build the JSON report text for a completed run.
+ */
 std::string buildReport(const Scenario &scenario, bool ok,
                         const std::vector<AssertionOutcome> &outcomes)
 {
@@ -126,6 +144,14 @@ std::string buildReport(const Scenario &scenario, bool ok,
 
 } // namespace
 
+/**
+ * @brief Run a scenario against its configuration fixture.
+ *
+ *                  @ref RunResult::ok is true only when every assertion passed.
+ *
+ * @note A scenario with actions drives the real controller cores on a fixed
+ *       1 ms virtual step; otherwise a static observation timeline is built.
+ */
 RunResult runScenario(const Scenario &scenario, const Config &config)
 {
     RunResult result;

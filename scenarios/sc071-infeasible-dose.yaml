@@ -1,4 +1,19 @@
-# SC071 — Dose below the pulse resolution is rejected before any actuation.
+# SC071 - Infeasible dose
+#
+# Summary: Dose below the pulse resolution is rejected before any actuation.
+# Setup: fixture `default`, seed 14, duration 2000 ms.
+#
+# Stimulus:
+#   at 0 ms: pc.start (valve=0, volume_ul=100, deadline_us=60000000,
+#     permit_us=60000000)
+#
+# Expectation:
+#   never: pc.state eq 2
+#   finally: pc.state eq 1
+#
+# Cross-reference: SC071; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC071
 config: default

@@ -1,5 +1,20 @@
-# SC47 — Mains loss with an adequate battery: policy-compliant continuity on
-# the battery rail.
+# SC047 - Mains loss
+#
+# Summary: Mains loss with an adequate battery: policy-compliant continuity
+# on ...
+# Setup: fixture `default`, seed 60, duration 100 ms.
+#
+# Stimulus:
+#   at 50 ms: set (signal=psu.mains_present, value=0)
+#
+# Expectation:
+#   eventually_within: psu.source eq 1 (within 20 ms)
+#   finally: psu.source eq 2
+#   finally: psu.rail0 eq 1
+#
+# Cross-reference: SC047; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC047
 config: default

@@ -1,5 +1,29 @@
-# SC67 — Aggregate recovery retains charges; a civil-clock advance does not
-# prove elapsed soak. This is a component restore, not durable media acceptance.
+# SC067 - Moisture reboot
+#
+# Summary: Aggregate recovery retains charges; a civil-clock advance does
+# not ...
+# Setup: fixture `default`, seed 51, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: moist.init (volume_ul=5000, daily_cap_ul=15000,
+#     max_sample_age_us=1000000, campaign_cap_ul=15000, max_campaign_doses=3,
+#     dry_threshold=300, wet_threshold=600, soak_minutes=30)
+#   at 0 ms: moist.window (window=1)
+#   at 0 ms: moist.reading (reading=100, quality=2)
+#   at 0 ms: clock.set (epoch=0)
+#   at 10 ms: moist.record
+#   at 20 ms: moist.restore (reserved_ul=5000, state=1, doses=1,
+#     campaign_ul=5000, campaign_doses=1, saved_soak_us=1800000000,
+#     saved_warmup_us=0, limit_pending=0)
+#   at 30 ms: clock.advance (seconds=1800)
+#
+# Expectation:
+#   finally: moist.reserved_ul eq 5000
+#   finally: moist.dose_now eq 0
+#
+# Cross-reference: SC067; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC067
 config: default

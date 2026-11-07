@@ -1,5 +1,24 @@
-# SC049 — PWR2 lost during Trunk watering: the VC de-energizes (COIL fault)
-# and the WC stops the PC immediately, leaving no unattended dose.
+# SC049 - Pwr2 lost
+#
+# Summary: PWR2 is lost during Trunk watering: the VC de-energizes with a COIL
+# fault, the delivery stops, and the fault is reported.
+# Setup: fixture `default`, seed 93, duration 10000 ms.
+#
+# Stimulus:
+#   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
+#     volume_ul=10000, deadline_us=60000000, permit_us=20000000)
+#   at 2500 ms: set (signal=vc.vc1.supply_ok, value=0)
+#   at 2500 ms: wc.link (device=vc1, up=0)
+#
+# Expectation:
+#   eventually_within: vc.vc1.fault eq 2 (within 10000 ms)
+#   eventually_within: wc.aborted eq 1 (within 10000 ms)
+#   eventually_within: pc.terminal_stopped eq 1 (within 10000 ms)
+#   never: wc.done eq 1
+#
+# Cross-reference: SC049; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC049
 config: default

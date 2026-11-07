@@ -1,5 +1,25 @@
-# SC51 — Torn config commit: the last valid generation is recovered from the
-# untouched slot.
+# SC051 - Torn config commit
+#
+# Summary: Torn config commit: the last valid generation is recovered from
+# the ...
+# Setup: fixture `default`, seed 63, duration 150 ms.
+#
+# Stimulus:
+#   at 0 ms: store.init
+#   at 0 ms: store.commit (value=1)
+#   at 50 ms: store.fault (field=tear_write_after, value=18)
+#   at 100 ms: store.commit (value=2)
+#   at 100 ms: store.recover
+#
+# Expectation:
+#   finally: store.recovered eq 1
+#   finally: store.last_commit eq 1
+#   finally: store.active_slot eq 0
+#   finally: store.commit_result eq -1
+#
+# Cross-reference: SC051; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC051
 config: default

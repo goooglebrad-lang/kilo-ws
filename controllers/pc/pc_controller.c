@@ -1,3 +1,9 @@
+/**
+ * @file pc_controller.c
+ * @brief Implementation of the PC local actuator and safety core (see
+ *        pc_controller.h).
+ */
+
 #include "controllers/pc/pc_controller.h"
 
 #include <string.h>
@@ -12,7 +18,7 @@
  * is suppressed (common-cause exclusion) rather than fabricated.
  */
 
-/* Saturating unsigned add. */
+/** @brief Saturating unsigned add. */
 static uint64_t u64_sat_add(uint64_t a, uint64_t b)
 {
     if (UINT64_MAX - a < b) {
@@ -21,7 +27,7 @@ static uint64_t u64_sat_add(uint64_t a, uint64_t b)
     return a + b;
 }
 
-/* Saturating multiply by a uint32 scale. */
+/** @brief Saturating multiply by a uint32 scale. */
 static uint64_t u64_mul_u32(uint64_t a, uint32_t b)
 {
     if (b != 0u && a > UINT64_MAX / b) {
@@ -30,14 +36,18 @@ static uint64_t u64_mul_u32(uint64_t a, uint32_t b)
     return a * b;
 }
 
+/** @brief True when a telemetry sample carries the VALID quality flag. */
 static bool telemetry_valid(const irr_telemetry_t *t)
 {
     return t->quality == IRR_QUALITY_VALID;
 }
 
-/* Physical hazards whose resolution requires external evidence. A blanket
- * reset cannot prove the wet enclosure dried, the valve closed, or the leak
- * stopped, so these stay latched until boot/init. */
+/**
+ * @brief True for physical hazards whose resolution requires external evidence.
+ *
+ * A blanket reset cannot prove the wet enclosure dried, the valve closed, or
+ * the leak stopped, so these stay latched until boot/init.
+ */
 static bool fault_is_physical_hazard(irr_pc_fault_t fault)
 {
     return fault == IRR_PC_FAULT_WET ||
@@ -46,6 +56,9 @@ static bool fault_is_physical_hazard(irr_pc_fault_t fault)
            fault == IRR_PC_FAULT_ISOLATION;
 }
 
+/**
+ * @brief Fill a config with safe defaults.
+ */
 void irr_pc_config_default(irr_pc_config_t *cfg)
 {
     cfg->ul_per_pulse = 500u;                  /* 0.5 ml per pulse */
@@ -58,6 +71,9 @@ void irr_pc_config_default(irr_pc_config_t *cfg)
     cfg->dose_guard_min_pulses = 1u;
 }
 
+/**
+ * @brief Apply the given config (or defaults) and force the safe OFF state.
+ */
 void irr_pc_init(irr_pc_t *pc, const irr_pc_config_t *cfg)
 {
     memset(pc, 0, sizeof(*pc));
@@ -88,6 +104,14 @@ void irr_pc_init(irr_pc_t *pc, const irr_pc_config_t *cfg)
     pc->hazard_latched = false;
 }
 
+/**
+ * @brief Re-arm from a safe terminal state into IDLE.
+ *
+ * Refused without touching state when an order is active, a resource or
+ * isolation lockout is set, a physical hazard fault is latched, or the
+ * terminal stop was not verified.
+ *
+ */
 bool irr_pc_reset(irr_pc_t *pc, irr_time_us now_us)
 {
     (void)now_us;
@@ -138,11 +162,17 @@ bool irr_pc_reset(irr_pc_t *pc, irr_time_us now_us)
     return true;
 }
 
+/**
+ * @brief Accept a delivery order on the legacy (no operation ID) path.
+ */
 bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us)
 {
     return irr_pc_start_op(pc, order, IRR_OPERATION_ID_NONE, now_us);
 }
 
+/**
+ * @brief Fenced START carrying the durable operation ID (F02/F28).
+ */
 bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
                      irr_operation_id_t operation_id, irr_time_us now_us)
 {
@@ -237,6 +267,13 @@ bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
     return true;
 }
 
+/**
+ * @brief Operation-scoped renewal with an explicit transaction sequence.
+ *
+ * Rejects stale/mismatched IDs, older sequences, lapsed permits and
+ * non-positive durations; a duplicate sequence is an idempotent success.
+ *
+ */
 bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
                      uint32_t renewal_seq, irr_time_us duration_us,
                      irr_time_us now_us)
@@ -294,6 +331,9 @@ bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
     return true;
 }
 
+/**
+ * @brief Renew the active permit for a relative duration.
+ */
 bool irr_pc_renew(irr_pc_t *pc, irr_time_us duration_us, irr_time_us now_us)
 {
     uint32_t renewal_seq =
@@ -302,6 +342,9 @@ bool irr_pc_renew(irr_pc_t *pc, irr_time_us duration_us, irr_time_us now_us)
                            duration_us, now_us);
 }
 
+/**
+ * @brief Operation-scoped terminal stop.
+ */
 bool irr_pc_stop_op(irr_pc_t *pc, irr_operation_id_t operation_id,
                     irr_time_us now_us)
 {
@@ -312,6 +355,9 @@ bool irr_pc_stop_op(irr_pc_t *pc, irr_operation_id_t operation_id,
     return true;
 }
 
+/**
+ * @brief Requested terminal stop of the active operation (local/legacy API).
+ */
 void irr_pc_stop(irr_pc_t *pc, irr_time_us now_us)
 {
     if (pc->state == IRR_PC_STATE_PRIMING ||
@@ -323,8 +369,12 @@ void irr_pc_stop(irr_pc_t *pc, irr_time_us now_us)
      * unverified terminal STOPPED that would then fence re-arm. */
 }
 
-/* Evaluate the protection lattice in priority order. Returns the first fault
- * that must stop the operation, or IRR_PC_FAULT_NONE. */
+/**
+ * @brief Evaluate the protection lattice in priority order.
+ * @param pc  Controller context.
+ * @param in  Sampled inputs.
+ * @return The first fault that must stop the operation, or IRR_PC_FAULT_NONE.
+ */
 static irr_pc_fault_t evaluate_protections(const irr_pc_t *pc,
                                            const irr_pc_inputs_t *in)
 {
@@ -401,6 +451,9 @@ static irr_pc_fault_t evaluate_protections(const irr_pc_t *pc,
     return IRR_PC_FAULT_NONE;
 }
 
+/**
+ * @brief Advance the controller: protections, metering and state machine.
+ */
 void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
 {
     irr_time_us now = in->now_us;
@@ -619,6 +672,10 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
     out->needs_manual_intervention = pc->needs_manual_intervention;
 }
 
+/**
+ * @brief Measured dose of the active or most recently latched order.
+ *         return is IRR_VALIDITY_VALID.
+ */
 irr_validity_t irr_pc_measured_dose(const irr_pc_t *pc, uint64_t *dose_ul)
 {
     uint64_t dose;
@@ -652,9 +709,12 @@ irr_validity_t irr_pc_measured_dose(const irr_pc_t *pc, uint64_t *dose_ul)
     return validity;
 }
 
-/*
- * C bridge for the target skeleton: exercises the controller so the linker
- * keeps it in the image and the S10 resource report measures a real footprint.
+/**
+ * @brief C bridge for the target skeleton: exercise the controller.
+ *
+ * Keeps the controller in the image and gives the S10 resource report a real
+ * footprint.
+ *
  */
 int irr_pc_selfcheck(void)
 {

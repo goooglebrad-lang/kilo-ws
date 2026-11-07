@@ -1,5 +1,23 @@
-# SC69 — Fault acknowledged while the physical condition persists: actuation
-# remains inhibited; acknowledgement never clears the condition.
+# SC069 - ACK fault inhibited
+#
+# Summary: Fault acknowledged while the physical condition persists:
+# actuation ...
+# Setup: fixture `default`, seed 53, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: ui.init
+#   at 0 ms: ui.fault (value=1)
+#   at 50 ms: ui.ack
+#
+# Expectation:
+#   finally: ui.fault eq 1
+#   finally: ui.acknowledged eq 1
+#   finally: ui.inhibited eq 1
+#   finally: ui.led eq 2
+#
+# Cross-reference: SC069; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC069
 config: default

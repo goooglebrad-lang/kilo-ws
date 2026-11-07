@@ -1,5 +1,23 @@
-# SC010 — Hot-add VC: the new device is discovered but requires explicit
-# configuration (arming) before it can participate in watering.
+# SC010 - Hot add VC
+#
+# Summary: A newly discovered VC is added to the inventory but stays inactive until
+# it is explicitly bound and armed.
+# Setup: fixture `default`, seed 84, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: comm.add (serial=1, role=1, address=16)
+#   at 0 ms: comm.arm (serial=1)
+#   at 10 ms: comm.add (serial=2, role=1, address=17)
+#   at 20 ms: comm.find (serial=2)
+#
+# Expectation:
+#   finally: comm.count eq 2
+#   finally: comm.serial eq 2
+#   finally: comm.armed eq 0
+#
+# Cross-reference: SC010; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC010
 config: default

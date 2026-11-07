@@ -1,15 +1,30 @@
+/**
+ * @file clock_authority.c
+ * @brief Implementation of the clock authority (see clock_authority.h).
+ */
+
 #include "shared/control/clock_authority.h"
 
 #include <string.h>
 
 #include "shared/control/scheduler.h" /* irr_calendar_to_epoch / irr_epoch_to_calendar */
 
+/** @brief Microseconds per second. */
 #define IRR_CLOCK_US_PER_SECOND 1000000u
+/** @brief Microseconds per millisecond. */
 #define IRR_CLOCK_US_PER_MILLI 1000
+/** @brief Milliseconds per minute. */
 #define IRR_CLOCK_MS_PER_MINUTE 60000
+/** @brief Minimum fixed UTC offset in minutes. */
 #define IRR_CLOCK_MIN_OFFSET (-1439)
+/** @brief Maximum fixed UTC offset in minutes. */
 #define IRR_CLOCK_MAX_OFFSET 1439
 
+/**
+ * @brief Test whether a usable holdover/error policy is configured.
+ * @param c  Clock authority.
+ * @return   true when limits are finite and configured.
+ */
 static bool clock_limits_defined(const irr_clock_authority_t *c)
 {
     return c != NULL && c->limits_configured && c->max_holdover_us >= 0 &&
@@ -17,12 +32,22 @@ static bool clock_limits_defined(const irr_clock_authority_t *c)
            c->max_error_us != UINT64_MAX;
 }
 
+/**
+ * @brief Test whether a source is one that may supply a sample.
+ * @param source  Time source.
+ * @return        true for RTC, NTP or MANUAL.
+ */
 static bool clock_source_known(irr_clock_source_t source)
 {
     return source == IRR_CLOCK_SRC_RTC || source == IRR_CLOCK_SRC_NTP ||
            source == IRR_CLOCK_SRC_MANUAL;
 }
 
+/**
+ * @brief Validate a UTC calendar sample (fields, month length, offset 0).
+ * @param utc  Calendar sample.
+ * @return     true when the sample is a full valid Gregorian UTC calendar.
+ */
 static bool clock_utc_calendar_valid(const irr_calendar_t *utc)
 {
     if (utc == NULL || !utc->valid) {
@@ -48,18 +73,29 @@ static bool clock_utc_calendar_valid(const irr_calendar_t *utc)
     return utc->utc_offset_min == 0;
 }
 
+/**
+ * @brief Saturating unsigned 64-bit addition.
+ * @param a  First operand.
+ * @param b  Second operand.
+ * @return   Sum, clamped to UINT64_MAX.
+ */
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 {
     return a > UINT64_MAX - b ? UINT64_MAX : a + b;
 }
 
-/*
- * Compute ceil(a * b / d) with uint64 only, saturating at UINT64_MAX.
+/**
+ * @brief Compute ceil(a * b / d) with uint64 only, saturating at UINT64_MAX.
  *
  * The product can exceed 64 bits (holdover up to IRR_TIME_NEVER-1 and slew up
  * to UINT64_MAX), so the multiplication and division are fused: the quotient
- * and remainder are carried through each bit of `b`. Fractional microseconds
+ * and remainder are carried through each bit of @p b. Fractional microseconds
  * round up because a nonzero remainder adds one to the quotient.
+ *
+ * @param a  Multiplicand.
+ * @param b  Multiplier.
+ * @param d  Divisor.
+ * @return   Saturating ceiling quotient.
  */
 static uint64_t mul_div_ceil_u64_sat(uint64_t a, uint64_t b, uint64_t d)
 {
@@ -114,6 +150,12 @@ static uint64_t mul_div_ceil_u64_sat(uint64_t a, uint64_t b, uint64_t d)
     return q;
 }
 
+/**
+ * @brief Floor division for a signed value and positive divisor.
+ * @param value    Dividend.
+ * @param divisor  Positive divisor.
+ * @return         value / divisor rounded towards negative infinity.
+ */
 static int64_t floor_div_i64(int64_t value, int64_t divisor)
 {
     int64_t q = value / divisor;
@@ -123,6 +165,7 @@ static int64_t floor_div_i64(int64_t value, int64_t divisor)
     return q;
 }
 
+/** @brief Reset to the safe unsynced state (no limits, no valid wall-clock). */
 void irr_clock_init(irr_clock_authority_t *c)
 {
     if (c == NULL) {
@@ -135,6 +178,7 @@ void irr_clock_init(irr_clock_authority_t *c)
     c->limits_configured = false;
 }
 
+/** @brief Record a boot/reset and invalidate any in-flight wall-clock. */
 void irr_clock_note_reset(irr_clock_authority_t *c, uint32_t boot_id,
                           irr_clock_reset_reason_t reason)
 {
@@ -156,6 +200,7 @@ void irr_clock_note_reset(irr_clock_authority_t *c, uint32_t boot_id,
     }
 }
 
+/** @brief Configure the finite holdover/error policy. */
 bool irr_clock_set_limits(irr_clock_authority_t *c, irr_time_us max_holdover_us,
                           uint64_t max_error_us)
 {
@@ -180,6 +225,7 @@ bool irr_clock_set_limits(irr_clock_authority_t *c, irr_time_us max_holdover_us,
     return true;
 }
 
+/** @brief Set the configured fixed UTC offset within -1439..1439 minutes. */
 bool irr_clock_set_fixed_offset(irr_clock_authority_t *c, int16_t offset_min)
 {
     if (c == NULL || offset_min < IRR_CLOCK_MIN_OFFSET ||
@@ -197,6 +243,7 @@ bool irr_clock_set_fixed_offset(irr_clock_authority_t *c, int16_t offset_min)
     return true;
 }
 
+/** @brief Validate and atomically commit a UTC wall-clock sample. */
 bool irr_clock_set_utc(irr_clock_authority_t *c, irr_clock_source_t source,
                        const irr_calendar_t *utc, irr_time_us now_us,
                        uint64_t error_bound_us, uint64_t error_slew_ppm)
@@ -232,6 +279,7 @@ bool irr_clock_set_utc(irr_clock_authority_t *c, irr_clock_source_t source,
     return true;
 }
 
+/** @brief Elapsed holdover since the last sync, or IRR_TIME_NEVER when unbounded. */
 irr_time_us irr_clock_holdover_us(const irr_clock_authority_t *c,
                                   irr_time_us now_us)
 {
@@ -245,6 +293,7 @@ irr_time_us irr_clock_holdover_us(const irr_clock_authority_t *c,
     return irr_time_between(c->synced_at_us, now_us);
 }
 
+/** @brief Estimated error bound, grown by slew over the holdover. */
 uint64_t irr_clock_error_bound_us(const irr_clock_authority_t *c,
                                   irr_time_us now_us)
 {
@@ -258,6 +307,7 @@ uint64_t irr_clock_error_bound_us(const irr_clock_authority_t *c,
     return saturating_add_u64(c->error_bound_us, grow);
 }
 
+/** @brief Test whether the wall-clock is currently usable for scheduling. */
 bool irr_clock_valid(const irr_clock_authority_t *c, irr_time_us now_us)
 {
     if (!clock_limits_defined(c) || c->generation == UINT64_MAX) {
@@ -276,6 +326,7 @@ bool irr_clock_valid(const irr_clock_authority_t *c, irr_time_us now_us)
     return irr_clock_error_bound_us(c, now_us) <= c->max_error_us;
 }
 
+/** @brief Derive the local wall-clock (UTC + fixed offset) at a monotonic instant. */
 bool irr_clock_local_now(const irr_clock_authority_t *c, irr_time_us now_us,
                          irr_calendar_t *out)
 {
@@ -335,6 +386,7 @@ bool irr_clock_local_now(const irr_clock_authority_t *c, irr_time_us now_us,
     return true;
 }
 
+/** @brief Capture read-only clock evidence at one monotonic instant. */
 bool irr_clock_snapshot(const irr_clock_authority_t *c, irr_time_us now_us,
                          irr_clock_snapshot_t *out)
 {
@@ -361,6 +413,7 @@ bool irr_clock_snapshot(const irr_clock_authority_t *c, irr_time_us now_us,
     return true;
 }
 
+/** @brief Target self-check: sync, local offset and local-time derivation. */
 int irr_clock_selfcheck(void)
 {
     irr_clock_authority_t c;

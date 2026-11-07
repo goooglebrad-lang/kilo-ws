@@ -1,6 +1,6 @@
 # Refined Irrigation Software Requirements
 
-Date: 2026-11-04. Baseline reviewed: revision `e73a765`, `input_documents/*.md`, design/development plans, implementation, and `audit.md`.
+Date: 2026-11-04. Baseline reviewed: revision `e73a765`, `requirements/input_documents/*.md`, design/development plans, implementation, and `audit.md`.
 
 ## 1. Purpose and Status
 

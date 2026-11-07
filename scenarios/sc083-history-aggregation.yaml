@@ -1,6 +1,30 @@
-# SC083 — Historical chart aggregation: peaks reduce to exact min/max, invalid
-# samples show as visible gaps (not averaged), and uncertain-time samples are
-# reported separately and never fabricated into a bucket.
+# SC083 - History aggregation
+#
+# Summary: Historical chart aggregation: peaks reduce to exact min/max,
+# invalid ...
+# Setup: fixture `default`, seed 80, duration 100 ms.
+#
+# Stimulus:
+#   at 0 ms: hist.init (capacity_ul=8)
+#   at 10 ms: hist.append (channel=0, flags=3, ts_epoch=100, value=10)
+#   at 20 ms: hist.append (channel=0, flags=3, ts_epoch=101, value=30)
+#   at 30 ms: hist.append (channel=0, flags=3, ts_epoch=102, value=20)
+#   at 40 ms: hist.append (channel=0, flags=1, ts_epoch=103, value=99)
+#   at 50 ms: hist.append (channel=0, flags=2, ts_epoch=104, value=88)
+#   at 60 ms: query.aggregate (channel=255, start_epoch=100, end_epoch=110,
+#     bucket_sec=10)
+#
+# Expectation:
+#   finally: query.buckets eq 1
+#   finally: query.count eq 3
+#   finally: query.min eq 10
+#   finally: query.max eq 30
+#   finally: query.gaps eq 1
+#   finally: query.uncertain eq 1
+#
+# Cross-reference: SC083; action/observation vocabulary in
+# docs/TESTING.md section 6 (scenario authoring).
+#
 schema: 1
 id: SC083
 config: default

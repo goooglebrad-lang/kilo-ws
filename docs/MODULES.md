@@ -189,7 +189,10 @@ rail, update preserving rails. `irr_psu_selfcheck`.
 `CommissioningCoordinator` (inventory, serial binding, replacement preserving
 history, re-arm), `DeviceSupervisor` (link supervision, conservative lease bound),
 `WateringCoordinator` (PrepareVc→AwaitVcAck→StartPc→Delivering→StopRequested→
-Isolating→Done/Aborted). `irr_wc_coordinator_selfcheck`.
+Isolating→Done/Aborted). `irr_wc_coordinator_selfcheck`. `DeviceSupervisor` is a
+stateless façade over the `CommissioningCoordinator` inventory;
+`WateringCoordinator` references both. Ownership and wiring are diagrammed in
+[`ARCHITECTURE.md`](ARCHITECTURE.md) §8.4.
 
 ### Check coordinators — `wc/ccu/check_coordinator.{h,cpp}` (C++17)
 

@@ -336,6 +336,44 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
   stay "not wired" and never advertise readiness until their hardware gates
   (WiFi credentials, PSU UART pins, flash/SD media) are confirmed.
 
+**Ownership and collaboration.** The CCU classes are wired by direct C++
+references, not messages, and share one inventory:
+
+```mermaid
+flowchart TB
+  RT["CcuRuntime"]
+  CC["CommissioningCoordinator<br/>owns DeviceRecord[40] + zone bindings"]
+  SUP["DeviceSupervisor<br/>reference to the inventory"]
+  WC["WateringCoordinator<br/>references inventory + supervisor"]
+  LOOP["WateringLoop<br/>schedule / moisture decisions"]
+  RT --> CC
+  RT --> SUP
+  RT --> WC
+  RT --> LOOP
+  SUP -->|"reads/writes link, lease, ack fields"| CC
+  WC -->|"zone / serial lookup"| CC
+  WC -->|"reachable / permitAllowed / leaseHolds"| SUP
+  LOOP -->|"enqueue / step"| WC
+```
+
+- `CcuRuntime` constructs the chain in declaration order — `sup_(cc_)`,
+  `wc_(cc_, sup_)`, `loop_(cc_, sup_, wc_)` — so every reference outlives its
+  user.
+- `DeviceSupervisor` is a stateless façade over the inventory: it holds only a
+  `CommissioningCoordinator &` and mutates the runtime supervision fields of the
+  matching `DeviceRecord` (`link_up`, `awaiting_ack`, `last_heard_us`,
+  `lease_expiry_us`). It never owns records.
+- `WateringCoordinator` resolves identity through the inventory
+  (`zoneForDestination`, `find`) and gates every step on the supervisor
+  (`reachable`, `permitAllowed`, `leaseHolds`).
+- The C bridge (`irr_ccu_runtime_add_device`, `..._bind_destination`, `..._arm`,
+  `..._note_link`) lets `main.c` and the bus master feed discovery and link
+  state into the same objects.
+
+The per-class API contract is listed in
+[`docs/MODULES.md`](MODULES.md) (§WC coordinator); the authoritative method
+documentation is the Doxygen in `controllers/wc/ccu/wc_coordinator.h`.
+
 The delivery sequencer phase machine:
 
 ```mermaid

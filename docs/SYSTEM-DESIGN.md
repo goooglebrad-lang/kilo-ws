@@ -87,6 +87,59 @@ not a full security/I/O stack (GP-26 remains open). The route contract is in
 `●` = used; `–` = not linked. When adding a controller capability, prefer a
 shared primitive over a role-local copy so the simulator sees the same behaviour.
 
+### 1.6 HELLO discovery reply race and collision
+
+`HELLO` is the master's broadcast discovery probe; every node answers
+`HELLO_ACK` carrying its serial and role (`shared/comm/message.h`). The current
+flow:
+
+1. The CCU broadcasts one `HELLO` (`controllers/wc/ccu/main.c`,
+   `irr_master_send` to `IRR_LINK_ADDR_BROADCAST`).
+2. Each node accepts the broadcast and its role binding returns a `HELLO_ACK`
+   (`controllers/pc/pc_node.c`, `controllers/vc/vc_node.c`).
+3. `send_response` (`shared/comm/node_runtime.c`) queues the ACK on the request's
+   `session`/`seq`, and `irr_node_tick` transmits it when the link reports idle.
+   `idle()` is only "my own TX is not busy" (`hal/mcu/uart_byte_link.c`).
+4. The CCU harvests `HELLO_ACK`s in a bounded 100 ms window (`ccu/main.c`).
+
+**The race.** RS-485 is half-duplex with no hardware arbitration, but step 3 is
+purely local: every node independently sees the bus idle the moment the
+broadcast ends, so the PC and all VCs start their ACK at the same instant. The
+overlapping bytes corrupt each other and the CRC fails, so the ACKs are lost.
+
+**Current behavior: no collision handling.**
+
+- The node runtime has no carrier sense, no randomized backoff, no collision
+  detect and no retry; a collided response is simply lost until the next `HELLO`.
+- The master sends `HELLO` exactly once and listens for 100 ms; a lost ACK means
+  the device is not discovered, with no re-probe.
+- `shared/comm/transport.h`/`transport.c` *model* collisions ("two or more
+  transmitters in the same byte slot" abort every in-flight TX and report
+  `IRR_BUS_RX_COLLISION`), and `irr_bus_send` warns "callers must observe
+  `irr_bus_idle()`", but independent nodes observing the same idle still collide.
+  The `bus_service` backoff is master-side transaction-layer logic and is not
+  used for the `HELLO` broadcast.
+- `shared/comm/discovery.c` resembles a 1-Wire-style bit-serial ROM search per
+  its header comment, but the implemented `irr_discovery_assign` only partitions
+  a caller-supplied serial array; it does not probe the wire bit-by-bit, so there
+  is no wire-level collision resolution.
+
+**Simulator gap.** `sim/world/rs485_network.cpp` (`runDiscovery`) avoids the race
+by construction: a node answers only when the throwaway bus is idle and
+`idle_ticks > 0`, and once one node sends, the wire is busy for the rest of the
+step, so the remaining ACKs are serialized one at a time. The simultaneous-reply
+collision therefore never occurs in simulation, and a green discovery scenario
+does not prove the real race is handled.
+
+**Open design question (TODO TD6).** The WC strategy for the reply race must be
+chosen and implemented. Candidate approaches: master-driven serialization (probe
+one address at a time, or a true wire-level ROM search); node-side randomized
+backoff/retry with a longer bounded master window and de-duplication;
+deterministic address-derived slotting; or collision detection + retransmission
+(hard on a UART-only node). It must also cover correlation/de-duplication when a
+node answers multiple `HELLO`s, and the master's bounded listen window and lack
+of re-probe.
+
 ## 2. Persistence internals
 
 The storage stack shape is in [`ARCHITECTURE.md`](ARCHITECTURE.md) §12;

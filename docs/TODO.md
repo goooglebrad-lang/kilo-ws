@@ -1,10 +1,10 @@
 # TODO
 
-- [ ] [RESEARCH] Implement link WC CCU with WC PSU through Pico HAL, simulate the UAST link. See reference: section 6 "The four MCU roles" in `docs/ARCHITECTURE.md`. Implement the WC CCU <-> WC PSU link as a UART link, reusing the same protocol used on the RS-485 bus.
-- [ ] [RESEARCH] Study the HELLO (broadcast) command process; see reference section 6.2 of `docs/ARCHITECTURE.md`. The PC and VCs can reply simultaneously (at the same time), so determine how the WC handles the reply race condition and collision.
-- [ ] [RESEARCH] Study the WC main schedule core, WC storage functions, WC HTTP server functions, and WC communications functions.
-- [ ] [RESEARCH] Study whether there is a fault-tolerant PC watchdog: if a valve is open and the pump is on, and the WC connection is lost, then after a timeout the PC must switch off the pump and close the line valve.
-- [ ] [DO] Do the same in the WC PSU core: implement the WC CCU <-> WC PSU link as a UART link, reusing the same protocol used on the RS-485 bus.
-- [ ] [DO] Refactor WC PSU sources to C11 because the WC PSU MCU is an STM32 and is limited by resources.
-- [ ] [DO] Update the diagram in section 6.1 of `docs/ARCHITECTURE.md`: WC PSU supplies only 12V rails, including to the PCs and VCs.
-- [ ] [DO] Implement start and hold valve control in the PC and VC.
+- [ ] [DO] TD1. Implement the WC CCU <-> WC PSU link as a UART link (CCU side over Pico HAL UART0 GP0/GP1, PSU side over STM32 UART), reusing the same byte-link / link-frame / codec protocol used on the RS-485 bus, and wire the CCU heartbeat + power-state exchange into the PSU `ccu_heartbeat_ok` input. Simulate the link in the host sim so scenarios exercise the real CCU-PSU conversation. See §4 "The four MCU roles" and §8.3/§8.4 in `docs/ARCHITECTURE.md`.
+- [ ] [DO] TD2. Do the same in the WC PSU core: implement the WC CCU <-> WC PSU link as a UART link, reusing the same protocol used on the RS-485 bus.
+- [ ] [DO] TD3. Refactor WC PSU sources to C11 because the WC PSU MCU is an STM32 and is limited by resources.
+- [ ] [DO] TD4. Update the diagram in section 6.1 of `docs/ARCHITECTURE.md`: WC PSU supplies only 12V rails, including to the PCs and VCs.
+- [ ] [DO] TD5. Implement start and hold valve control in the PC and VC.
+- [ ] [DO] TD6. Implement collision handling for the broadcast HELLO reply race (PC and VCs answer simultaneously) so the WC reliably discovers every responder. See §1.6 in `docs/SYSTEM-DESIGN.md` and §4.2/§11.6 in `docs/ARCHITECTURE.md`.
+- [ ] [RESEARCH] TD7. Study the WC main schedule core, WC storage functions, WC HTTP server functions, and WC communications functions.
+- [x] [RESEARCH] TD8. Study whether there is a fault-tolerant PC watchdog: if a valve is open and the pump is on, and the WC connection is lost, then after a timeout the PC must switch off the pump and close the line valve. — Answer: no explicit link/heartbeat watchdog exists, but the renewable permit acts as a local-time dead-man switch. `PC_START` carries a relative `permit_ms`; renewals stop when the WC link drops; `irr_pc_step` treats permit expiry as terminal (`pc_controller.c:554-566`), forcing pump off, line valve closed and STOPPED, and `irr_pc_renew_op` rejects a lapsed permit so a late renewal cannot revive it. The timeout is bounded by the CCU's `order.permit_us` (tied to the VC lease by `permitAllowed`). Remaining to verify: permit/renewal timing, the VC's own lease expiry, physical fail-closed valve behavior, and the disabled PC_STATUS reporting visibility.

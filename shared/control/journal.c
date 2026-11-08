@@ -1,6 +1,10 @@
 /**
  * @file journal.c
  * @brief Implementation of the bounded append-only journal (see journal.h).
+ *
+ * @req SYS-T-003
+ * @req SYS-T-005
+ * @req FLS-T-010
  */
 
 #include "shared/control/journal.h"

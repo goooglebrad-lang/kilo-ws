@@ -18,7 +18,7 @@
 #   finally: sa.delivery_active eq 1
 #   finally: sa.mode_rejected eq 2
 #
-# Cross-reference: SC056; action/observation vocabulary in
+# Cross-reference: SC056; PC-T-008, SYS-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

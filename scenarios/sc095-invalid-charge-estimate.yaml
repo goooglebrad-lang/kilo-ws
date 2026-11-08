@@ -13,7 +13,7 @@
 #   finally: psu.source eq 0
 #   finally: psu.ccu_boot_enable eq 0
 #
-# Cross-reference: SC095; action/observation vocabulary in
+# Cross-reference: SC095; WC-T-006, WC-T-005; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

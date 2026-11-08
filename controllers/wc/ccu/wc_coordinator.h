@@ -4,6 +4,8 @@
 /**
  * @file wc_coordinator.h
  * @brief WC commissioning, supervision and serialized delivery sequencing.
+ * @req WC-T-007
+ * @req WC-T-008
  *
  * C++17 classes own the WC-specific orchestration: a device inventory with
  * serial-to-destination binding and replacement, per-link supervision with

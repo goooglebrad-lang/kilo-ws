@@ -5,6 +5,8 @@
  * @file scenario.h
  * @brief Versioned YAML scenario schema (host-only).
  *
+ * @req SIM-F-002
+ *
  * A scenario references a configuration fixture, lists timestamped external
  * inputs (which set named observations) and declares assertions. Time is given
  * in milliseconds relative to the run start; assertions use `always`, `never`

@@ -5,6 +5,9 @@
  * @file moisture.h
  * @brief Moisture campaign core (S13), shared C11 with explicit contexts.
  *
+ * @req WC-T-001
+ * @req WC-T-002
+ *
  * A bounded moisture dose is released only inside the watering window while the
  * sensor reads dry; after each dose the campaign waits for the post-soak delay
  * before re-evaluating. Soak and rolling-cap aging use only local monotonic

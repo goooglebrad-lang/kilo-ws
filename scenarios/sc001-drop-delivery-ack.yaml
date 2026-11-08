@@ -16,7 +16,7 @@
 #   finally: wc.volume eq 5000
 #   never: wc.aborted eq 1
 #
-# Cross-reference: SC001; action/observation vocabulary in
+# Cross-reference: SC001; COM-T-003, COM-T-007, SYS-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

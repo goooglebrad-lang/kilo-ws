@@ -5,6 +5,8 @@
  * @file media.h
  * @brief Bounded storage-media adapters with error injection (S07).
  *
+ * @req FLS-T-001
+ *
  * A uniform read/write/erase/sync interface models four media kinds: NOR flash
  * (erase to 0xFF, program clears bits only), FRAM (byte-writable, no erase),
  * SD (block-aligned overwrite) and MCU internal flash (page erase + clear-bit

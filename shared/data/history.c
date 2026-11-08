@@ -1,6 +1,8 @@
 /**
  * @file history.c
  * @brief Implementation of the bounded ring history store (see history.h).
+ *
+ * @req FLS-T-008
  */
 
 #include "shared/data/history.h"

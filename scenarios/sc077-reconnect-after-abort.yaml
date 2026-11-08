@@ -15,7 +15,7 @@
 #   never: wc.done eq 1
 #   finally: wc.phase eq 0
 #
-# Cross-reference: SC077; action/observation vocabulary in
+# Cross-reference: SC077; COM-T-007, COM-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

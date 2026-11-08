@@ -5,6 +5,8 @@
  * @file zone.h
  * @brief Zone and scope identity contract (GP-03).
  *
+ * @req WC-F-001
+ *
  * A zone is a logical watering target (a Pyramid group, one VC, or a group
  * downstream of a VC), not necessarily one plant or one PC outlet. Zones carry
  * a stable commissioned ID; the physical PC outlet is stored separately from

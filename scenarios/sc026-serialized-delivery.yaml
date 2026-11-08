@@ -15,7 +15,7 @@
 #   eventually_within: wc.volume eq 10000 (within 12000 ms)
 #   eventually_within: pc.dose_complete eq 1 (within 12000 ms)
 #
-# Cross-reference: SC026; action/observation vocabulary in
+# Cross-reference: SC026; SYS-T-002; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

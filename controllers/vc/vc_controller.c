@@ -1,6 +1,10 @@
 /**
  * @file vc_controller.c
  * @brief Implementation of the VC valve controller core (see vc_controller.h).
+ * @req VC-T-001
+ * @req VC-T-002
+ * @req VC-T-003
+ * @req VC-F-001
  */
 
 #include "controllers/vc/vc_controller.h"

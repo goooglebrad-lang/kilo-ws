@@ -2,6 +2,8 @@
  * @file sd_file_media.c
  * @brief Implementation of the file-backed SD-style medium (see
  *        sd_file_media.h).
+ * @req SIM-T-009
+ * @req FLS-T-001
  */
 
 #define _GNU_SOURCE 1

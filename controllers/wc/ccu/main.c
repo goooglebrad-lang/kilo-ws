@@ -1,6 +1,8 @@
 /**
  * @file main.c
  * @brief WC/CCU firmware entry point (RP2350 / Pico 2 W).
+ * @req WC-T-010
+ * @req WC-T-011
  *
  * Runs the boot self-checks, commissions a provisional device inventory, and
  * drives the watering loop over the RS-485 bus. PC_STATUS polling is

@@ -6,6 +6,8 @@
  * @brief Host-only hydraulic pressure propagation (presence, not flow
  *        conservation).
  *
+ * @req SIM-T-006
+ *
  * A single deterministic pass recomputes the derived per-VC pressure from the
  * current fault/actuator state. It is intentionally separate from the
  * mass-balance HydraulicSystem: the latter remains the source of truth for

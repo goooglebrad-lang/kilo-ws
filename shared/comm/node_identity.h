@@ -6,6 +6,8 @@
  * @brief Per-node RS-485 identity (serial + role + address) stored in local
  *        flash.
  *
+ * @req COM-T-010
+ *
  * Every PC/VC boots with a compile-time default identity and then, if a valid
  * record is present at a reserved flash offset, adopts the stored serial and
  * address. A host "builder" writes the record into the device flash image so a

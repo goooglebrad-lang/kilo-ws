@@ -5,6 +5,8 @@
  * @file codec.h
  * @brief Versioned packed binary codec.
  *
+ * @req COM-T-006
+ *
  * Wire layout (little-endian):
  * - [0] version (u8)
  * - [1] type (u8)

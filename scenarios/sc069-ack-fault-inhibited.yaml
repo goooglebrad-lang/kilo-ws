@@ -15,7 +15,7 @@
 #   finally: ui.inhibited eq 1
 #   finally: ui.led eq 2
 #
-# Cross-reference: SC069; action/observation vocabulary in
+# Cross-reference: SC069; WC-T-013, SYS-T-007; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

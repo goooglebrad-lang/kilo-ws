@@ -5,6 +5,8 @@
  * @file local_ui.h
  * @brief Local user interface state (S14), shared C11 with explicit contexts.
  *
+ * @req SYS-T-007
+ *
  * Tracks the fault condition versus acknowledgement distinctly: acknowledging a
  * fault never clears the physical condition, so actuation stays inhibited until
  * the condition actually clears. LED indication follows a fixed priority.

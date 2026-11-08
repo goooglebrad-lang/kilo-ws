@@ -5,6 +5,8 @@
  * @file socket.h
  * @brief Host-only POSIX TCP socket adapter (S17).
  *
+ * @req COM-T-012
+ *
  * Provides a configurable listener (loopback by default) and a loopback client
  * connector for validating the WC HTTP service. This code never links into a
  * target image (host build only).

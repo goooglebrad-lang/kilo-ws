@@ -1,6 +1,8 @@
 /**
  * @file media_region.c
  * @brief Implementation of the borrowed verified-region view (see media_region.h).
+ *
+ * @req FLS-T-009
  */
 
 #include "media_region.h"

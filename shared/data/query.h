@@ -5,6 +5,8 @@
  * @file query.h
  * @brief Bounded history queries (S15), shared C11 over irr_history_t.
  *
+ * @req FLS-T-008
+ *
  * Raw range/cursor queries return samples in append order filtered by channel
  * and a half-open UTC epoch range [start, end). Aggregation partitions the
  * range into fixed-size buckets with exact edges and reduces each to

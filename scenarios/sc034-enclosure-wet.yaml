@@ -10,7 +10,7 @@
 #   eventually_within: pc.fault eq 1 (within 1000 ms)
 #   eventually_within: pc.state eq 6 (within 1000 ms)
 #
-# Cross-reference: SC034; action/observation vocabulary in
+# Cross-reference: SC034; PC-T-004, SYS-T-007; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

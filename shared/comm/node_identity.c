@@ -2,6 +2,8 @@
  * @file node_identity.c
  * @brief Implementation of the stored per-node identity record (see
  *        node_identity.h).
+ *
+ * @req COM-T-010
  */
 
 #include "shared/comm/node_identity.h"

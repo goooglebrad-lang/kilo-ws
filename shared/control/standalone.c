@@ -2,6 +2,8 @@
  * @file standalone.c
  * @brief Implementation of the standalone PC program and mode handover
  *        (see standalone.h).
+ *
+ * @req PC-F-002
  */
 
 #include "shared/control/standalone.h"

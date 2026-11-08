@@ -5,6 +5,8 @@
  * @file tank.h
  * @brief Water tank with strict conservation.
  *
+ * @req SIM-T-006
+ *
  * Volume stays within [0, capacity]. Excess inflow is rejected (returned) and
  * outflow is clamped to the available volume, so water is never created or
  * destroyed.

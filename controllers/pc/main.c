@@ -1,6 +1,8 @@
 /**
  * @file main.c
  * @brief PC (pump controller) firmware entry point and RTOS application task.
+ * @req PC-T-004
+ * @req SYS-T-017
  *
  * At reset all GPIOs are in a de-energized/analog state, so no output can be
  * driven high before the application configures it. The application task runs

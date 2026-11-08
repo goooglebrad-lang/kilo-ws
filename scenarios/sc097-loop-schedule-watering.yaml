@@ -16,7 +16,7 @@
 #   eventually_within: wc.volume ge 5000 (within 8000 ms)
 #   eventually_within: wc.done eq 1 (within 8000 ms)
 #
-# Cross-reference: SC097; action/observation vocabulary in
+# Cross-reference: SC097; WC-F-003, WC-T-008; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

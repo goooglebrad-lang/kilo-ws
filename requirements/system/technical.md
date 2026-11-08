@@ -1,0 +1,207 @@
+# SYS — Technical Requirements (SYS-T-xxx)
+
+System-wide technical contracts: authority, arbitration, time, durability, records, resources and qualification.
+
+### SYS-T-001 — Boot-safe authority selection  [priority: M · status: blocked] {NEW}
+
+The system shall boot safe and explicitly select either WC-controlled or standalone authority; readiness gates shall depend on the operation rather than irrelevant optional peripherals, invalid role/config/calibration shall inhibit affected watering, and TEST mode shall never disable electrical limits, bounded actuation, stop, or ownership guards.
+
+- **Origin:** GR-01
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-01 · F06 · F09
+- **Verify:** GS-01/GS-02
+- **Task:** GP-04
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-002 — Single hydraulic command arbiter  [priority: M · status: planned] {NEW}
+
+A single command arbiter shall own each hydraulic resource across automatic, manual, maintenance, self-test, and update operations, serializing all shared-manifold/common-meter deliveries with no simultaneous pumps; the queue shall be bounded and deterministic with fair order, expiry, and explicit rejection.
+
+- **Origin:** GR-02
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-02 · F36
+- **Verify:** GS-07/GS-12
+- **Task:** GP-18
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-003 — Operation identity and idempotent START  [priority: M · status: planned] {NEW}
+
+Every start shall carry an operation ID, target, config revision, and idempotency key, with acceptance, queuing, and observed execution reported separately; duplicate START shall return the same operation, clean completion shall permit a distinct later operation without clearing unrelated faults, and stale sessions shall not reopen outputs.
+
+- **Origin:** GR-06
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-06 · F02
+- **Verify:** GS-05/GS-06
+- **Task:** GP-18
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-004 — Time base (monotonic vs UTC/offset/DST)  [priority: M · status: planned] {NEW}
+
+The system shall separate monotonic safety time from valid UTC with an explicit local offset/timezone policy, using a configured fixed offset without automatic DST at minimum and stating so in the UI; repeated DST local times shall execute once and nonexistent local times be skipped, and time changes shall never extend live permits or replay claims.
+
+- **Origin:** GR-15
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-15 · F30
+- **Verify:** GS-13/GS-16
+- **Task:** GP-06
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-005 — Crash-durable occurrence and claim state  [priority: M · status: planned] {NEW}
+
+The system shall persist occurrence identity, claims, operation status, budget reservations, and soak recovery state before irreversible actuation; configuration changes shall not recreate eligible occurrences, and interrupted runs shall recover as aborted or uncertain with outputs off, never automatically delivering the remaining portion after reboot.
+
+- **Origin:** GR-17
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-17 · F08
+- **Verify:** GS-19
+- **Task:** GP-11
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-006 — Isolation evidence and hydraulic uncertainty  [priority: M · status: planned] {NEW}
+
+The system shall distinguish electrical command, voltage evidence, hydraulic response, and mechanically verified closure, and shall treat post-stop flow, suspected siphon, check-valve leak, air, and occlusion as observable conditions rather than certain component labels; unknown isolation shall inhibit the entire shared affected path, including other VCs on a trunk.
+
+- **Origin:** GR-22
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-22 · F43
+- **Verify:** GS-23/GS-24
+- **Task:** GP-18/GP-21
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-007 — Fault matrix and readiness derivation  [priority: M · status: planned] {NEW}
+
+The system shall publish a fault matrix with detection evidence, severity, affected scope, debounce, worst-case detection/stop time, latch, clear prerequisites, and operator action, and shall derive readiness and LED/UI priority from it; acknowledgement shall silence and record awareness only and shall not clear a present critical condition.
+
+- **Origin:** GR-25
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-25 · F42
+- **Verify:** GS-14/GS-25
+- **Task:** GP-21
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-008 — Config versioning and validation  [priority: M · status: planned] {NEW}
+
+Configurations and calibrations shall be versioned and validated for units, ranges, overflow, and cross-field constraints before narrowing, using atomic revisions with readback and explicit effective status; edits to a relevant active run shall be rejected or staged until stopped, and every exposed setting shall affect behavior or be clearly unsupported or read-only.
+
+- **Origin:** GR-31
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-31 · F21 · F32
+- **Verify:** GS-18/GS-32
+- **Task:** GP-09
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-009 — Crash-durable commit semantics  [priority: M · status: planned] {NEW}
+
+The system shall define crash-durable commit separately from in-memory acceptance, document a persistent state location for normal host launch with explicit ephemeral mode, and ensure MCU storage respects actual erase/block geometry and RAM limits; short reads or writes shall not corrupt live state.
+
+- **Origin:** GR-32
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-32 · F19
+- **Verify:** GS-19/GS-33
+- **Task:** GP-10
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-010 — Operation records  [priority: M · status: planned] {NEW}
+
+The system shall store production operation records capturing operation/zone/device IDs, trigger, config/calibration revision, requested/common-meter/estimated-destination/uncertain volume, start/end monotonic and valid civil times, outcome, fault, and isolation quality; replacement shall preserve historical attribution.
+
+- **Origin:** GR-33
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-33 · F11 · F39
+- **Verify:** GS-05/GS-34
+- **Task:** GP-27
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-011 — Telemetry retention budget  [priority: M · status: planned] {NEW}
+
+The system shall store per-device and per-sensor telemetry with unit and quality rather than an untyped scalar stream, and shall calculate at least 100-day capacity from all configured series and approved rates plus events, index, gaps, and headroom; counters and dropped intervals shall be logged explicitly, and an optional SD failure shall yield degraded history with coverage rather than fabricated data.
+
+- **Origin:** GR-34
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-34 · F39
+- **Verify:** GS-35/GS-36
+- **Task:** GP-27
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-012 — Update staging and recovery  [priority: M · status: planned] {NEW}
+
+Updates shall declare target role/hardware/protocol version, real size, integrity, and recovery capabilities, with realistic chunking and staging that fit the hardware plus defined cancel, resume, status, and second-update behavior; an update shall hold exclusive maintenance authority with outputs safe and sufficient power, and ACTIVE shall never be treated as proof of running new firmware.
+
+- **Origin:** GR-36
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-36 · F17
+- **Verify:** GS-37
+- **Task:** GP-32
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-013 — Bounded resources and time arithmetic  [priority: M · status: planned] {NEW}
+
+All queues, buffers, and loops shall be bounded and complete services sized on fixed flash/RAM, with scheduler advancement idempotent and incremental, overflow-safe time and counter arithmetic, and measured stack margins; long storage or export work shall be paged and run at lower priority.
+
+- **Origin:** GR-48
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-48 · F21 · F29
+- **Verify:** GS-17
+- **Task:** GP-34
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-014 — CI gates and hardware qualification  [priority: M · status: planned] {NEW}
+
+CI shall separately gate host, sanitizer, browser, and cross-build/resource checks with explicit failure when required tools are missing, publishing revision, configuration, seed, results, limitations, and resource artifacts; actual target timing, stack, interrupt, and watchdog checks shall be performed before deployment.
+
+- **Origin:** GR-47
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** GR-47 · F26
+- **Verify:** GS-46
+- **Task:** GP-37
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-015 — Checked units arithmetic  [priority: M · status: implemented] {NEW}
+
+The system shall provide checked scaled arithmetic with saturating addition and subtraction, range clamping, and checked multiplication and division so that unit conversions and control calculations cannot silently overflow.
+
+- **Origin:** S03
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** S03
+- **Verify:** test_units
+- **Task:** —
+- **Evidence:** test_units
+- **Deprecated by:** —
+
+### SYS-T-016 — Two-clock time contract  [priority: M · status: implemented] {NEW}
+
+The system shall maintain a two-clock time contract separating a saturating monotonic microsecond counter from a calendar time carrying explicit validity and a fixed UTC offset, so safety timing never depends on civil-clock validity.
+
+- **Origin:** S03
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** S03 · GP-06
+- **Verify:** test_time
+- **Task:** —
+- **Evidence:** test_time
+- **Deprecated by:** —
+
+### SYS-T-017 — Static allocation and resource size gates  [priority: M · status: implemented] {NEW}
+
+The firmware shall use static allocation within fixed flash/RAM and enforce per-role resource size gates, so that complete services are proven to fit the target hardware rather than only passing self-checks.
+
+- **Origin:** S02
+- **Added:** 2026-11-07 · **Changed:** —
+- **Trace:** S02 · S25 · S19
+- **Verify:** s02-size-report.md · s19-resource-ledger.md
+- **Task:** —
+- **Evidence:** s02-size-report.md · s19-resource-ledger.md
+- **Deprecated by:** —

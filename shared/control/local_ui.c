@@ -1,6 +1,8 @@
 /**
  * @file local_ui.c
  * @brief Implementation of local UI state and LED priority (see local_ui.h).
+ *
+ * @req SYS-T-007
  */
 
 #include "shared/control/local_ui.h"

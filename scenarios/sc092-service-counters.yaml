@@ -16,7 +16,7 @@
 #   finally: maint.pump_runtime_s eq 0
 #   finally: maint.lifetime_volume_ul eq 123456
 #
-# Cross-reference: SC092; action/observation vocabulary in
+# Cross-reference: SC092; PC-F-003, SYS-T-010; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

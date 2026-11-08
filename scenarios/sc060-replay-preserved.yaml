@@ -18,7 +18,7 @@
 #   finally: store.last_commit eq 1
 #   finally: hist.count eq 2
 #
-# Cross-reference: SC060; action/observation vocabulary in
+# Cross-reference: SC060; SIM-T-003, FLS-T-002; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

@@ -2,6 +2,8 @@
  * @file operation_store.c
  * @brief Implementation of the durable operation admission store (see
  *        operation_store.h).
+ *
+ * @req FLS-T-010
  */
 
 #include "shared/data/operation_store.h"

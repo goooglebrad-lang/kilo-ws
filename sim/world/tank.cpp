@@ -1,6 +1,7 @@
 /**
  * @file tank.cpp
  * @brief Implementation of the conservatively bounded tank (see tank.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/tank.h"

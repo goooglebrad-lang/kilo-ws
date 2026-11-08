@@ -5,6 +5,8 @@
  * @file quality.h
  * @brief Sensor/telemetry quality contract.
  *
+ * @req SYS-T-011
+ *
  * A raw reading is never trusted implicitly: every telemetry value carries a
  * quality flag, a unit-scale pair and the monotonic time it was captured, so
  * the controller can distinguish fresh valid data from stale, invalid or

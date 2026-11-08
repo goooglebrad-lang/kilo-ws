@@ -15,7 +15,7 @@
 #   finally: comm.count eq 2
 #   finally: comm.topology_valid eq 1
 #
-# Cross-reference: SC009; action/observation vocabulary in
+# Cross-reference: SC009; COM-T-001, COM-T-002; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

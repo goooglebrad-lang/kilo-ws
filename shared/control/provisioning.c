@@ -1,6 +1,8 @@
 /**
  * @file provisioning.c
  * @brief Implementation of the WiFi provisioning state machine (see provisioning.h).
+ *
+ * @req WC-T-016
  */
 
 #include "shared/control/provisioning.h"

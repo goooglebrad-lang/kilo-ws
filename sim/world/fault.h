@@ -5,6 +5,8 @@
  * @file fault.h
  * @brief Scoped fault injection.
  *
+ * @req FLT-T-002
+ *
  * Faults are activated by scope + id and consumed by the physical models as
  * *inputs* (a forced-off pump, a valve leak, a stale sensor, a corrupted stored
  * value). Firmware diagnosis flags are never rewritten; the model observes the

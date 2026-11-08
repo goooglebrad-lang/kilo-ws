@@ -16,7 +16,7 @@
 #   finally: pc.state eq 5
 #   never: pc.dose_complete eq 1
 #
-# Cross-reference: SC062; action/observation vocabulary in
+# Cross-reference: SC062; PC-T-005, SYS-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

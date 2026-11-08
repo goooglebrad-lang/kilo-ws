@@ -5,6 +5,8 @@
  * @file crc24.h
  * @brief CRC-24/OpenPGP error-detection code.
  *
+ * @req COM-T-005
+ *
  * Polynomial 0x864CFB, initial value 0xB704CE, no input/output reflection, no
  * final XOR. The result is a 24-bit value (bits 23..0). This is used to sign
  * every packed frame at the transport boundary.

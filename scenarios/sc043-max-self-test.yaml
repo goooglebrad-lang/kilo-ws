@@ -14,7 +14,7 @@
 #   finally: check.planned eq 4
 #   finally: check.pass_count eq 4
 #
-# Cross-reference: SC043; action/observation vocabulary in
+# Cross-reference: SC043; SYS-F-003, WC-T-009; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

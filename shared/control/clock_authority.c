@@ -1,6 +1,8 @@
 /**
  * @file clock_authority.c
  * @brief Implementation of the clock authority (see clock_authority.h).
+ *
+ * @req SYS-T-004
  */
 
 #include "shared/control/clock_authority.h"

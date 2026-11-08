@@ -5,6 +5,8 @@
  * @file soil.h
  * @brief Bounded soil-moisture evolution.
  *
+ * @req SIM-T-006
+ *
  * dM/dt = inflow - evap - k*M (first-order drain, k in 1/s), clamped to
  * [0, capacity]. Runoff beyond capacity is lost and moisture is never negative,
  * so the profile stays within documented bounds and Euler integration

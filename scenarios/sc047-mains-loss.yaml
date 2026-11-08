@@ -12,7 +12,7 @@
 #   finally: psu.source eq 2
 #   finally: psu.rail0 eq 1
 #
-# Cross-reference: SC047; action/observation vocabulary in
+# Cross-reference: SC047; WC-T-006, WC-T-005; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

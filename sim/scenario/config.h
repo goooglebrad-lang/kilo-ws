@@ -5,6 +5,8 @@
  * @file config.h
  * @brief Versioned YAML configuration schema (host-only).
  *
+ * @req SIM-F-002
+ *
  * The schema describes the system topology, calibration profiles and initial
  * physical state for a scenario run. Parsing is strict: unknown fields, bad
  * references, duplicate IDs, out-of-range values and unknown units are rejected

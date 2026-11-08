@@ -13,7 +13,7 @@
 #   finally: check.status eq 3
 #   finally: check.planned eq 2
 #
-# Cross-reference: SC082; action/observation vocabulary in
+# Cross-reference: SC082; WC-T-009, SYS-F-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

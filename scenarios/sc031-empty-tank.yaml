@@ -12,7 +12,7 @@
 #   eventually_within: pc.fault eq 4 (within 10000 ms)
 #   never: pc.pump_on eq 1
 #
-# Cross-reference: SC031; action/observation vocabulary in
+# Cross-reference: SC031; WC-T-004, WC-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

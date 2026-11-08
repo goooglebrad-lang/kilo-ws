@@ -1,6 +1,9 @@
 /**
  * @file calibration.c
  * @brief Implementation of validated calibration setpoint edits (see calibration.h).
+ *
+ * @req WC-T-001
+ * @req PC-T-002
  */
 
 #include "shared/control/calibration.h"

@@ -22,7 +22,7 @@
 #   finally: query.gaps eq 1
 #   finally: query.uncertain eq 1
 #
-# Cross-reference: SC083; action/observation vocabulary in
+# Cross-reference: SC083; FLS-T-007, FLS-T-008; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

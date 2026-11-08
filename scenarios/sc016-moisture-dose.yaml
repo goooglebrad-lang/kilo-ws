@@ -16,7 +16,7 @@
 #   eventually_within: moist.dose_now eq 1 (within 20 ms)
 #   finally: moist.reserved_ul eq 5000
 #
-# Cross-reference: SC016; action/observation vocabulary in
+# Cross-reference: SC016; WC-T-002, WC-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

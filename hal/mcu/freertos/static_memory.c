@@ -8,6 +8,8 @@
  * heap reserve and no pvPortMalloc call site on these targets.
  */
 
+// REQ: SYS-T-017
+
 #include "FreeRTOS.h"
 #include "task.h"
 

@@ -4,6 +4,17 @@
 /**
  * @file wc_api.h
  * @brief WC `/api/v1` HTTP route handlers and host-model accessors (S17).
+ * @req WC-T-011
+ * @req WC-T-012
+ * @req WC-F-001
+ * @req WC-F-002
+ * @req WC-F-003
+ * @req WC-F-004
+ * @req WC-F-005
+ * @req WC-F-006
+ * @req UI-F-001
+ * @req UI-F-002
+ * @req UI-F-004
  *
  * The product Web UI drives the real S12-S16 primitives through these routes:
  * status/devices (dashboard), check-runs (System Checks via the C++ coordinator

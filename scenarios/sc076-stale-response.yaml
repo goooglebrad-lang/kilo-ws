@@ -18,7 +18,7 @@
 #   finally: link.stats_duplicate eq 1
 #   finally: link.state eq 0
 #
-# Cross-reference: SC076; action/observation vocabulary in
+# Cross-reference: SC076; COM-T-003, COM-T-007; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

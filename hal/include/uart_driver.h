@@ -5,6 +5,8 @@
  * @file uart_driver.h
  * @brief UART/RS-485 driver seam (the hardware-side half of Phase B).
  *
+ * @req COM-T-004
+ *
  * @ref irr_byte_link_t is what the portable node runtime sees; this is the
  * byte-level peripheral driver behind it. A driver owns the USART, the RS-485
  * driver-enable (DE) line and (when implemented) the RX ring, and reports

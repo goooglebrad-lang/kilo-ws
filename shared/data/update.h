@@ -6,6 +6,8 @@
  * @brief Host update and recovery workflow (S16), shared C11 over the S07
  *        primitives.
  *
+ * @req SYS-T-012
+ *
  * A chunked image transfer with durable progress and explicit activation
  * states. A manifest declares the target role, version, length and content
  * hash; chunks are staged to a fixed media region and progress is persisted to

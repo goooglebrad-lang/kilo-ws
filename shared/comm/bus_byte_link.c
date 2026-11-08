@@ -2,6 +2,8 @@
  * @file bus_byte_link.c
  * @brief Implementation of the virtual-bus byte-link adapter (see
  *        bus_byte_link.h).
+ *
+ * @req COM-T-007
  */
 
 #include "shared/comm/bus_byte_link.h"

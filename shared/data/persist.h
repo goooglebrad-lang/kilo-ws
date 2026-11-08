@@ -5,6 +5,8 @@
  * @file persist.h
  * @brief Durable device-state snapshot (S15), shared C11 over config_store.
  *
+ * @req FLS-T-008
+ *
  * Preserves the serial/calibration identity, the water estimate, the uncertain
  * time flag and the service counters across reboot and media loss. The blob is
  * packed to a fixed 41-byte layout and committed through the two-slot,

@@ -5,6 +5,10 @@
  * @file discovery.h
  * @brief Serial-based discovery and address assignment.
  *
+ * @req COM-T-001
+ * @req COM-T-002
+ * @req COM-T-007
+ *
  * Uses a bit-serial trie search (the same scheme as 1-Wire ROM search): at each
  * bit, the master probes for devices that present a 0; when a slot collides, it
  * recurses into the 0-branch then the 1-branch. The result is a unique,

@@ -1,6 +1,8 @@
 /**
  * @file wire_budget.c
  * @brief Implementation of the wire-budget calculation (see wire_budget.h).
+ *
+ * @req COM-T-011
  */
 
 #include "shared/comm/wire_budget.h"

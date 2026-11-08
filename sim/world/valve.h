@@ -5,6 +5,8 @@
  * @file valve.h
  * @brief Valve gate with an explicit closed-state leak input.
  *
+ * @req SIM-T-006
+ *
  * When open, inlet flow passes through; when closed, only a configurable leak
  * (a hydraulic fault, injected through the model input) passes. The leak is an
  * explicit input so an unobservable parallel leak can be represented without

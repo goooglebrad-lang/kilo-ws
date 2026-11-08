@@ -1,6 +1,8 @@
 /**
  * @file command.c
  * @brief Implementation of the bounded command-output ring (see command.h).
+ *
+ * @req SYS-T-013
  */
 
 #include "shared/control/command.h"

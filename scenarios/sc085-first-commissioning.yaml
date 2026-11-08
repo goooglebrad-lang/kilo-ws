@@ -17,7 +17,7 @@
 #   finally: ui.provisioning eq 1
 #   finally: ui.led eq 4
 #
-# Cross-reference: SC085; action/observation vocabulary in
+# Cross-reference: SC085; COM-F-001, COM-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

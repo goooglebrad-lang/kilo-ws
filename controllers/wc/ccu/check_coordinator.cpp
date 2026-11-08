@@ -1,6 +1,7 @@
 /**
  * @file check_coordinator.cpp
  * @brief Implementation of the boot-integrity and check-run coordinators.
+ * @req WC-T-009
  */
 
 #include "controllers/wc/ccu/check_coordinator.h"

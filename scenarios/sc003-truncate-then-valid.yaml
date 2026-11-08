@@ -15,7 +15,7 @@
 #   eventually_within: frame.unpack_status eq 1 (within 30 ms)
 #   finally: frame.unpack_status eq 0
 #
-# Cross-reference: SC003; action/observation vocabulary in
+# Cross-reference: SC003; COM-T-008, COM-T-005; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

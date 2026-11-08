@@ -1,6 +1,7 @@
 /**
  * @file engine.c
  * @brief Implementation of the deterministic single-thread event engine (see engine.h).
+ * @req SIM-T-005
  */
 
 #include "sim/core/engine.h"

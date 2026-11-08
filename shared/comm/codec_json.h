@@ -5,6 +5,8 @@
  * @file codec_json.h
  * @brief JSON codec for the shared message catalog.
  *
+ * @req COM-T-006
+ *
  * JSON is used for golden test vectors and host-side tooling; the MCU uses the
  * packed binary codec. The decoder is strict: unknown fields, missing fields,
  * malformed documents, trailing content and NaN/Infinity values are rejected.

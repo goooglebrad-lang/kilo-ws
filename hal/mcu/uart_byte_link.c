@@ -1,6 +1,7 @@
 /**
  * @file uart_byte_link.c
  * @brief `irr_byte_link_t` callbacks implemented over an `irr_uart_driver_t`.
+ * @req COM-T-004
  */
 
 #include "hal/mcu/uart_byte_link.h"

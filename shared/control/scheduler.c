@@ -1,6 +1,8 @@
 /**
  * @file scheduler.c
  * @brief Implementation of recurrence rules over UTC civil time (see scheduler.h).
+ *
+ * @req WC-F-003
  */
 
 #include "shared/control/scheduler.h"

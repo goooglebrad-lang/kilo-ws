@@ -4,6 +4,8 @@
 /**
  * @file psu_controller.h
  * @brief PSU (power supply unit) coordination controller.
+ * @req WC-T-005
+ * @req WC-T-006
  *
  * Static-state C++ controller (no heap, no exceptions, no RTTI, no static
  * local objects) so it links onto the STM32G030K6 without a C++ runtime. It

@@ -16,7 +16,7 @@
 #   eventually_within: ui.led eq 4 (within 130 ms)
 #   finally: ui.led eq 2
 #
-# Cross-reference: SC096; action/observation vocabulary in
+# Cross-reference: SC096; UI-F-002, WC-T-013; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

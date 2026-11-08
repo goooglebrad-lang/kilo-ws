@@ -2,6 +2,9 @@
  * @file operation.c
  * @brief Implementation of operation validators and browser-safe 64-bit
  *        helpers (see operation.h).
+ *
+ * @req SYS-T-003
+ * @req SYS-T-005
  */
 
 #include "shared/control/operation.h"

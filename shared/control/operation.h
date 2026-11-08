@@ -5,6 +5,9 @@
  * @file operation.h
  * @brief Operation identity and lifecycle contract (GP-03).
  *
+ * @req SYS-T-003
+ * @req SYS-T-005
+ *
  * An operation is a single admitted unit of work on one hydraulic authority.
  * It is identified by a durable monotonically allocated 64-bit ID (never reused
  * after restart) and carries a request, an observed view, and an explicit

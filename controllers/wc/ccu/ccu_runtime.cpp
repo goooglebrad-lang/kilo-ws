@@ -1,6 +1,7 @@
 /**
  * @file ccu_runtime.cpp
  * @brief Implementation of the CCU application runtime and its C bridge.
+ * @req WC-T-010
  */
 
 #include "controllers/wc/ccu/ccu_runtime.h"

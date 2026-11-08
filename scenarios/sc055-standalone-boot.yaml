@@ -17,7 +17,7 @@
 #   finally: sa.mode eq 1
 #   finally: sa.mode_rejected eq 0
 #
-# Cross-reference: SC055; action/observation vocabulary in
+# Cross-reference: SC055; PC-F-002, SYS-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

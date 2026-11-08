@@ -4,6 +4,7 @@
 /**
  * @file check_run_c_api.h
  * @brief C bridge over the C++ CheckRunCoordinator for the WC HTTP API.
+ * @req WC-T-009
  *
  * The WC HTTP API is C11; these extern "C" entry points let it drive the real
  * C++ check-run coordinator (one active run at a time, host/single-tenant).

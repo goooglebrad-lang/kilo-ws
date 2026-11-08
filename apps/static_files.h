@@ -10,6 +10,10 @@
  * host servers and the WebUI acceptance test so both exercise the same code.
  */
 
+// REQ: WC-T-011 — /api/v1 static asset serving
+// REQ: UI-T-003 — static asset + gzip serving with traversal guard
+// REQ: SIM-T-008 — shared static module used by the simulator listener
+
 #include "shared/net/http.h"
 
 #ifdef __cplusplus

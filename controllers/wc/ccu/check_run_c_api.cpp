@@ -1,6 +1,7 @@
 /**
  * @file check_run_c_api.cpp
  * @brief Implementation of the C bridge over the C++ check-run coordinator.
+ * @req WC-T-009
  */
 
 #include "controllers/wc/ccu/check_run_c_api.h"

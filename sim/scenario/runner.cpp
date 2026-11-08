@@ -1,6 +1,7 @@
 /**
  * @file runner.cpp
  * @brief Implementation of the headless scenario runner (see runner.h).
+ * @req SIM-F-002
  */
 
 #include "sim/scenario/runner.h"

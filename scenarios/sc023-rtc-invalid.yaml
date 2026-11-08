@@ -12,7 +12,7 @@
 #   never: sched.due eq 1
 #   finally: sched.due eq 0
 #
-# Cross-reference: SC023; action/observation vocabulary in
+# Cross-reference: SC023; SYS-T-004, SYS-F-002; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

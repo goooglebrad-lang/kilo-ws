@@ -1,6 +1,7 @@
 /**
  * @file flow_meter.cpp
  * @brief Implementation of the pulse-based flow meter (see flow_meter.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/flow_meter.h"

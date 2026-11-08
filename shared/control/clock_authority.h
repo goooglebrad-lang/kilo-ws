@@ -5,6 +5,8 @@
  * @file clock_authority.h
  * @brief Clock authority (GP-06): the single owner of "what time is it now".
  *
+ * @req SYS-T-004
+ *
  * The irrigation system needs two distinct notions of time and a single place
  * that reconciles them:
  *

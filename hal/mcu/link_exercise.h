@@ -6,6 +6,8 @@
  * @brief Link-layer self-check exercised by the target skeletons so the link
  *        frame codec and supervisor are actually linked and measured in the
  *        resource reports.
+ *
+ * @req COM-T-005
  */
 
 #include <stddef.h>

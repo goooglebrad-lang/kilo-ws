@@ -1,6 +1,8 @@
 /**
  * @file units.c
  * @brief Implementation of checked scaled-unit arithmetic (see units.h).
+ *
+ * @req SYS-T-015
  */
 
 #include "shared/control/units.h"

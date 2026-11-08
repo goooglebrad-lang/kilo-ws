@@ -1,6 +1,7 @@
 /**
  * @file socket.c
  * @brief Implementation of the host POSIX TCP socket adapter (see socket.h).
+ * @req COM-T-012
  */
 
 #include "hal/host/socket.h"

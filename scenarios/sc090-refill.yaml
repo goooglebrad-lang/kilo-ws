@@ -15,7 +15,7 @@
 #   finally: maint.lifetime_consumed_ul eq 60000
 #   finally: maint.available_ul eq 90000
 #
-# Cross-reference: SC090; action/observation vocabulary in
+# Cross-reference: SC090; WC-F-006, WC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

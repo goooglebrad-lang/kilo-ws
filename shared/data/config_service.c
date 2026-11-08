@@ -2,6 +2,8 @@
  * @file config_service.c
  * @brief Implementation of the durable zone-configuration owner (see
  *        config_service.h).
+ *
+ * @req FLS-T-009
  */
 
 #include "shared/data/config_service.h"

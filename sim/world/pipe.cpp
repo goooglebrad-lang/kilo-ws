@@ -1,6 +1,7 @@
 /**
  * @file pipe.cpp
  * @brief Implementation of the linear pipe model (see pipe.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/pipe.h"

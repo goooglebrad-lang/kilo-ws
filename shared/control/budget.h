@@ -5,6 +5,8 @@
  * @file budget.h
  * @brief Bounded water-budget admission ledger (GP-12 component).
  *
+ * @req WC-T-003
+ *
  * This is a RAM ledger, not a durable admission authority. One owner must
  * journal changes atomically with admission/results before publishing them.
  * No product runtime uses this ledger yet. Never persist these structs as raw

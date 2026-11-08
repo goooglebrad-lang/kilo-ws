@@ -1,6 +1,8 @@
 /**
  * @file event.c
  * @brief Implementation of deterministic event ordering (see event.h).
+ *
+ * @req SIM-T-005
  */
 
 #include "shared/control/event.h"

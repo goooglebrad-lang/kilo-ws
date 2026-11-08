@@ -1,6 +1,7 @@
 /**
  * @file recorder.cpp
  * @brief Implementation of the frame recorder (see recorder.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/recorder.h"

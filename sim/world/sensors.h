@@ -6,6 +6,8 @@
  * @brief Telemetry channel catalog: raw and calibrated values with capability
  *        and quality.
  *
+ * @req SIM-T-006
+ *
  * Each channel is calibrated independently (calibrated = raw * gain num/den +
  * offset); a read reports VALID only for a supported channel with a sample fresh
  * enough to be inside the validity window, otherwise STALE or UNSUPPORTED.

@@ -14,7 +14,7 @@
 #   eventually_within: maint.op_applied_ul eq 1000 (within 20 ms)
 #   finally: maint.op_applied_ul eq 1000
 #
-# Cross-reference: SC057; action/observation vocabulary in
+# Cross-reference: SC057; SYS-T-001, PC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

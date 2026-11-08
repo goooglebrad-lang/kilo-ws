@@ -6,6 +6,8 @@
  * @brief Portable HAL seam (S32): the few peripherals the CCU application
  *        touches.
  *
+ * @req SIM-T-009
+ *
  * Host implementations live under `hal/host/` (sim time, POSIX timer, file
  * storage, loopback HTTP); target implementations are the STM32/RP2350 drivers
  * (or their honest stubs). This keeps the CCU application source identical on

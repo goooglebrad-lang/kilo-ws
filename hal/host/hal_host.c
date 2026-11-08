@@ -1,6 +1,7 @@
 /**
  * @file hal_host.c
  * @brief Host clock/timer implementation of the portable HAL (see hal_host.h).
+ * @req SIM-T-009
  */
 
 #include "hal/host/hal_host.h"

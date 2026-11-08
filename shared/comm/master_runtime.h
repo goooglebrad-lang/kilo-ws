@@ -5,6 +5,8 @@
  * @file master_runtime.h
  * @brief Portable master runtime: the bus-owner side of the on-wire loop.
  *
+ * @req COM-T-008
+ *
  * Mirrors node_runtime but for the master role: irr_master_send() encodes and
  * queues a command frame (HELLO/OPEN/CLOSE/STATUS) with the master's
  * session/sequence, and irr_master_receive() drains received bytes through a

@@ -8,27 +8,27 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 
 ## `shared/control/`
 
-### `time` — two-clock contract
+### `time` — two-clock contract (SYS-T-016)
 
 - `irr_time_us` (int64 µs), `IRR_TIME_NEVER` sentinel.
 - `irr_calendar_t` (UTC wall-clock + `valid` + `utc_offset_min`).
 - `irr_time_add_us` (saturating), `irr_time_between` (non-negative),
   `irr_time_compare`, `irr_time_is_due`.
 
-### `units` — checked scaled arithmetic
+### `units` — checked scaled arithmetic (SYS-T-015)
 
 - `irr_scaled_t { value, scale }` (physical = value × 10^scale).
 - `irr_mul_i64`/`irr_div_i64` (checked), `irr_scaled_mul`/`irr_scaled_div`,
   `irr_sat_add_i64`/`irr_sat_sub_i64`, `irr_in_range_i64`, `irr_clamp_i64`.
 - All overflow is rejected or clamped; a wrapped dose/pressure cannot occur.
 
-### `event` — event contract
+### `event` — event contract (SYS-T-013)
 
 - `irr_event_t { time, priority, device_id, seq, type, data }`.
 - `irr_event_compare` — deterministic total order (lower priority first, then
   seq). Priorities: POWER < PHYSICAL < DELIVERY < CONTROL < ASSERT.
 
-### `command` — bounded command queue
+### `command` — bounded command queue (SYS-T-013)
 
 - `irr_command_t`, `irr_command_queue_t`; push/pop/count/full. Fixed capacity.
 
@@ -36,7 +36,7 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 
 - `irr_quality_t` enum (header only); used by telemetry to mark stale/short/open.
 
-### `scheduler` — recurrence + civil↔epoch
+### `scheduler` — recurrence + civil↔epoch (SYS-T-005)
 
 - `irr_recurrence_t { kind (DAILY/WEEKLY/N_DAYS), weekday_mask, n_days, anchor_epoch,
   hour, minute, window_minutes }`.
@@ -47,17 +47,17 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
   1..31; values beyond a month's length clamp to its last day).
   (at-most-once), `restore`.
 
-### `moisture` — moisture campaign
+### `moisture` — moisture campaign (WC-T-002)
 
 - `irr_moisture_t` bounded dose + post-soak + rolling daily cap.
 - `init`, `restore`, `update`, `record_dose`, `reach_target`.
 
-### `standalone` — standalone PC authority
+### `standalone` — standalone PC authority (PC-F-002)
 
 - `irr_standalone_t`; `load`/`readback` (sets valid)/`enable` (explicit)/
   `set_mode` (rejects during delivery; AUTO needs valid+enabled).
 
-### `maintenance` — fill/blow-out/refill/counters/power-off
+### `maintenance` — fill/blow-out/refill/counters/power-off (WC-F-006)
 
 - `irr_maintenance_t`, `irr_service_counters_t`.
 - `irr_maint_begin/apply/end` (bounded, fill = commissioning only, blow-out = no
@@ -65,7 +65,7 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
   `irr_maint_reset_counters` (lifetime retained), `irr_maint_ready_poweroff`,
   `irr_maint_record_consumption`.
 
-### `calibration` — setpoint edits
+### `calibration` — setpoint edits (SYS-T-008)
 
 - `irr_calibration_t`, `irr_cal_field_t { DRY, WET, MAX_PRESSURE, DOSE }`.
 - `irr_calibration_set` validates range/order, increments `revision` on commit.
@@ -78,7 +78,7 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
   `system_fault`; `irr_provisioning_display_url` returns the URL/QR text only
   when connected. Radio/OLED/buzzer/button drivers stay hardware gates.
 
-### `local_ui` — fault/ack + LED
+### `local_ui` — fault/ack + LED (SYS-T-007)
 
 - `irr_local_ui_t`, `irr_led_pattern_t`.
 - `report_fault`/`acknowledge`/`inhibited`/`led`; ack never clears the condition
@@ -88,12 +88,12 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 
 ## `shared/comm/`
 
-### `crc24` / `hash`
+### `crc24` / `hash` (COM-T-005)
 
 - `irr_crc24` (CRC-24/OpenPGP, check value `0x21CF02`).
 - `irr_crc32` / `irr_hash_*` (CRC-32 IEEE, check value `0xCBF43926`).
 
-### `codec` / `codec_json` / `message`
+### `codec` / `codec_json` / `message` (COM-T-006)
 
 - `irr_msg_t` catalog (PING, TELEMETRY, discovery HELLO/HELLO_ACK, OPEN/CLOSE,
   STATUS/STATUS_ACK) with per-type byte budgets.
@@ -102,25 +102,25 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 - `irr_msg_pack`/`irr_msg_unpack` (strict, rejects trailing/short/CRC).
 - `irr_msg_json_encode`/`decode` for golden vectors and host tooling.
 
-### `json` — bounded JSON writer + strict parser
+### `json` — bounded JSON writer + strict parser (COM-T-012)
 
 - Writer: `irr_json_w_*` into a caller-owned buffer (flags overflow).
 - Parser (reader): `irr_json_begin_object/array`, `irr_json_next_key`,
   `irr_json_array_next`, `irr_json_read_string/int/bool/null`, `irr_json_skip_value`,
   `irr_json_end_object`. Rejects malformed/trailing/non-finite; no allocation.
 
-### `link` — framed link, sessions, dedup, leases
+### `link` — framed link, sessions, dedup, leases (COM-T-005)
 
 - `irr_link_frame_t` (address + session + seq + CRC), `irr_link_frame_pack/unpack`.
 - `irr_link_t` with retry/timeout, `new_session`, `request`, `tick`, `accept`.
 - `irr_lease_t` with `renew` (absolute extension, expiry wins at exact boundary).
 
-### `transport` / `discovery`
+### `transport` / `discovery` (COM-T-007)
 
 - `irr_bus_t` virtual bus with `add_node`, `send`, `step`, `inject_corruption`.
 - `irr_discovery_assign` resolves collisions and assigns addresses.
 
-### `bus_service` / `node_identity` / `pc_status_poll` / `wire_budget`
+### `bus_service` / `node_identity` / `pc_status_poll` / `wire_budget` (COM-T-009, COM-T-010, COM-T-011)
 
 - `irr_bus_service_*` — master-side one-outstanding-transaction service with
   class priority, bounded waits/pre-send retries, response turnaround, and exact
@@ -138,22 +138,22 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 
 | Module | Role | Public API |
 | --- | --- | --- |
-| `media` | 4 media kinds + fault injection | `irr_media_init/read/write/erase`, `irr_fault_reset` |
-| `record` | explicit record encoding | `irr_record_encode/decode/encoded_size` |
-| `config_store` | two-slot torn-safe commit | `irr_config_store_init/recover/commit/load` |
-| `revision` | staged revision + unarm fallback | `irr_revision_*` |
-| `append_log` | linear append log | `irr_append_log_init/recover/append/read` |
+| `media` (FLS-T-001) | 4 media kinds + fault injection | `irr_media_init/read/write/erase`, `irr_fault_reset` |
+| `record` (FLS-T-002) | explicit record encoding | `irr_record_encode/decode/encoded_size` |
+| `config_store` (FLS-T-002) | two-slot torn-safe commit | `irr_config_store_init/recover/commit/load` |
+| `revision` (FLS-T-002) | staged revision + unarm fallback | `irr_revision_*` |
+| `append_log` (FLS-T-002) | linear append log | `irr_append_log_init/recover/append/read` |
 | `storage` | fixed-record in-memory probe | `irr_storage_*` |
-| `history` | ring store (wrap/gaps/eviction); channels telemetry/event/checkrun/watering; hot FRAM ring + long-term SD ring (144k samples ≈ 100 days at 1/min) | `irr_history_*` |
-| `query` | range/cursor + aggregation | `irr_query_range`, `irr_query_aggregate` |
-| `persist` | identity/water/counter snapshot | `irr_persist_*` |
-| `update` | chunked staged transfer | `irr_update_*` |
+| `history` (FLS-T-008) | ring store (wrap/gaps/eviction); channels telemetry/event/checkrun/watering; hot FRAM ring + long-term SD ring (144k samples ≈ 100 days at 1/min) | `irr_history_*` |
+| `query` (FLS-T-008) | range/cursor + aggregation | `irr_query_range`, `irr_query_aggregate` |
+| `persist` (FLS-T-008) | identity/water/counter snapshot | `irr_persist_*` |
+| `update` (SYS-T-012) | chunked staged transfer | `irr_update_*` |
 
 ---
 
 ## `shared/net/`
 
-### `http` — minimal HTTP/1.1 server core
+### `http` — minimal HTTP/1.1 server core (COM-T-012)
 
 - `irr_http_stream_t` (read/write callbacks — transport-agnostic).
 - `irr_http_route_t` fixed method/path table; `irr_http_serve` parses one request
@@ -165,26 +165,26 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 
 ## `controllers/`
 
-### PC — `pc/pc_controller.{h,c}` (C11)
+### PC — `pc/pc_controller.{h,c}` (C11) (PC-T-004, PC-T-005)
 
 Arbiter over 4 outlets with a protection lattice (wet/enclosure, pressure
 disagreement >5%, blockage, empty tank, isolation, stuck open/closed). Terminal
 STOP fencing; reserve pump tried at most once (verified failure only); cumulative
 dose meters. `irr_pc_config_default/init/step/reset` + `irr_pc_selfcheck`.
 
-### VC — `vc/vc_controller.{h,c}` (C11)
+### VC — `vc/vc_controller.{h,c}` (C11) (VC-T-001, VC-T-002)
 
 Addressed valve with lease expiry, stale-renewal rejection, idempotent duplicate
 renewal (absolute extension), sensorless operation, SENSOR/COIL fault distinction,
 per-boot counters and two-slot persistent identity. `irr_vc_*` + `irr_vc_selfcheck`.
 
-### PSU — `wc/psu/psu_controller.{h,cpp}` (C++17)
+### PSU — `wc/psu/psu_controller.{h,cpp}` (C++17) (WC-T-005)
 
 `irr::psu::PsuController`: two-step bring-up (Off→RailsUp→On), local protection
 latch, CCU-loss grace, mains/battery policy, shutdown preserving the external PC
 rail, update preserving rails. `irr_psu_selfcheck`.
 
-### WC coordinator — `wc/ccu/wc_coordinator.{h,cpp}` (C++17)
+### WC coordinator — `wc/ccu/wc_coordinator.{h,cpp}` (C++17) (WC-T-007, WC-T-008)
 
 `CommissioningCoordinator` (inventory, serial binding, replacement preserving
 history, re-arm), `DeviceSupervisor` (link supervision, conservative lease bound),
@@ -194,14 +194,14 @@ stateless façade over the `CommissioningCoordinator` inventory;
 `WateringCoordinator` references both. Ownership and wiring are diagrammed in
 [`ARCHITECTURE.md`](ARCHITECTURE.md) §8.4.
 
-### Check coordinators — `wc/ccu/check_coordinator.{h,cpp}` (C++17)
+### Check coordinators — `wc/ccu/check_coordinator.{h,cpp}` (C++17) (WC-T-009)
 
 `BootIntegrityCoordinator` (dependency-ordered checks, degraded scopes, deadlines,
 no automatic hydraulic test) and `CheckRunCoordinator` (run IDs, BUSY, cancel +
 verify-stop, incomplete-on-reboot, full planned list incl. skipped/unsupported).
 C bridge in `check_run_c_api.{h,cpp}`.
 
-### Watering loop — `wc/ccu/watering_loop.{h,cpp}` (C++17)
+### Watering loop — `wc/ccu/watering_loop.{h,cpp}` (C++17) (WC-T-008)
 
 `WateringLoop` ties the schedule/moisture/manual decision primitives to the real
 `WateringCoordinator`: up to 36 plan entries (`WateringEntry`, one per watering
@@ -214,7 +214,7 @@ coordinator. `manualDeliver(...)` issues a one-shot request. Accessors:
 `entryCount`, `entry`, `busy`, `accounted(destination)`, `schedulesClaimed`,
 `dosesReleased`.
 
-### WC API — `wc/api/wc_api.{h,c}` (C11)
+### WC API — `wc/api/wc_api.{h,c}` (C11) (WC-T-011)
 
 `/api/v1` route handlers over the real primitives: status/devices, network
 (`/network`, discovery-derived PC/VC inventory), telemetry (current + per-device
@@ -230,24 +230,24 @@ world/topology/watering state.
 
 ## `sim/` (host only)
 
-### `core/engine` — deterministic event engine
+### `core/engine` — deterministic event engine (SIM-T-005)
 
 `irr_engine_t` with bounded queue/trace, generation-tagged handles, zero-time
 budget, pause/resume. `irr_engine_init/reset/schedule/advance/now/trace_equal`.
 
-### `world/*` — physical models
+### `world/*` — physical models (SIM-T-006, FLT-T-002)
 
 `HydraulicSystem` (closed path, mass-balance residual), `FaultInjector` (scoped
 faults applied as model inputs), and `Tank/Pump/Valve/FlowMeter/Soil/Sensors/Pipe`
 sub-models. Faults never rewrite firmware diagnosis flags.
 
-### `scenario/*` — YAML schema + runner
+### `scenario/*` — YAML schema + runner (SIM-F-002)
 
 `irr::Config` (topology/profiles/observations), `irr::Scenario`
 (inputs/assertions), `irr::parseConfig`/`irr::parseScenario` (strict),
 `irr::runScenario` (timeline + assertion evaluation), `main` (CLI).
 
-### `api/sim_api` — simulator `/api/v1`
+### `api/sim_api` — simulator `/api/v1` (SIM-F-001, SIM-T-008)
 
 `irr_sim_api_init/tick/routes`: world ground truth, model edits, fault
 inject/clear, execution control (pause/step/speed/reset), scenario run, topology

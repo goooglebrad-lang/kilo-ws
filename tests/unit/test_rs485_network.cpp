@@ -1,3 +1,4 @@
+// Requirements: COM-T-007, SIM-T-007
 #include <cstdio>
 #include <cstring>
 

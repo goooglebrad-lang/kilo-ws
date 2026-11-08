@@ -2,6 +2,7 @@
  * @file hash.c
  * @brief Implementation of the CRC-32 content hash (see hash.h).
  */
+// REQ: SYS-T-012
 
 #include "shared/comm/hash.h"
 

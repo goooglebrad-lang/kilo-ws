@@ -27,7 +27,7 @@
 #   finally: query.next_cursor eq 8
 #   finally: query.last_value eq 80
 #
-# Cross-reference: SC084; action/observation vocabulary in
+# Cross-reference: SC084; FLS-T-007, FLS-T-011; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

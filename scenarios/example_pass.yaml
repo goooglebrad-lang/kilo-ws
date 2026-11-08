@@ -1,4 +1,5 @@
 # Example passing scenario (harness demonstration, not an acceptance case).
+# Cross-reference: SC-EXAMPLE-PASS; SIM-F-002
 schema: 1
 id: SC-EXAMPLE-PASS
 config: default

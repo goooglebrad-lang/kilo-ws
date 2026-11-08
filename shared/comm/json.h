@@ -5,6 +5,8 @@
  * @file json.h
  * @brief Bounded JSON writer and strict parser (S17).
  *
+ * @req COM-T-012
+ *
  * The writer appends to a caller-owned fixed buffer and flags overflow instead
  * of reallocating. The parser is a strict recursive-descent reader over a
  * caller-owned buffer: it rejects malformed documents, trailing content,

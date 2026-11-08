@@ -6,6 +6,8 @@
  * @brief Bounded ring history store (S15), shared C11 over the S07 media
  *        primitive.
  *
+ * @req FLS-T-008
+ *
  * A fixed-size ring of telemetry/event/check-run samples persisted to a media
  * region. Each slot is a fixed 24-byte entry with a monotonic sequence number
  * and a CRC-24; a torn write or bit rot shows up as a corrupted slot (a visible

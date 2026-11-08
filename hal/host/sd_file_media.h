@@ -6,6 +6,9 @@
  * @brief File-backed SD-style medium (S39): a large logical SD region for the
  *        long-term history ring on the host.
  *
+ * @req SIM-T-009
+ * @req FLS-T-001
+ *
  * The medium kind is IRR_MEDIA_SD but the host substitute is byte-addressable
  * (erase_size 1) so a history slot can be appended without block emulation.
  * A real SD implementation needs a block-aware history layer; that mapping is

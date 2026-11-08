@@ -5,6 +5,9 @@
  * @file paged_file_media.h
  * @brief Bounded-memory, file-backed media (GP-10 host backend).
  *
+ * @req SIM-T-009
+ * @req FLS-T-001
+ *
  * Unlike irr_file_media_t, which keeps the whole image in a caller-owned RAM
  * buffer and rewrites it on save, this backend keeps only an open descriptor
  * and performs pread/pwrite directly against the file. The logical geometry is

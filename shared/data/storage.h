@@ -5,6 +5,8 @@
  * @file storage.h
  * @brief Fixed-record storage probe (S05).
  *
+ * @req FLS-T-002
+ *
  * A bounded, in-memory fixed-record store with CRC-24 integrity, used to prove
  * round-trip of codec-serialized versioned configuration and fault-journal
  * records before the real FRAM/flash medium driver lands (S07). Each record is

@@ -12,9 +12,9 @@ flowchart TB
 ```
 
 All formats are little-endian unless noted. CRC is the atomic commit point — a
-torn write fails the CRC and leaves the previous generation valid.
+torn write fails the CRC and leaves the previous generation valid (FLS-T-002).
 
-## 1. `media` — media kinds and fault injection
+## 1. `media` — media kinds and fault injection (FLS-T-001)
 
 `irr_media_t` wraps a backing byte array and models four kinds:
 
@@ -28,7 +28,7 @@ torn write fails the CRC and leaves the previous generation valid.
 `irr_fault_injector_t` can fail any read/write/erase at a chosen offset, or tear a
 write after N bytes, to verify recovery at every boundary.
 
-## 2. `record` — explicit record encoding
+## 2. `record` — explicit record encoding (FLS-T-002)
 
 ```
 [0..3]   magic 0x49525244 ("IRRD")
@@ -41,25 +41,25 @@ write after N bytes, to verify recovery at every boundary.
 `IRR_RECORD_MAX_PAYLOAD = 48`. Decode is lenient about trailing padding (fixed
 slots) but strict about magic/version/length/CRC.
 
-## 3. `config_store` — two-slot torn-safe commit
+## 3. `config_store` — two-slot torn-safe commit (FLS-T-002)
 
 Two 64-byte slots (`slot_a`, `slot_b`). Each holds one record whose payload is
 `[commit counter u32][user config]`. Commit writes the new record (incremented
 counter) to the inactive slot; the CRC is the commit point. Recovery selects the
 valid slot with the highest counter. `IRR_CONFIG_MAX_SIZE = 44` (48 − 4).
 
-## 4. `revision` — staged config + unarmed fallback
+## 4. `revision` — staged config + unarmed fallback (FLS-T-002)
 
 The config blob is `[revision u32][armed u8][data...]`. A change is staged,
 committed to the store, then reconciled by read-back; any mismatch or media
 failure leaves the system unarmed (safe), which is itself persisted.
 
-## 5. `append_log` — linear append log
+## 5. `append_log` — linear append log (FLS-T-002)
 
 17-byte entries: `[id u32][kind u8][len u8][data 8][CRC24 3]`. Recovery keeps the
 leading contiguous valid run and discards a torn tail. Bounded (no wrap).
 
-## 6. `history` — bounded ring store
+## 6. `history` — bounded ring store (FLS-T-008)
 
 24-byte entries, ring of `slot_count` slots:
 
@@ -79,7 +79,7 @@ leading contiguous valid run and discards a torn tail. Bounded (no wrap).
   corrupted slot. A failed append leaves the slot erased (retransmit-safe).
 - `oldest_slot`/`read_physical` support gap-aware linear iteration.
 
-## 7. `query` — bounded queries over `history`
+## 7. `query` — bounded queries over `history` (FLS-T-008)
 
 - `irr_query_range(channel, start, end, cursor, out, out_len, &next_cursor)`:
   half-open `[start, end)` over samples with a trusted epoch, in append order;
@@ -89,7 +89,7 @@ leading contiguous valid run and discards a torn tail. Bounded (no wrap).
   invalid samples increment `gaps` (never averaged); uncertain-time samples are
   counted into `uncertain` and never bucketed. `irr_query_bucket_mean` = sum/count.
 
-## 8. `persist` — identity/water/counter snapshot
+## 8. `persist` — identity/water/counter snapshot (FLS-T-008)
 
 41-byte blob committed through `config_store`:
 
@@ -107,7 +107,7 @@ leading contiguous valid run and discards a torn tail. Bounded (no wrap).
 A load with no valid slot returns defaults with `identity_valid=false` (partial
 history, not fabricated identity).
 
-## 9. `update` — chunked staged transfer
+## 9. `update` — chunked staged transfer (SYS-T-012)
 
 Durable 21-byte state blob committed through `config_store`:
 
@@ -121,7 +121,7 @@ from the bitwise complement of the stored finalized hash. States: IDLE → STAGI
 (durable progress) → VERIFIED (in-memory) → ACTIVE (durable). Wrong role/version/
 length/hash are rejected; an interrupted transfer resumes from `received`.
 
-## 10. Capacity notes
+## 10. Capacity notes (FLS-T-011, SYS-T-011)
 
 - WC host durable regions (S39): fixed config/update/history/settings layout,
   then a two-slot per-zone region (36 packed 44-byte records + CRC24), then a

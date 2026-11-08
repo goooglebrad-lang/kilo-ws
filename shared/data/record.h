@@ -5,6 +5,8 @@
  * @file record.h
  * @brief Explicit record encoding with validation (S07).
  *
+ * @req FLS-T-002
+ *
  * Layout (little-endian):
  * - [0..3] magic (u32)
  * - [4..5] version (u16)

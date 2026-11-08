@@ -13,6 +13,8 @@
  * been verified on a board.
  */
 
+// REQ: COM-T-004
+
 #include "hal/include/uart_driver.h"
 
 #include "hardware/gpio.h"

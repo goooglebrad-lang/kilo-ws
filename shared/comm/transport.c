@@ -1,6 +1,8 @@
 /**
  * @file transport.c
  * @brief Implementation of the virtual byte-timed bus (see transport.h).
+ *
+ * @req COM-T-007
  */
 
 #include "shared/comm/transport.h"

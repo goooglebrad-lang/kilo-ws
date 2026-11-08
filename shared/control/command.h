@@ -5,6 +5,8 @@
  * @file command.h
  * @brief Bounded command-output contract.
  *
+ * @req SYS-T-013
+ *
  * Core handlers never actuate hardware directly; they emit bounded commands
  * into a fixed-capacity queue that an adapter drains. The queue is a fixed
  * ring buffer with no allocation, so it is safe on the small MCUs and in the

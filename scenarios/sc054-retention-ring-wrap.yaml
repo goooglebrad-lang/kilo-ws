@@ -24,7 +24,7 @@
 #   finally: hist.count eq 8
 #   finally: hist.evicted eq 4
 #
-# Cross-reference: SC054; action/observation vocabulary in
+# Cross-reference: SC054; FLS-T-006, SYS-T-011; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

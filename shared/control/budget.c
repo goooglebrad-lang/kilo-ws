@@ -1,6 +1,8 @@
 /**
  * @file budget.c
  * @brief Implementation of the bounded water-budget admission ledger (see budget.h).
+ *
+ * @req WC-T-003
  */
 
 #include "shared/control/budget.h"

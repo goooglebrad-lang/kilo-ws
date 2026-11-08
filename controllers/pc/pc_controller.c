@@ -2,6 +2,9 @@
  * @file pc_controller.c
  * @brief Implementation of the PC local actuator and safety core (see
  *        pc_controller.h).
+ * @req PC-T-004
+ * @req PC-T-005
+ * @req PC-T-006
  */
 
 #include "controllers/pc/pc_controller.h"

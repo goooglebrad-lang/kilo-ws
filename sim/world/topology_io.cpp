@@ -2,6 +2,7 @@
  * @file topology_io.cpp
  * @brief Implementation of topology JSON (de)serialization and fixture I/O
  *        (see topology_io.h).
+ * @req SIM-T-008
  */
 
 #include "sim/world/topology_io.h"

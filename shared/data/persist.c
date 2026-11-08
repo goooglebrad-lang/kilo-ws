@@ -1,6 +1,8 @@
 /**
  * @file persist.c
  * @brief Implementation of the durable device-state snapshot (see persist.h).
+ *
+ * @req FLS-T-008
  */
 
 #include "shared/data/persist.h"

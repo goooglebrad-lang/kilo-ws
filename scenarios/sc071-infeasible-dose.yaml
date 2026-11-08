@@ -11,7 +11,7 @@
 #   never: pc.state eq 2
 #   finally: pc.state eq 1
 #
-# Cross-reference: SC071; action/observation vocabulary in
+# Cross-reference: SC071; WC-F-001, PC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

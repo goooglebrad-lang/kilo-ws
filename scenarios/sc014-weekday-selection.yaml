@@ -13,7 +13,7 @@
 #   eventually_within: sched.due eq 1 (within 20 ms)
 #   finally: sched.due eq 0
 #
-# Cross-reference: SC014; action/observation vocabulary in
+# Cross-reference: SC014; WC-F-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

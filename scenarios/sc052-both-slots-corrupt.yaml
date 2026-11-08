@@ -13,7 +13,7 @@
 # Expectation:
 #   finally: store.recovered eq 0
 #
-# Cross-reference: SC052; action/observation vocabulary in
+# Cross-reference: SC052; FLS-T-002, FLS-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

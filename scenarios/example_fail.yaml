@@ -1,4 +1,5 @@
 # Example failing scenario: `always pressure_pa > 0` is violated at t=0.
+# Cross-reference: SC-EXAMPLE-FAIL; SIM-F-002
 schema: 1
 id: SC-EXAMPLE-FAIL
 config: default

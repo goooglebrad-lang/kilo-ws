@@ -1,6 +1,7 @@
 /**
  * @file soil.cpp
  * @brief Implementation of the bounded soil-moisture model (see soil.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/soil.h"

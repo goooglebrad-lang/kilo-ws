@@ -5,6 +5,8 @@
  * @file hash.h
  * @brief CRC-32 (IEEE 802.3, reflected, polynomial 0xEDB88320) content hash (S16).
  *
+ * @req SYS-T-012
+ *
  * Used as the image identity/content hash in the update workflow. This is a
  * 32-bit integrity hash, not a cryptographic signature: the host recovery model
  * is not production bootloader validation (see plan S16). The streaming variant

@@ -1,6 +1,9 @@
 /**
  * @file maintenance.c
  * @brief Implementation of the maintenance workflow (see maintenance.h).
+ *
+ * @req PC-F-003
+ * @req WC-F-006
  */
 
 #include "shared/control/maintenance.h"

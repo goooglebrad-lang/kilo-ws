@@ -5,6 +5,8 @@
  * @file pc_node.h
  * @brief PC dispatch binding for the portable node runtime (S10 + transport
  *        glue).
+ * @req PC-T-005
+ * @req PC-T-007
  *
  * Maps wire messages onto the `irr_pc_t` command API and back:
  *   HELLO      -> HELLO_ACK (serial + role)

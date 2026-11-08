@@ -16,7 +16,7 @@ extend with new functionality.
 - `doxygen` is **not installed**.
 - Documentation already exists and is being reorganized: `docs/` (as-built
   reference), `plans/` (planning/execution), `requirements/input_documents/`
-  (raw requirements) and `requirements/gpt_requirements.md`.
+  (raw requirements) and the `requirements/` requirement tree.
 - Only 1 mermaid diagram exists (`plans/irrigation-system-plan.md`);
   `docs/ARCHITECTURE.md` uses ASCII art.
 - CI (`ci.yml`) installs only `cmake gcc g++ make`.
@@ -132,8 +132,8 @@ Add GitHub-renderable mermaid diagrams:
 ### A4. Cross-references
 
 - Full link sweep after every move/rename (README, `docs/`, `plans/`,
-  `audit.md`). The 19 `input_documents/` references plus `gpt_requirements.md`
-  and `docs/…` references are the known targets.
+  `audit.md`). The 19 `input_documents/` references plus the `requirements/`
+  tree and `docs/…` references are the known targets.
 
 ### A5. Tools, installation & build scripts
 
@@ -156,7 +156,7 @@ Add GitHub-renderable mermaid diagrams:
 
 - Create `requirements/` (nested layout, approved).
 - Move `input_documents/` → `requirements/input_documents/`.
-- Move `docs/gpt_requirements.md` → `requirements/gpt_requirements.md`.
+- Move `docs/gpt_requirements.md` → `requirements/` (now the numbered requirement tree).
 - Update all references accordingly (A4).
 
 ### A9. Folder/file descriptions
@@ -263,14 +263,14 @@ matching the existing code style.
    the portable-core style). After review, continue with the remaining public
    headers, then `.c`/`.cpp` implementations.
 2. **`requirements/` layout**: `requirements/input_documents/` +
-   `requirements/gpt_requirements.md` (nested layout).
+   the `requirements/` requirement tree (nested layout).
 
 ## Implementation status
 
 Completed in this pass:
 
-- **A8** — `requirements/` created; `input_documents/` and
-  `docs/gpt_requirements.md` moved there; all references updated.
+- **A8** — `requirements/` created; `input_documents/` moved there and the
+  numbered requirement tree later replaced `gpt_requirements.md`; all references updated.
 - **A1/A9** — `docs/GUIDE.md` hub expanded; `docs/FILE-INDEX.md` gains a
   directory map; README repository-layout and documentation index updated;
   stale `host_adapter` references reconciled with the actual

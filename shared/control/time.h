@@ -6,6 +6,8 @@
  * @brief Two-clock time contract shared by the portable controller core and the
  *        simulator.
  *
+ * @req SYS-T-016
+ *
  * Two distinct notions of time are used and never conflated:
  *
  * - **Monotonic microseconds** (@ref irr_time_us): a virtual monotonic clock

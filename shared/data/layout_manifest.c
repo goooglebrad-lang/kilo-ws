@@ -1,6 +1,8 @@
 /**
  * @file layout_manifest.c
  * @brief Implementation of the two-slot layout manifest (see layout_manifest.h).
+ *
+ * @req FLS-T-009
  */
 
 #include "shared/data/layout_manifest.h"

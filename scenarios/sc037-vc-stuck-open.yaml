@@ -13,7 +13,7 @@
 #   eventually_within: vc.vc1.fault eq 1 (within 1000 ms)
 #   eventually_within: vc.vc1.state eq 5 (within 1000 ms)
 #
-# Cross-reference: SC037-VC; action/observation vocabulary in
+# Cross-reference: SC037-VC; VC-F-001, VC-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

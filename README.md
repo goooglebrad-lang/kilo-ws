@@ -11,14 +11,14 @@ UIs (product WC UI + simulator UI). The work is driven by
   index).
 - **What was built so far**: `docs/implementing.md` (S01–S39).
 - **Known limitations**: `docs/blocked-features.md`.
-- **Original requirements**: `requirements/input_documents/` and
-  `requirements/gpt_requirements.md`.
+- **Requirements**: the `requirements/` tree (see `requirements/README.md`),
+  sourced from `requirements/input_documents/`.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `requirements/` | Source requirements (`input_documents/`) and `gpt_requirements.md` analysis |
+| `requirements/` | Numbered requirement tree (`README.md`, per-subsystem F/T files, traceability) plus source `input_documents/` |
 | `plans/` | Execution plans (requirements, scenarios, steps, follow-up and modernization work) |
 | `docs/` | As-built reference docs (architecture, system design, modules, storage, API, testing, index, implementation record, budgets, limitations) |
 | `shared/comm/` | Portable C11 codec/CRC/link/JSON/HTTP plus the on-wire node & master runtime (`stream_parser`, `node_runtime`, `master_runtime`, `bus_byte_link`) |
@@ -401,7 +401,7 @@ ticks). See `docs/TESTING.md` for details.
 - `docs/FILE-INDEX.md` — directory map + file and function index for fast navigation.
 - `docs/implementing.md` — step-by-step implementation record (S01–S39).
 - `requirements/input_documents/` — original source requirements.
-- `requirements/gpt_requirements.md` — requirement analysis, decisions and proposed requirements.
+- `requirements/README.md` — the numbered requirement tree (index, scheme, process, traceability).
 - `docs/capability-matrix.md` — fixed parts, pin/peripheral matrix and commissioning register.
 - `docs/resource-budgets.md` — buffer, stack, firmware and storage budgets.
 - `docs/memory-partitions.md` — flash/SRAM regions and measured usage.

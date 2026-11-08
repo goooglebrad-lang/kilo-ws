@@ -6,6 +6,8 @@
  * @brief Portable node runtime: the on-wire command loop shared by firmware
  *        and sim.
  *
+ * @req COM-T-008
+ *
  * One @ref irr_node_t per role/address. irr_node_tick() drains received bytes
  * into a stream parser, decodes complete link frames addressed to this node,
  * hands the payload to an @c apply callback (the controller binding), and sends

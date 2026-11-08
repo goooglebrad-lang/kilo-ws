@@ -11,7 +11,7 @@
 #   eventually_within: vc.vc1.valve_energized eq 1 (within 500 ms)
 #   finally: vc.vc1.valve_energized eq 0
 #
-# Cross-reference: SC005; action/observation vocabulary in
+# Cross-reference: SC005; VC-T-001, COM-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

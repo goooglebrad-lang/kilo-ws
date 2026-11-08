@@ -8,6 +8,8 @@
  *        actually linked and measured in the resource reports, exactly like
  *        irr_link_selfcheck().
  *
+ * @req COM-T-008
+ *
  * It drives one node against a scripted in-memory byte link: a pre-encoded
  * HELLO frame is fed through the stream parser and dispatched, and the node's
  * encoded HELLO_ACK response is captured and decoded back. No bus, UART or

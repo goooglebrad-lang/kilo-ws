@@ -1,6 +1,7 @@
 /**
  * @file topology.cpp
  * @brief Implementation of the simulator topology helpers (see topology.h).
+ * @req SIM-T-008
  */
 
 #include "sim/world/topology.h"

@@ -5,6 +5,7 @@
  * already enqueued. Overflow is detected (the send returns errQUEUE_FULL) and
  * the retained events are drained intact and in order.
  */
+// Requirements: SYS-T-013
 
 #include "FreeRTOS.h"
 #include "queue.h"

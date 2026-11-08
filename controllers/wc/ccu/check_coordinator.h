@@ -4,6 +4,7 @@
 /**
  * @file check_coordinator.h
  * @brief Boot integrity and manual check-run coordination for the WC CCU.
+ * @req WC-T-009
  *
  * BootIntegrityCoordinator runs bounded, dependency-ordered subsystem checks.
  * CheckRunCoordinator runs manual check profiles with explicit incomplete-run

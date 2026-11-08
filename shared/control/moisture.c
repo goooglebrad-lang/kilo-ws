@@ -1,6 +1,9 @@
 /**
  * @file moisture.c
  * @brief Implementation of the bounded moisture campaign (see moisture.h).
+ *
+ * @req WC-T-001
+ * @req WC-T-002
  */
 
 #include "shared/control/moisture.h"

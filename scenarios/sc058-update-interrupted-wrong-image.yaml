@@ -24,7 +24,7 @@
 #   eventually_within: update.received eq 4 (within 100 ms)
 #   finally: update.state eq 4
 #
-# Cross-reference: SC058; action/observation vocabulary in
+# Cross-reference: SC058; SYS-T-012, COM-T-006; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

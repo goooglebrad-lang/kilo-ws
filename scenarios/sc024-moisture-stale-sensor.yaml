@@ -15,7 +15,7 @@
 #   never: moist.dose_now eq 1
 #   finally: moist.state eq 0
 #
-# Cross-reference: SC024; action/observation vocabulary in
+# Cross-reference: SC024; WC-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

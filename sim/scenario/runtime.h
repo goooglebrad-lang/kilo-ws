@@ -5,6 +5,8 @@
  * @file runtime.h
  * @brief Scenario runtime (host-only).
  *
+ * @req SIM-F-002
+ *
  * Drives the *real* controller cores against the world model so a file-driven
  * scenario exercises actual behavior rather than a synthetic observation
  * timeline.

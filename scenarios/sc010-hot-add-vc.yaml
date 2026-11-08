@@ -15,7 +15,7 @@
 #   finally: comm.serial eq 2
 #   finally: comm.armed eq 0
 #
-# Cross-reference: SC010; action/observation vocabulary in
+# Cross-reference: SC010; COM-F-001, COM-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

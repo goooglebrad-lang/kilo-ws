@@ -1,6 +1,7 @@
 /**
  * @file valve.cpp
  * @brief Implementation of the valve gate (see valve.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/valve.h"

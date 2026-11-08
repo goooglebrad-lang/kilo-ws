@@ -6,6 +6,10 @@
  * @brief Journal framing/storage primitive (GP-11): bounded, media-backed,
  *        append-only.
  *
+ * @req SYS-T-003
+ * @req SYS-T-005
+ * @req FLS-T-010
+ *
  * Recovery is required before append. Successful append means write, media sync
  * and readback all succeeded. A failed sync may nevertheless have persisted the
  * record; the instance is fenced until recovery, which retains that sequence.

@@ -5,6 +5,8 @@
  * @file engine.h
  * @brief Deterministic single-thread event engine.
  *
+ * @req SIM-T-005
+ *
  * The engine owns a virtual monotonic clock and a bounded, totally-ordered
  * event queue. Virtual time advances only when an event is consumed; pause and
  * pacing affect wall-clock behaviour only and never move virtual time. Resets

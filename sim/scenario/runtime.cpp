@@ -1,6 +1,7 @@
 /**
  * @file runtime.cpp
  * @brief Implementation of the scenario runtime (see runtime.h).
+ * @req SIM-F-002
  */
 
 #include "sim/scenario/runtime.h"

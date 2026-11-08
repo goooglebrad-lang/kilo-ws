@@ -2,7 +2,7 @@
 
 Date: 2026-11-04. Application baseline inspected: `e73a765`.
 
-Inputs: [`../requirements/gpt_requirements.md`](../requirements/gpt_requirements.md), [`../audit.md`](../audit.md), the original `requirements/input_documents/` requirements, existing plans, and current source interfaces. Requirements use GR-01 through GR-48; proposed acceptance scenarios use GS-01 through GS-46; audit findings use F01 through F45. Tasks in this document use GP-01 through GP-40.
+Inputs: the [`requirements/` tree](../requirements/README.md), [`../audit.md`](../audit.md), the original `requirements/input_documents/` requirements, existing plans, and current source interfaces. Requirements use GR-01 through GR-48; proposed acceptance scenarios use GS-01 through GS-46; audit findings use F01 through F45. Tasks in this document use GP-01 through GP-40. Each GP/Task item maps to a requirement ID in `requirements/TRACEABILITY.md`.
 
 **Status: implementation-ready proposal, not an implementation record.** All tasks start NOT STARTED. Writing this plan does not approve unresolved commissioning values or establish hardware readiness. This document supersedes older task ordering where it conflicts with the refined requirements; it does not erase their design history. Only this plan is added by the current planning task.
 
@@ -37,7 +37,7 @@ Implementation rules:
 
 ## 2. Decisions to Freeze Before Integration
 
-GP-01 records acceptance or revision of D01-D15 in `requirements/gpt_requirements.md`. The following choices make this plan concrete without inventing physical limits.
+GP-01 records acceptance or revision of D01-D15 in the `requirements/` tree (see `requirements/TRACEABILITY.md`). The following choices make this plan concrete without inventing physical limits.
 
 | Decision | Planned implementation |
 | --- | --- |

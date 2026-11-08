@@ -5,6 +5,8 @@
  * @file bus_byte_link.h
  * @brief Host/sim @ref irr_byte_link_t backed by the virtual @ref irr_bus_t.
  *
+ * @req COM-T-007
+ *
  * The adapter is passive: it reads bytes already delivered into the node's RX
  * buffer and writes by queuing a frame, while the surrounding engine advances
  * the wire with irr_bus_step(). This mirrors a UART driver whose ISR fills a

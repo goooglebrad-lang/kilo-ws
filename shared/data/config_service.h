@@ -5,6 +5,8 @@
  * @file config_service.h
  * @brief Durable typed zone-configuration owner over an append-only journal.
  *
+ * @req FLS-T-009
+ *
  * Single-threaded owner, exclusive stable byte-erasable region. No format,
  * migration, compaction, rollover, anti-rollback, or automatic arming.
  *

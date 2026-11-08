@@ -4,6 +4,8 @@
 /**
  * @file media_region.h
  * @brief Bounded borrowed view of one verified layout-manifest region.
+ *
+ * @req FLS-T-009
  */
 
 #include "shared/data/layout_manifest.h"

@@ -14,7 +14,7 @@
 #   finally: check.busy_rejected eq 1
 #   finally: check.status eq 4
 #
-# Cross-reference: SC081; action/observation vocabulary in
+# Cross-reference: SC081; WC-F-006, WC-T-009; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

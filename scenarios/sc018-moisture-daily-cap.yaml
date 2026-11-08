@@ -28,7 +28,7 @@
 #   finally: moist.reserved_ul eq 15000
 #   finally: moist.dose_now eq 0
 #
-# Cross-reference: SC018; action/observation vocabulary in
+# Cross-reference: SC018; WC-T-003, WC-T-002; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

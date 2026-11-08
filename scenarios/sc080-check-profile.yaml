@@ -19,7 +19,7 @@
 #   finally: check.skipped_count eq 1
 #   finally: check.unsupported_count eq 1
 #
-# Cross-reference: SC080; action/observation vocabulary in
+# Cross-reference: SC080; WC-F-006, WC-T-009; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

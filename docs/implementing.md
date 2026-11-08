@@ -4,8 +4,11 @@ Record progress here as work proceeds, distinguishing in-progress changes from
 verified results. After verification, remove implemented substeps from
 `plans/gpt_remaining.md`; keep only outstanding implementation, integration and
 qualification there. Historical entries below describe the state at their date.
+Each step below lists the requirement IDs it implements from `requirements/`
+(see `requirements/README.md`).
 
 ## 2026-11-07 GP-10 Durable Media Layout and Region Views
+### Requirements: FLS-T-004, FLS-T-009
 
 - Added `shared/data/layout_manifest.{h,c}`, an immutable, versioned, redundant
   layout manifest over two caller-selected 512-byte slots. The explicit
@@ -66,6 +69,7 @@ qualification there. Historical entries below describe the state at their date.
   rollback or layout migration is provided.
 
 ## 2026-11-07 GP-09 Typed Configuration and Mutation Boundaries
+### Requirements: FLS-T-003, FLS-T-009, WC-T-012
 
 - Added `shared/data/config_service.{h,c}`, a single-threaded, caller-owned
   32-zone configuration authority over an exclusive byte-erasable journal region.
@@ -138,6 +142,7 @@ qualification there. Historical entries below describe the state at their date.
   separate owner, and no stable IDs are fabricated for the live legacy model.
 
 ## 2026-11-06 GP-08 Bounded Moisture and Retained Restrictions
+### Requirements: —
 
 - Moisture configuration now requires an explicit finite sample-age bound and
   campaign volume/count bounds; warmup is explicit and may be zero for fixtures.
@@ -200,6 +205,7 @@ qualification there. Historical entries below describe the state at their date.
   No fallback is enabled by this increment and no physical safety limit is claimed.
 
 ## 2026-11-06 GP-07 Shared Recurrence and Window Capacity
+### Requirements: —
 
 - Added read-only `irr_scheduler_next` and routed execution's `irr_scheduler_due`
   through the same eligibility implementation. Preview respects claimed/missed
@@ -254,6 +260,7 @@ qualification there. Historical entries below describe the state at their date.
   latency feasibility remain outstanding. The existing cold-run guard is retained.
 
 ## 2026-11-06 GP-06 Clock Evidence and Durable Context
+### Requirements: FLS-T-010, SYS-T-016
 
 - Added a non-wrapping change generation for accepted UTC samples, actual fixed
   offset/limit edits and reset reports. Identical configuration is idempotent;
@@ -308,6 +315,7 @@ qualification there. Historical entries below describe the state at their date.
   physical clock/error qualification are not claimed by these portable ports.
 
 ## 2026-11-06 GP-05 Asset and UI Boundaries
+### Requirements: COM-T-012, UI-T-003, UI-T-004
 
 - Extended loopback static-serving tests to read every local script/stylesheet
   reference from both UI entry pages and compare complete response bodies against
@@ -390,6 +398,7 @@ qualification there. Historical entries below describe the state at their date.
   application tests were rerun for this documentation-only change.
 
 ## 2026-11-06 GP-11 Boot Run Guard and Suspension
+### Requirements: FLS-T-005, FLS-T-010
 
 - Reproduced two missing barriers before implementation: a cold owner after a
   fully completed operation regained admission, and empty ABORT_ALL allowed a
@@ -438,6 +447,7 @@ qualification there. Historical entries below describe the state at their date.
   stack and isolation remain unqualified. No GP task is fully closed or committed.
 
 ## 2026-11-05 GP-11 Provisioned Journal Identity
+### Requirements: FLS-T-005, FLS-T-010
 
 - Added a mandatory product-runtime identity boundary: an expected opaque 16-byte
   identifier must be supplied from trusted durable authority outside the journal.
@@ -482,6 +492,7 @@ qualification there. Historical entries below describe the state at their date.
   hardware measurement was invented; no GP task is fully qualified or committed.
 
 ## 2026-11-05 GP-11/GP-18 Active Boot Safety Attempts
+### Requirements: FLS-T-005, FLS-T-010
 
 - Reproduced the missing recovery action before production edits: a retained
   interrupted operation kept readiness false but returned no PC STOP. Boot now
@@ -532,6 +543,7 @@ qualification there. Historical entries below describe the state at their date.
   are not fabricated. No GP task is fully qualified; no commit/push was made.
 
 ## 2026-11-05 GP-11/GP-18/GP-21 Persistent Recovery Increment
+### Requirements: FLS-T-005, FLS-T-010, WC-T-013
 
 - Added full-journal uncertainty inhibition, completing the pending work after
   durable binding. Recording an UNCERTAIN terminal or rebooting again no longer
@@ -572,6 +584,7 @@ qualification there. Historical entries below describe the state at their date.
   required evidence is missing. No full GP-task closure, commit or push is claimed.
 
 ## 2026-11-05 GP-09/GP-11/GP-18 Durable Binding Increment
+### Requirements: FLS-T-003, FLS-T-005, FLS-T-009, FLS-T-010, WC-T-012
 
 - Added explicit commissioned stable-zone bindings to the coordinator: zone ID,
   destination, PC serial, optional VC serial and physical outlet. Discovery and
@@ -632,6 +645,7 @@ qualification there. Historical entries below describe the state at their date.
   binary compatibility is claimed. No commit/push or full GP-task closure.
 
 ## 2026-11-05 GP-08 Exclusive Policy and Monotonic Moisture
+### Requirements: —
 
 - Reproduced three failures before editing production code: wet moisture-mode
   zones admitted a scheduled dose, a one-second monotonic tick plus civil-day
@@ -686,6 +700,7 @@ qualification there. Historical entries below describe the state at their date.
   push was made.
 
 ## 2026-11-05 GP-05 HTTP Boundary and SSE Increment
+### Requirements: COM-T-012, UI-T-003, UI-T-004
 
 - Added red-before/green-after regressions for foreign-origin mutation, ambiguous
   body framing and browser-simple POST: all three originally reached a mutation
@@ -731,6 +746,7 @@ qualification there. Historical entries below describe the state at their date.
   full task completion, commit or push is claimed.
 
 ## 2026-11-05 Plan Recheck and GP-12 Budget Foundation
+### Requirements: —
 
 - Rechecked `plans/gpt_plan.md`, `plans/gpt_remaining.md` and this log against
   source, test registration, host/firmware builds and targeted independent code
@@ -782,6 +798,7 @@ qualification there. Historical entries below describe the state at their date.
   push was made.
 
 ## GP-07 Bounded Scheduler Catch-Up
+### Requirements: —
 
 - Replaced the silent large-jump lookback clamp with bounded, resumable day-slot
   scanning. Completion, backward corrections, multi-day windows and deferred
@@ -797,6 +814,7 @@ qualification there. Historical entries below describe the state at their date.
   open; GP-07 is not complete.
 
 ## GP-18 Operation Store Increment
+### Requirements: —
 
 - Added a host-only bounded bus-service prototype for single outstanding
   transactions, safety-priority cancellation, exact response correlation,
@@ -922,6 +940,7 @@ qualification there. Historical entries below describe the state at their date.
 ---
 
 ## S01 — Reproducible Build and Test Foundation
+### Requirements: —
 
 ### Goal
 
@@ -966,6 +985,7 @@ build commands.
 ---
 
 ## S02 — Fixed-Hardware Feasibility
+### Requirements: SYS-T-017
 
 ### Goal
 
@@ -1018,6 +1038,7 @@ All four ELFs link within device regions with no host-only symbols; `.map`,
 ---
 
 ## S03 — Core Contracts, Clock and Event Engine
+### Requirements: SIM-T-005, SYS-T-015, SYS-T-016
 
 ### Goal
 
@@ -1062,6 +1083,7 @@ scheduler.
 ---
 
 ## S04 — Configuration and Scenario Harness First
+### Requirements: SIM-F-002
 
 ### Goal
 
@@ -1108,6 +1130,7 @@ assertions), parsed by a pinned `yaml-cpp` with a headless runner.
 ---
 
 ## S05 — Serialization Codec v1
+### Requirements: COM-T-005, COM-T-006
 
 ### Goal
 
@@ -1147,6 +1170,7 @@ negative/fuzz tests.
 ---
 
 ## S06 — Transport, Discovery and Link Supervision
+### Requirements: COM-F-001, COM-T-007, COM-T-011
 
 ### Goal
 
@@ -1191,6 +1215,7 @@ transport.
 ---
 
 ## S07 — Durable Storage and Recovery
+### Requirements: FLS-T-001, FLS-T-002, FLT-T-002, WC-T-012
 
 ### Goal
 
@@ -1229,6 +1254,7 @@ after restart.
 ---
 
 ## S08 — Physical World, Sensors and Fault Injection
+### Requirements: FLT-T-002, SIM-T-006
 
 ### Goal
 
@@ -1263,6 +1289,7 @@ numerical diagnostics.
 ---
 
 ## S09 — Independent PSU Behavior
+### Requirements: —
 
 ### Goal
 
@@ -1304,6 +1331,7 @@ PsuController adds +892 B flash / +20 B RAM on STM32G030K6 (wc_psu 7468 B text,
 ---
 
 ## S10 — PC Local Actuator and Safety Core
+### Requirements: PC-T-004, PC-T-005, PC-T-006
 
 ### Goal
 
@@ -1347,6 +1375,7 @@ of the 46 KiB app region).
 ---
 
 ## S11 — VC Core
+### Requirements: VC-F-001, VC-T-001, VC-T-002, VC-T-003
 
 ### Goal
 
@@ -1388,6 +1417,7 @@ VcController adds +2460 B flash on STM32G030F6 (vc 9036 B text, 63.1% of the
 ---
 
 ## S12 — WC Commissioning and Delivery Coordinator
+### Requirements: WC-T-007, WC-T-008
 
 ### Goal
 
@@ -1429,6 +1459,7 @@ stack-instantiated, no static state).
 ---
 
 ## S13 — Scheduling, Moisture Campaigns and Standalone Handover
+### Requirements: PC-F-002
 
 ### Goal
 
@@ -1470,6 +1501,7 @@ Scheduler + moisture + standalone add +2388 B flash / 0 B RAM on STM32G030K8
 ---
 
 ## S14 — Checks, Maintenance and Local User Interface
+### Requirements: PC-F-003, WC-T-009
 
 ### Goal
 
@@ -1513,6 +1545,7 @@ ownership; and local UI state with a fault-clear vs acknowledgement distinction.
 ---
 
 ## S15 — Historical Data, Reports and Query Services
+### Requirements: FLS-T-008
 
 ### Goal
 
@@ -1553,6 +1586,7 @@ and retention/eviction with gap-visible partial history on media loss.
 ---
 
 ## S16 — Host Update and Recovery Workflow
+### Requirements: —
 
 ### Goal
 
@@ -1589,6 +1623,7 @@ interrupted-transfer/wrong-image rejection.
 ---
 
 ## S17 — WC API and Browser Workflows
+### Requirements: COM-T-012, WC-T-011, WC-T-012
 
 ### Goal
 
@@ -1623,6 +1658,7 @@ primitives: System Checks, telemetry charts, log/update flows and SSE resnapshot
 ---
 
 ## S18 — Simulator API and Browser Workflows
+### Requirements: SIM-F-001
 
 ### Goal
 
@@ -1656,6 +1692,7 @@ WC telemetry; simulator routes excluded from targets.
 ---
 
 ## S19 — Consolidate RTOS and Resource Evidence
+### Requirements: SYS-T-017
 
 ### Goal
 
@@ -1687,6 +1724,7 @@ overflow, stalled-worker detection), a resource ledger, and refreshed target lin
 ---
 
 ## S20 — Final Acceptance and Handover
+### Requirements: —
 
 ### Goal
 
@@ -1721,6 +1759,7 @@ catalog reconciliation and handover documentation.
 ---
 
 ## S21 — Behavioral Scenarios and End-to-End Watering Loop
+### Requirements: SIM-F-002, WC-T-008
 
 ### Goal
 
@@ -1766,6 +1805,7 @@ watering loop, while keeping every unit/integration/RTOS test passing.
 ---
 
 ## S22 — Fix RTOS Host-Test Shutdown Deadlock
+### Requirements: —
 
 ### Goal
 
@@ -1801,6 +1841,7 @@ The tick thread (`xTimerTickThreadShouldRun`) is therefore never stopped, so
 ---
 
 ## S23 — Browser CORS for the Web UIs
+### Requirements: UI-T-004
 
 ### Goal
 
@@ -1828,6 +1869,7 @@ from `file://` and the UIs showed "unreachable".
 ---
 
 ## S24 — Web UI Rebuild + WC Host API Extensions
+### Requirements: WC-T-011
 
 ### Goal
 
@@ -1883,6 +1925,7 @@ and an in-memory host model (never fabricated device reads).
 ---
 
 ## S25 — Two WC Build Options (Sim + Target) and Pico SDK CCU
+### Requirements: SYS-T-017
 
 ### Goal
 
@@ -1935,6 +1978,7 @@ lwIP and the cyw43 WiFi driver instead of the previous non-FreeRTOS placeholder.
 ---
 
 ## S26 — Simulator Web UI
+### Requirements: SIM-F-001
 
 ### Goal
 
@@ -1998,6 +2042,7 @@ that model, and persist the configured structure to a JSON fixture. Update
 ---
 
 ## S27 — Sim ↔ WC Model Bridge
+### Requirements: SIM-T-008
 
 ### Goal
 
@@ -2057,6 +2102,7 @@ two host servers into one process with two listeners.
 - `build/reports/s27-evidence.md` (generated; not committed).
 
 ## S28 — Sim ↔ WC VC/Topology Projection
+### Requirements: SIM-T-008
 
 ### Goal
 
@@ -2124,6 +2170,7 @@ the S27 physical-field projection, and give every sim VC a unique serial
 - `build/reports/s28-evidence.md` (generated; not committed).
 
 ## S29 — RS-485 Network Discovery → WC Model
+### Requirements: SIM-T-007
 
 ### Goal
 
@@ -2187,6 +2234,7 @@ WC builds its own network tree and configuration from the discovered inventory.
 ---
 
 ## S30 — WC Web UI gap closure (PC/VC discovery, tank fullness, network panel, per-VC config, history/maintenance/watering wiring)
+### Requirements: —
 
 Implements `plans/wc-webui-implementation-plan.md` (T1–T11). The full gap
 analysis is in `plans/wc-webui-gap-plan.md`.
@@ -2254,6 +2302,7 @@ analysis is in `plans/wc-webui-gap-plan.md`.
 ---
 
 ## S31 — RS-485 Node Runtime (decode → dispatch → step → encode)
+### Requirements: COM-T-008, COM-T-009
 
 Implements `plans/rs485-runtime-plan.md` Phase A plus the target-portability
 slice of Phase B. The goal is one portable C11 on-wire loop shared verbatim by
@@ -2353,6 +2402,7 @@ giving `main.c` a real command loop to grow into.
 ---
 
 ## S32 — Host CCU harness: hardware → host substitutes
+### Requirements: SIM-T-009
 
 Implements `plans/host-ccu-harness-plan.md`. The CCU application now runs on the
 host with portable substitutes for every peripheral, so the full watering +
@@ -2400,6 +2450,7 @@ silicon.
 ---
 
 ## S33 — CCU integration: full dose cycle + persistence + target bus master
+### Requirements: —
 
 Closes the "logic yes, integration no" gap from S32: the watering coordinator's
 commands are now actually applied and its feedback actually collected.
@@ -2461,6 +2512,7 @@ commands are now actually applied and its feedback actually collected.
 ---
 
 ## S34 — Integrate unwired modules (host clock + moisture campaign)
+### Requirements: —
 
 Implements `plans/integrate-unwired-modules.md`: wires two audited-but-dormant
 pieces into the real path; the rest are documented as deferred with concrete
@@ -2504,6 +2556,7 @@ PSU loop, check-run/storage on target, and the vestigial `host_adapter` /
 ---
 
 ## S35 — Finish integrating the unwired modules
+### Requirements: —
 
 Completes `plans/integrate-unwired-modules.md` (all remaining items).
 
@@ -2563,6 +2616,7 @@ Completes `plans/integrate-unwired-modules.md` (all remaining items).
 ---
 
 ## S36 — Node identity from flash + on-wire discovery
+### Requirements: COM-F-001, COM-T-010, VC-T-003
 
 ### Per-node RS-485 identity in local flash
 
@@ -2608,6 +2662,7 @@ Completes `plans/integrate-unwired-modules.md` (all remaining items).
 ---
 
 ## S37 — WebUI update: 9-section UI + per-zone irrigation + full control surface
+### Requirements: UI-F-004, WC-T-011
 
 Implements `plans/1793046562332-webui-update-plan.md` (Phase 1–3). Supersedes the
 S30 5-section UI and closes the `webui2.md` gaps against the per-zone irrigation
@@ -2744,6 +2799,7 @@ model (D9) and the WC/PC/VC control operations.
 ---
 
 ## S38 — Single RS-485 bus, per-VC flower-valve watering, autonomous operation
+### Requirements: WC-T-008
 
 Hardens the watering model against the physical topology: all PCs and VCs share
 one RS-485 interface, each VC is a flower-watering valve on its own hydraulic
@@ -2787,6 +2843,7 @@ from the controller tick with no web client in the loop.
 ---
 
 ## S39 — Remaining implementation plan (Tasks 1–3, 6–12, 22–23, 25, 27)
+### Requirements: COM-T-011, FLS-T-011, FLS-T-012, FLT-T-003, PC-T-007
 
 Implements `plans/remaining-implementation-plan.md`. Host tasks are verified
 end-to-end; firmware tasks are compile/size-gated with hardware gates recorded

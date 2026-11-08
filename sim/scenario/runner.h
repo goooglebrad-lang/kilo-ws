@@ -5,6 +5,8 @@
  * @file runner.h
  * @brief Headless scenario runner (host-only).
  *
+ * @req SIM-F-002
+ *
  * Builds a deterministic observation timeline from the config's initial
  * physical state and the scenario's timestamped inputs, then evaluates the
  * scenario's assertions against sampled points.

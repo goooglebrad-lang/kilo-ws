@@ -5,6 +5,9 @@
  * @file calibration.h
  * @brief Calibration/setpoint edits (S14), shared C11 with explicit contexts.
  *
+ * @req WC-T-001
+ * @req PC-T-002
+ *
  * Setpoints are validated for range and order and, on a valid change, are
  * committed with a monotonic revision (audited). Infeasible budgets are
  * rejected.

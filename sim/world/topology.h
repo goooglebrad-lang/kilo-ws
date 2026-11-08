@@ -5,6 +5,8 @@
  * @file topology.h
  * @brief Host-only configurable device topology for the simulator Web UI.
  *
+ * @req SIM-T-008
+ *
  * A single mandatory WC, a bounded list of PCs (seeded with one), each with a
  * fixed set of four irrigation lines, each line holding 0..30 VCs. This is a
  * separate in-memory model from the mass-balance HydraulicSystem and the scoped

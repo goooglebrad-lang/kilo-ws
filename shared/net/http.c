@@ -2,6 +2,8 @@
  * @file http.c
  * @brief Implementation of the fixed-route HTTP/1.1 service core (see
  *        http.h).
+ *
+ * @req COM-T-012
  */
 
 #include "shared/net/http.h"

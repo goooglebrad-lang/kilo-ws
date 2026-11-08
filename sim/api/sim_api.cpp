@@ -1,6 +1,10 @@
 /**
  * @file sim_api.cpp
  * @brief Host-only simulator API implementation (see sim_api.h).
+ * @req SIM-T-006
+ * @req SIM-T-007
+ * @req SIM-T-008
+ * @req SIM-T-009
  */
 
 #include "sim/api/sim_api.h"

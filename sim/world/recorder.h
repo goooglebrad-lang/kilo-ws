@@ -5,6 +5,8 @@
  * @file recorder.h
  * @brief Recording and replay of manual conditions plus numerical diagnostics.
  *
+ * @req SIM-T-006
+ *
  * Frames capture a timestamp and a fixed-width value vector so a recorded run
  * can be replayed deterministically and compared against the live model.
  */

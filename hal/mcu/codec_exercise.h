@@ -6,6 +6,8 @@
  * @brief Codec self-check exercised by the target skeletons so the packed codec
  *        and CRC24 are actually linked and measured in the S02/S05 resource
  *        reports.
+ *
+ * @req COM-T-006
  */
 
 #include <stddef.h>

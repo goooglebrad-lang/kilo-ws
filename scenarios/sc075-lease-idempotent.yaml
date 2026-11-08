@@ -14,7 +14,7 @@
 #   finally: lease.renew_count eq 2
 #   finally: lease.duplicate_renew eq 1
 #
-# Cross-reference: SC075; action/observation vocabulary in
+# Cross-reference: SC075; COM-T-003, VC-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

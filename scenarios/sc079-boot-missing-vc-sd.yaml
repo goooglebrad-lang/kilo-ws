@@ -24,7 +24,7 @@
 #   finally: store.recovered eq 0
 #   never: pc.pump_on eq 1
 #
-# Cross-reference: SC079; action/observation vocabulary in
+# Cross-reference: SC079; SYS-T-007, FLS-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

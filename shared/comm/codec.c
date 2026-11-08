@@ -1,6 +1,8 @@
 /**
  * @file codec.c
  * @brief Implementation of the versioned packed binary codec (see codec.h).
+ *
+ * @req COM-T-006
  */
 
 #include "shared/comm/codec.h"

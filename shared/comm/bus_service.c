@@ -2,6 +2,8 @@
  * @file bus_service.c
  * @brief Implementation of the portable master-side bus service (see
  *        bus_service.h).
+ *
+ * @req COM-T-009
  */
 
 #include "shared/comm/bus_service.h"

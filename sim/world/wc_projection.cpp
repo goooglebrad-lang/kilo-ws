@@ -1,6 +1,7 @@
 /**
  * @file wc_projection.cpp
  * @brief Implementation of the sim-to-WC world projection (see wc_projection.h).
+ * @req SIM-T-008
  */
 
 #include "sim/world/wc_projection.h"

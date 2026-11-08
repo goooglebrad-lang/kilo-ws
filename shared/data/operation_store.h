@@ -5,6 +5,8 @@
  * @file operation_store.h
  * @brief Bounded durable operation admission store (GP-18 primitive).
  *
+ * @req FLS-T-010
+ *
  * This store owns one journal region and records only the durable operation
  * facts needed to gate dispatch and classify an unclean restart:
  *

@@ -13,7 +13,7 @@
 # Expectation:
 #   eventually_within: pc.fault eq 6 (within 10000 ms)
 #
-# Cross-reference: SC037; action/observation vocabulary in
+# Cross-reference: SC037; PC-T-006, PC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

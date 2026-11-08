@@ -1,6 +1,7 @@
 /**
  * @file scenario.cpp
  * @brief Implementation of the strict YAML scenario parser (see scenario.h).
+ * @req SIM-F-002
  */
 
 #include "sim/scenario/scenario.h"

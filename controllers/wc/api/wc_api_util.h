@@ -4,6 +4,7 @@
 /**
  * @file wc_api_util.h
  * @brief Pure helpers shared by the WC API handlers (wc_api.c) and their tests.
+ * @req WC-T-011
  *
  * Everything here is pure and side-effect-free; functions are declared
  * `static inline` so the header adds no public API surface and the WC singleton

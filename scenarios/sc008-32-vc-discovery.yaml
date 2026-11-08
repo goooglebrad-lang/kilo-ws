@@ -43,7 +43,7 @@
 #   finally: disc.assigned eq 32
 #   finally: disc.duplicate_count eq 0
 #
-# Cross-reference: SC008; action/observation vocabulary in
+# Cross-reference: SC008; COM-F-001, COM-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

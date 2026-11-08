@@ -4,6 +4,8 @@
 /**
  * @file psu_runtime.h
  * @brief C bridge over the C++ PsuController (S34).
+ * @req WC-T-005
+ * @req WC-T-006
  *
  * Lets the C `psu/main.c` task drive the real controller on a periodic beat
  * instead of only running the self-check. Values cross the bridge as plain

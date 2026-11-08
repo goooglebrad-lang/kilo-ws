@@ -18,7 +18,7 @@
 #   finally: hist.gaps eq 1
 #   finally: hist.evicted eq 0
 #
-# Cross-reference: SC053; action/observation vocabulary in
+# Cross-reference: SC053; FLS-T-006, FLS-T-011; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

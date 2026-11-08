@@ -1,3 +1,4 @@
+// Requirements: COM-F-001, COM-T-007
 #include "unity.h"
 
 #include "shared/comm/discovery.h"

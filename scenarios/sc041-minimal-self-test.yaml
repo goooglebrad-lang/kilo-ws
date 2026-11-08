@@ -14,7 +14,7 @@
 #   finally: boot.ready eq 1
 #   finally: boot.pass_count eq 1
 #
-# Cross-reference: SC041; action/observation vocabulary in
+# Cross-reference: SC041; SYS-F-003, WC-T-009; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

@@ -2,6 +2,8 @@
  * @file paged_file_media.c
  * @brief Implementation of the bounded-memory file-backed media (see
  *        paged_file_media.h).
+ * @req SIM-T-009
+ * @req FLS-T-001
  */
 
 #define _POSIX_C_SOURCE 200809L

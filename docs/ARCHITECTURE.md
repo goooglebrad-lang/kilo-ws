@@ -208,14 +208,14 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
 
 - **Safe outputs on reset**: every controller powers up with outputs off; leases
   and faults are latched; a terminal STOP cannot be restarted except by an
-  explicit reset.
+  explicit reset (SYS-T-001).
 - **No fabricated data**: unsupported checks, unknown measurements, missing
   history and unavailable battery/tank estimates are reported as unknown/degraded,
-  never as fabricated values.
+  never as fabricated values (SYS-T-007).
 - **Bounded everything**: no heap in the portable core; all buffers are fixed-size
-  and overflow is flagged, not corrupted.
+  and overflow is flagged, not corrupted (SYS-T-013).
 - **Storage is torn-safe**: the CRC of a committed record is the atomic commit
-  point; a torn write leaves the previous generation valid.
+  point; a torn write leaves the previous generation valid (SYS-T-009).
 
 ## 8. Controllers in detail
 
@@ -232,14 +232,15 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
 - **Protection lattice:** wet enclosure, pressure disagreement between the two
   pressure sensors, blockage (over-pressure), empty tank, leak/sustained flow,
   stuck-open / stuck-closed valve, invalid sensor, pump exhausted, isolation
-  unavailable. A hazard latches.
+  unavailable. A hazard latches (PC-T-004).
 - **Dose metering:** counts cumulative flow pulses and credits `ul_per_pulse`
   each. A terminal stop preserves the latched dose and never double-counts across
   a pump change; the lifetime meter is never reset.
 - **Fenced admission:** `irr_pc_start_op` carries a durable `operation_id`. A
   replayed START of the active operation is idempotent; a different active
   operation is rejected; a strictly newer operation re-arms only after a clean
-  verified termination. Older/equal IDs stay fenced for the power session.
+  verified termination. Older/equal IDs stay fenced for the power session
+  (PC-T-005).
 - **Reserve pump:** tried at most once per operation, only on a *verified*
   failure signal — never inferred from a low-flow/pressure symptom.
 - **Wire binding:** `controllers/pc/pc_node.c` maps decoded messages (`HELLO`,
@@ -256,7 +257,7 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
 
 - **Target:** STM32G030F6 (14 KiB / 8 KiB) — the most constrained image.
 - **Core:** `irr_vc_t`, owning exactly one valve and answering only its own bus
-  address. Entry points: `irr_vc_config_default`, `irr_vc_init`, `irr_vc_boot`,
+  address (VC-T-002). Entry points: `irr_vc_config_default`, `irr_vc_init`, `irr_vc_boot`,
   `irr_vc_reset`, `irr_vc_command`, `irr_vc_step`, plus the identity API
   (`irr_vc_identity_*`).
 - **State machine:** `OFF → IDLE → OPENING → OPEN → CLOSING`, plus a latched
@@ -264,7 +265,7 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
 - **Lease semantics:** an `OPEN` carries a lease; expiry de-energizes the valve.
   A stale or duplicate renewal cannot reactivate it — a fresh `OPEN` with a valid
   lease is required. Renewal is an *absolute* extension and expiry wins at the
-  exact boundary.
+  exact boundary (VC-T-001).
 - **Diagnostics:** commanded position is reported separately from sensed
   (mechanical) position. A persistent mismatch is `STUCK`, an electrical failure
   is `COIL`, a missing required sensor is `SENSOR`. Unsupported checks are
@@ -284,7 +285,7 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
   the CCU boot enable; `On` asserts it.
 - **Protection:** local protection latch, a CCU-heartbeat grace period (`CcuLost`
   after `kCcuLossGraceUs`), mains/battery source policy, a shutdown that
-  preserves the external PC rail, and update-preserving rails.
+  preserves the external PC rail, and update-preserving rails (WC-T-005).
 - **Independence:** the PSU never depends on the network. It is a separate binary
   from the CCU, bridged by `psu_runtime.h` (`irr_psu_runtime_step`).
 - **Firmware:** one static FreeRTOS task; ADC/rail drivers are stubbed until
@@ -302,7 +303,7 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
     up to 32 VCs, 4 PCs, PSU), serial→destination binding
     (`kMaxDestinations = 36`), explicit commissioned identity (`bindZone`),
     serial replacement that preserves history but never live authority, and
-    per-device arm/disarm + revision.
+    per-device arm/disarm + revision (WC-T-007).
   - **`DeviceSupervisor`** — per-link supervision (`noteLink`, `markAckPending`,
     `setLease`, `reachable`, `leaseHolds`, `hasPendingAck`) and a conservative
     `permitAllowed` bound (the confirmed VC lease must exceed the PC permit plus
@@ -313,7 +314,8 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
     `operation_id`s and a durable operation store make admission at-most-once.
     Distinct operation-scoped STOP and safety-wide ABORT_ALL are explicit.
     Phase machine: `Idle → PrepareVc → AwaitVcAck → StartPc → Delivering →
-    StopRequested → Isolating → Done` with an `Aborting → Aborted` side path.
+    StopRequested → Isolating → Done` with an `Aborting → Aborted` side path
+    (WC-T-008).
   - **`WateringLoop`** — ties schedule/moisture decisions to the coordinator.
     The plan is **per VC** (one destination per VC, plus one per VC-less line,
     up to 36 entries); each entry carries a `valve_index` for its owning PC's
@@ -326,7 +328,7 @@ virtual time only when an event is consumed; pause/pacing affect wall-clock only
   - **`BootIntegrityCoordinator` / `CheckRunCoordinator`** — dependency-ordered
     boot checks with degraded scopes and deadlines, and check runs with run IDs,
     BUSY, cancel + verify-stop, incomplete-on-reboot. Bridged to C via
-    `check_run_c_api`.
+    `check_run_c_api` (WC-T-009).
 - **C bridge:** `ccu_runtime.h` exposes the single static runtime to C
   (`irr_ccu_runtime_tick`, `irr_ccu_runtime_add_device`, `..._note_link`,
   `..._boot_ready`, `..._configure_operation_store`, etc.).
@@ -403,8 +405,8 @@ destinations on the same PC) is inhibited.
 
 - **`irr_wc_api`** (`controllers/wc/api`, C11) — the product `/api/v1` route
   handlers over the real primitives (status, devices, network, telemetry,
-  control, config, watering, maintenance, check-runs, history, updates, SSE).
-  It exposes an optional `irr_wc_world_source_t` seam so the simulator can
+  control, config, watering, maintenance, check-runs, history, updates, SSE)
+  (WC-T-011). It exposes an optional `irr_wc_world_source_t` seam so the simulator can
   project physical/observed state and forward pump/valve mutations.
 - **`irr_sim_api`** (`sim/api`, C++17 host-only) — the simulator `/api/v1`
   routes (world ground truth, topology edits, fault injection, execution
@@ -456,7 +458,7 @@ The protocol is layered: physical → link frame → message codec.
   initiates; alarms are retrieved by polling.
 - Default **115200 baud 8N1** (configurable).
 - **DE turnaround** is a hardware requirement: the driver-enable pin is released
-  on UART transmission-complete, not merely on DMA-buffer completion.
+  on UART transmission-complete, not merely on DMA-buffer completion (COM-T-004).
 - Addressing: master `0x00`, broadcast `0xFF`, downstream nodes `1..33` (1 PC +
   up to 32 VCs).
 
@@ -465,7 +467,7 @@ The protocol is layered: physical → link frame → message codec.
 > implementation instead uses **idle-gap framing with a CRC-24 link header and a
 > version-2 codec**. When in doubt, trust `link.h` and `codec.h`, not the plan.
 
-### 10.2 Link frame
+### 10.2 Link frame (COM-T-005)
 
 `shared/comm/link.h` (little-endian except the CRC, which is big-endian):
 
@@ -480,7 +482,7 @@ The protocol is layered: physical → link frame → message codec.
 
 `IRR_LINK_FRAME_MAX = 6 (header) + 32 (codec) + 3 (CRC) = 41` bytes.
 
-### 10.3 Message codec
+### 10.3 Message codec (COM-T-006)
 
 `shared/comm/codec.h`, version `IRR_CODEC_VERSION = 2`:
 
@@ -520,7 +522,7 @@ The PC v2 messages carry a durable `operation_id`, **relative** timeouts and a
 RENEW cannot extend a permit twice. The node derives absolute deadlines from its
 receipt instant.
 
-### 10.5 Sessions, retries and safety
+### 10.5 Sessions, retries and safety (COM-T-005)
 
 - A new session starts after a reset; old-session traffic is rejected.
 - Retries reuse the same `session`/`seq` token; duplicate responses are cached
@@ -631,12 +633,13 @@ flowchart TB
 ```
 
 - **`media`** — four physical media kinds (NOR / FRAM / SD / MCU flash) plus
-  fault injection.
-- **`record`** — explicit magic/version/length/CRC-24 encoding.
+  fault injection (FLS-T-001).
+- **`record`** — explicit magic/version/length/CRC-24 encoding (FLS-T-002).
 - **Commit and service layer** — `config_store`, `config_service`,
   `layout_manifest`, `media_region`, `revision`, `append_log`, `operation_store`,
-  `clock_store`.
-- **High-level services** — `history`, `query`, `persist`, `update`.
+  `clock_store` (FLS-T-009, FLS-T-010).
+- **High-level services** — `history`, `query`, `persist`, `update`
+  (FLS-T-008, FLS-T-011).
 
 Per-service guarantees and recovery semantics are in
 [`docs/SYSTEM-DESIGN.md`](SYSTEM-DESIGN.md) §2; authoritative on-media byte
@@ -650,7 +653,7 @@ The simulator runs the **real** controller code against a world model, so a
 passing scenario exercises actual behavior rather than a mock. There are two host
 execution modes, plus one in-memory world model shared by the interactive server.
 
-### 13.1 The deterministic engine
+### 13.1 The deterministic engine (SIM-T-005)
 
 `sim/core/engine.{h,c}` owns a virtual monotonic clock and a bounded,
 totally-ordered event queue (64 events, 256-entry trace). Events are ordered by
@@ -659,7 +662,7 @@ is consumed. Pause/pacing affect wall-clock only. Every scheduled event carries
 a generation tag, so a reset invalidates stale handles; a zero-time budget
 rejects non-progressing loops.
 
-### 13.2 The world model (`sim/world`)
+### 13.2 The world model (`sim/world`) (SIM-T-006)
 
 - **`SimTopology`** — the configurable device tree: one WC, up to 4 PCs, each
   with 4 lines, each line with 0..30 VCs. Per-object named faults are plain
@@ -670,13 +673,13 @@ rejects non-progressing loops.
   transients or pulse quantization.
 - Sub-models: `tank`, `pump`, `valve`, `flow_meter`, `soil`, `sensors`, `pipe`.
 - **`FaultInjector`** — scoped faults applied as *model inputs* (forced-off pump,
-  valve leak). Faults never rewrite firmware diagnosis flags.
+  valve leak). Faults never rewrite firmware diagnosis flags (FLT-T-002).
 - **`SimEnvironment::propagate`** — the hydraulic pressure-propagation pass.
 - **`Rs485Network`** — the crucial piece (§13.3).
 - **`wc_projection`** — a pure function projecting `SimTopology` into the WC
   host model's physical/observed view (capacity %, pump, valves, degraded).
 
-### 13.3 The simulated RS-485 network
+### 13.3 The simulated RS-485 network (SIM-T-007)
 
 `sim/world/rs485_network.{h,cpp}` builds one **real `irr_vc_t` / `irr_pc_t`
 core** per topology VC/PC, all wired onto a single virtual `irr_bus_t` through
@@ -693,7 +696,7 @@ the `bus_byte_link` adapter, with the WC as master via `irr_master_t`.
   discoverable bus nodes but their pump/valve behavior stays in the hydraulic
   sim.
 - Driver-level fault injection (overrun, DE turnaround, ADC latency, teardrop)
-  is host-only (`DriverFaults`).
+  is host-only (`DriverFaults`) (FLT-T-003).
 
 This means the WC genuinely *discovers* the VC inventory over the wire and
 commands VC valves through link frames — not by a direct projection — and the
@@ -729,7 +732,7 @@ feedback from the network (VC open/closed from the discovery snapshot, PC
 delivery state via `pcFeedback`), steps the real `WateringLoop`, and maps the
 returned `WcCommand` back onto the bus.
 
-### 13.5 The sim↔WC bridge
+### 13.5 The sim↔WC bridge (SIM-T-008)
 
 The merged server registers `irr_sim_api_world_read/set_pump/set_valve/
 read_topology/...` as the WC's `irr_wc_world_source_t` seam. The two listeners

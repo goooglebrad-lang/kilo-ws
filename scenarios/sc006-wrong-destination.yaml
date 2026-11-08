@@ -13,7 +13,7 @@
 #   eventually_within: frame.is_for eq 0 (within 15 ms)
 #   finally: frame.is_for eq 1
 #
-# Cross-reference: SC006; action/observation vocabulary in
+# Cross-reference: SC006; VC-T-002, COM-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

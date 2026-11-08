@@ -5,6 +5,8 @@
  * @file yaml_util.h
  * @brief YAML helpers for the strict scenario/config schema.
  *
+ * @req SIM-F-002
+ *
  * Provides duplicate-key detection: yaml-cpp silently keeps the last duplicate
  * mapping key, which the strict schema must reject.
  */

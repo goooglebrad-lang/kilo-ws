@@ -1,6 +1,9 @@
 /**
  * @file stream_parser.c
  * @brief Implementation of the idle-gap link-frame parser (see stream_parser.h).
+ *
+ * @req COM-T-007
+ * @req COM-T-008
  */
 
 #include "shared/comm/stream_parser.h"

@@ -14,7 +14,7 @@
 #   eventually_within: pc.terminal_stopped eq 1 (within 12000 ms)
 #   finally: vc.vc1.valve_energized eq 0
 #
-# Cross-reference: SC073; action/observation vocabulary in
+# Cross-reference: SC073; WC-T-007, PC-T-006; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

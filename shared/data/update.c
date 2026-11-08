@@ -1,6 +1,8 @@
 /**
  * @file update.c
  * @brief Implementation of the host update/recovery workflow (see update.h).
+ *
+ * @req SYS-T-012
  */
 
 #include "shared/data/update.h"

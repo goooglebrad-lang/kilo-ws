@@ -4,6 +4,9 @@
 /**
  * @file pc_controller.h
  * @brief PC (pump controller) local actuator and safety core (S10).
+ * @req PC-T-004
+ * @req PC-T-005
+ * @req PC-T-006
  *
  * The PC is C11 application logic with an explicit context (irr_pc_t): no heap,
  * no static mutable state, no C++ runtime. It owns the pump/valve outputs, the

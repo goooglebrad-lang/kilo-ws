@@ -4,9 +4,10 @@ The standalone PC (`pc.md` AUTO) is operated from a host tool that acts as the
 **sole bus master while connected**. It uses the same packed codec
 (`shared/comm/codec.h`) and link frames (`shared/comm/link.h`) as the
 controllers, over a real serial adapter (S19) or the virtual transport
-(`shared/comm/transport.h`) for validation. No Simulator API is required.
+(`shared/comm/transport.h`) for validation. No Simulator API is required
+(COM-T-005, COM-T-006).
 
-## Transport
+## Transport (COM-T-004)
 
 - Adapter interface: the HAL byte-link seam (`hal/include/byte_link.h`,
   `irr_byte_link_t`) over a UART/RS-485 driver (`hal/include/uart_driver.h`), or
@@ -15,7 +16,7 @@ controllers, over a real serial adapter (S19) or the virtual transport
 - The host observes bus-idle discipline: it must not key up while the bus is
   busy, otherwise the frame collides and is discarded.
 
-## Command set
+## Command set (PC-F-002)
 
 `shared/comm/cli.h` enumerates the S06 contract; full semantics follow at S13
 (scheduling) and S19 (host update):
@@ -33,7 +34,7 @@ Each command is one link frame (request) with a bounded number of retries and
 a session-scoped sequence; the response is idempotent with respect to
 duplicate requests.
 
-## Wire budget (documented, 115200 8N1)
+## Wire budget (documented, 115200 8N1) (COM-T-011)
 
 Computed by `shared/comm/wire_budget.h` for 32 VC:
 

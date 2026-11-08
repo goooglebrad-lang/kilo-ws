@@ -5,7 +5,7 @@ HTTP/1.1, strict on bodies/headers, with bounded buffers. Mutations return
 operation state; malformed input returns `400 {"error":"bad_request"}`; unknown
 routes return `404 {"error":"not_found"}`. SSE is chunked `text/event-stream`.
 
-### HTTP boundary (GP-05 increment)
+### HTTP boundary (GP-05 increment) (UI-T-004)
 
 Both browser UIs use relative URLs on their own HTTP listener. No wildcard CORS
 or `file://` mutation access is supported. POST and OPTIONS reject foreign/null
@@ -28,7 +28,7 @@ instead of dropping oversized content, uses hexadecimal chunk lengths, and
 normalizes multiline data into separate SSE `data:` fields. Chunk boundaries do
 not delimit SSE events. Sequence/backlog/reconnect state remains GP-26 work.
 
-### Portable admission gate (GP-09/GP-11/GP-18 component)
+### Portable admission gate (GP-09/GP-11/GP-18 component) (SYS-T-003)
 
 The CCU C++ owner requires explicit commissioned `bindZone(stable_zone_id,
 destination, pc_serial, vc_serial, outlet)` before durable admission. Device
@@ -126,7 +126,7 @@ a start. Already-delivering stop/isolation paths and bounded manual work remain
 available when guard/authority gates permit. The legacy host product routes still need the shared-owner/service
 integration; these component gates do not qualify all v1 routes or the hardware.
 
-## 1. WC product API — `sim_wc_server` (default port 8080)
+## 1. WC product API — `sim_wc_server` (default port 8080) (WC-T-011)
 
 Backed by the real S12–S16 primitives (`check_run_c_api`, `query`, `update`).
 When the host bridge is active (the merged `sim_wc_server`), the physical/observed
@@ -134,7 +134,7 @@ When the host bridge is active (the merged `sim_wc_server`), the physical/observ
 `POST` mutations (`/control/pump`, `/control/valves`) forward to the simulator.
 The projected field mapping is in §2.
 
-### Status / devices
+### Status / devices (UI-F-002)
 
 - `GET /api/v1/status` → `{"ok":true,"state":"ready","time_valid":true,"degraded":false}`
 - `GET /api/v1/devices` → with the host bridge active:
@@ -150,7 +150,7 @@ The projected field mapping is in §2.
   node is offline, else `ok`. Without a source the stub
   `{"bus":"fault","pc_count":0,"vc_count":0,"pcs":[],"vcs":[]}` is returned.
 
-### Telemetry / control
+### Telemetry / control (UI-F-002)
 
 Reads are `GET`; all mutations are `POST` (the router matches exact
 method+path pairs and accepts only `GET, POST, OPTIONS`, so there is no
@@ -177,7 +177,7 @@ the path).
 - `POST /api/v1/control/valves` — body `{"id":<n>,"open":bool}` → `200 {"id":<n>,"open":bool}`;
   `400` malformed; `404 {"error":"not_found"}` for an unknown valve id.
 
-### Configuration
+### Configuration (UI-F-004)
 
 - `GET /api/v1/config/watering` →
   `{"mode":"maintenance|portion","humidity_target_pct":<n>,"portion_ml":<n>}`.
@@ -240,7 +240,7 @@ the path).
   `200` full entry, `400` malformed. With a source registered, a `serial` not
   among the discovered VCs → `404`.
 
-### Controller settings
+### Controller settings (SYS-T-008)
 
 Legacy `watering`, `schedule`, `settings` and `zones` POST handlers validate a
 complete candidate before publishing it. They reject narrowing overflow,
@@ -271,7 +271,7 @@ new HTTP route and is not yet the authority behind the legacy routes above.
   bool, the numeric fields must be ≥ 0 → `200` full object or `400`. The
   diagnostic-mode toggle persists to a dedicated durable config store.
 
-### Watering + power + pump selection
+### Watering + power + pump selection (UI-F-004)
 
 - `POST /api/v1/watering/start` — body `{vc_serial|line_id,volume_ml?}`; resolves
   the target VC and enqueues a manual delivery through the same `WateringLoop`
@@ -286,7 +286,7 @@ new HTTP route and is not yet the authority behind the legacy routes above.
 - `POST /api/v1/stats/reset` — body `{"scope":"pumps|valves|diagnostics|all"}` →
   `{"ok":true}`.
 
-### Maintenance (fill / blow-out / load)
+### Maintenance (fill / blow-out / load) (WC-F-006)
 
 - `GET /api/v1/maintenance` →
   `{"capacity_ul":<n>,"available_ul":<n>,"commissioned_ul":<n>,"op":"none|fill|blowout",
@@ -297,7 +297,7 @@ new HTTP route and is not yet the authority behind the legacy routes above.
 - `POST /api/v1/maintenance/load` — body `{"volume_ml":<n>}` → tank refill
   (`irr_tank_refill`).
 
-### Watering run state
+### Watering run state (WC-T-008)
 
 - `GET /api/v1/watering/status` → `{"active":bool,"accounted_ul":<n>,"entries":<n>,
   "schedules_claimed":<n>,"doses_released":<n>,"config_pending":bool,
@@ -316,7 +316,7 @@ new HTTP route and is not yet the authority behind the legacy routes above.
   or first-32-VC partial plan is silently enabled. STOP/abort remains available;
   this does not claim multi-PC execution or qualified product commissioning.
 
-### History / logs / export
+### History / logs / export (UI-T-001)
 
 - `GET /api/v1/history/logs?channel=telemetry|event|checkrun|watering|any&start=<s>&end=<s>&cursor=<n>&limit=<n>`
   → `{"entries":[{"seq","channel","ts_epoch","value","time_valid"}],"next_cursor":<n|null>}`.
@@ -333,13 +333,13 @@ new HTTP route and is not yet the authority behind the legacy routes above.
   `watering`-channel records: `{"total_ml":<n>,"count":<n>,"min_ml":<n>,
   "max_ml":<n>,"mean_ml":<n>}`.
 
-### SSE
+### SSE (WC-T-011)
 
 - `GET /api/v1/events` — `text/event-stream`; emits `event: snapshot` carrying the
   full current state on (re)connect, now including `mode` and `watering_active`
   (host-model approximation of `pump_running`).
 
-### System Checks (check-runs)
+### System Checks (check-runs) (WC-T-009)
 
 - `POST /api/v1/check-runs` — body `{"checks":[1,2,3]}`. Check `6`
   (`COMM_LOAD`) is evaluated from the real wire budget for the 32-VC / 115200
@@ -351,7 +351,7 @@ new HTTP route and is not yet the authority behind the legacy routes above.
   cancelled|idle","planned":[ids],"results":[{"id","pass","skipped","supported"}]}`.
 - `POST /api/v1/check-runs/cancel` — `200 {"status":"cancelled"}` or `409`.
 
-### History / telemetry
+### History / telemetry (UI-T-001)
 
 - `GET /api/v1/history/telemetry?start=<s>&end=<s>&bucket=<s>` →
   `{"bucket_sec":<n>,"uncertain":<n>,"buckets":[{"t","count","gaps","min","max","mean"}]}`.
@@ -363,7 +363,7 @@ new HTTP route and is not yet the authority behind the legacy routes above.
   for a `PC-%04d`): `{"device","sensor","bucket_sec","buckets":[…]}`. Without a
   source the request falls back to the scalar channel.
 
-### Updates
+### Updates (SYS-T-012)
 
 - `POST /api/v1/updates/begin` — `{"role":<n>,"version":<n>,"length":<n>,"hash":<n>}`
   → `200 {"status":"staging"}`; `400 {"error":"rejected"}`; `409 {"error":"unavailable"}`
@@ -373,16 +373,16 @@ new HTTP route and is not yet the authority behind the legacy routes above.
 - `POST /api/v1/updates/activate` — finalize + activate → `200 {"status":"active"}`;
   `400 {"error":"hash_mismatch"}`; `400 {"error":"incomplete"}`.
 
-### SSE
+### SSE (WC-T-011)
 
 - `GET /api/v1/events` — `text/event-stream`; emits `event: snapshot` carrying the
   full current state on (re)connect.
 
-## 2. Simulator API — `sim_wc_server` (default port 8081)
+## 2. Simulator API — `sim_wc_server` (default port 8081) (SIM-F-001)
 
 Host-only; ground truth is separate from the WC listener.
 
-### Sim ↔ WC bridge (S27/S29)
+### Sim ↔ WC bridge (S27/S29) (SIM-T-008)
 
 The merged server registers `irr_sim_api_world_read/set_pump/set_valve/read_topology`
 as the WC world source, so the two listeners share one in-memory model. The WC
@@ -421,7 +421,7 @@ state (`open`). VC serials are unique `VC-%04d` assigned by `nextVcSerial` on
 - `GET /api/v1/engine` → `{"now_us":<n>,"paused":bool,"generation":<n>,"steps":<n>}`
 - `POST /api/v1/scenarios/run` → `{"ok":bool,"id":"builtin-reach"}`
 
-### Topology (configurable device tree)
+### Topology (configurable device tree) (SIM-T-002)
 
 A separate in-memory model — one mandatory WC, a list of PCs (seeded with one),
 each with exactly four irrigation lines, each line holding 0–30 VCs — with
@@ -485,7 +485,7 @@ fixture action).
 are derived, recomputed on every read and after every mutation; the master toggle
 is `physical_sim`.
 
-## 3. Conventions
+## 3. Conventions (UI-T-002)
 
 - Same-origin mutations; no wildcard CORS; no password (per requirements).
 - Bounded body (`IRR_HTTP_MAX_BODY = 4096`), header line, path and query limits are

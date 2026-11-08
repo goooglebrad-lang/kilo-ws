@@ -8,6 +8,8 @@
  *        retries, response turnaround, and exact
  *        destination/source/session/sequence/type correlation.
  *
+ * @req COM-T-009
+ *
  * SAFETY requests cancel an outstanding lower-class transaction and all older
  * queued CONTROL/POLL requests. The service refuses such a cancellation unless
  * a cancellation notifier is installed, so a caller cannot silently lose

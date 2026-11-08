@@ -1,6 +1,8 @@
 /**
  * @file time.c
  * @brief Implementation of the two-clock time contract (see time.h).
+ *
+ * @req SYS-T-016
  */
 
 #include "shared/control/time.h"

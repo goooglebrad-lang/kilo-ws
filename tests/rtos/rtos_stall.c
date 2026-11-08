@@ -8,6 +8,7 @@
  * monitor stands in for it (the FreeRTOS V11 POSIX port hangs when the
  * software-timer daemon starts first, so configUSE_TIMERS stays 0 here).
  */
+// Requirements: SYS-T-013
 
 #include "FreeRTOS.h"
 #include "task.h"

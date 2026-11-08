@@ -5,6 +5,8 @@
  * @file standalone.h
  * @brief Standalone PC program and AUTO/SLAVE handover (S13), shared C11.
  *
+ * @req PC-F-002
+ *
  * A PC-only program is loaded and read back before it can be enabled; enabling
  * standalone authority is always explicit, so disconnecting the WC alone never
  * enables AUTO. Ownership changes (AUTO/SLAVE/TEST) require the delivery to be

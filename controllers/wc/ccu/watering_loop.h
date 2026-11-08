@@ -5,6 +5,7 @@
  * @file watering_loop.h
  * @brief End-to-end watering loop that ties decision primitives to the
  *        delivery sequencer.
+ * @req WC-T-008
  *
  * Uses bounded member state only: no heap, no exceptions, no RTTI, no static
  * locals. The same class runs on host tests and on the CCU target.

@@ -11,7 +11,7 @@
 #   eventually_within: psu.indicator eq 4 (within 80 ms)
 #   finally: psu.rail0 eq 0
 #
-# Cross-reference: SC048; action/observation vocabulary in
+# Cross-reference: SC048; WC-T-005, WC-T-006; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

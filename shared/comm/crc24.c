@@ -1,6 +1,8 @@
 /**
  * @file crc24.c
  * @brief Implementation of the CRC-24/OpenPGP checksum (see crc24.h).
+ *
+ * @req COM-T-005
  */
 
 #include "shared/comm/crc24.h"

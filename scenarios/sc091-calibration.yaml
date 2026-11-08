@@ -16,7 +16,7 @@
 #   finally: cal.dose_ul eq 8000
 #   finally: cal.rejected eq 1
 #
-# Cross-reference: SC091; action/observation vocabulary in
+# Cross-reference: SC091; WC-T-001, SYS-T-008; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

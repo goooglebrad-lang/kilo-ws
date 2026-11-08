@@ -17,6 +17,8 @@
  * stub.
  */
 
+// REQ: COM-T-004
+
 #include "hal/include/uart_driver.h"
 
 #include "stm32g0xx.h"

@@ -2,6 +2,8 @@
  * @file clock_store.c
  * @brief Implementation of the journal-backed clock checkpoint store (see
  *        clock_store.h).
+ *
+ * @req FLS-T-010
  */
 
 #include "shared/data/clock_store.h"

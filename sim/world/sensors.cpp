@@ -1,6 +1,7 @@
 /**
  * @file sensors.cpp
  * @brief Implementation of the telemetry channel catalog (see sensors.h).
+ * @req SIM-T-006
  */
 
 #include "sim/world/sensors.h"

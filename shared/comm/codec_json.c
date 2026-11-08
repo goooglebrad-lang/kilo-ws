@@ -1,6 +1,8 @@
 /**
  * @file codec_json.c
  * @brief Implementation of the strict JSON message codec (see codec_json.h).
+ *
+ * @req COM-T-006
  */
 
 #include "shared/comm/codec_json.h"

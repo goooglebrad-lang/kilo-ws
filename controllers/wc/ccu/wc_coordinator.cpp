@@ -2,6 +2,8 @@
  * @file wc_coordinator.cpp
  * @brief Implementation of the WC commissioning, supervision and delivery
  *        sequencing classes.
+ * @req WC-T-007
+ * @req WC-T-008
  */
 
 #include "controllers/wc/ccu/wc_coordinator.h"

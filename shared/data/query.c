@@ -1,6 +1,8 @@
 /**
  * @file query.c
  * @brief Implementation of bounded history range/aggregate queries (see query.h).
+ *
+ * @req FLS-T-008
  */
 
 #include "shared/data/query.h"

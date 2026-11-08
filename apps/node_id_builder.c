@@ -10,6 +10,7 @@
  * record is printed as hex to stdout.
  */
 
+// REQ: COM-T-010 — host node identity image builder
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

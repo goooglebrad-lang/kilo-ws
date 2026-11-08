@@ -1,6 +1,8 @@
 /**
  * @file append_log.c
  * @brief Implementation of the bounded append log (see append_log.h).
+ *
+ * @req FLS-T-002
  */
 
 #include "shared/data/append_log.h"

@@ -5,6 +5,8 @@
  * @file clock_store.h
  * @brief Journal-backed clock-authority checkpoint persistence.
  *
+ * @req FLS-T-010
+ *
  * Version-1 CHECKPOINT payload (little endian; never a raw C struct): 0 schema;
  * 1 source; 2 UTC-valid; 3 limits-configured; 4 UTC year u16; 6..10
  * month/day/hour/minute/second; 11 millis u16; 13 UTC offset i16; 15 fixed

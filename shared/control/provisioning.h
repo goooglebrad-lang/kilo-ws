@@ -5,6 +5,8 @@
  * @file provisioning.h
  * @brief WiFi provisioning state machine (S39), shared C11 and host-testable.
  *
+ * @req WC-T-016
+ *
  * Credentials are bounded and validated here; the physical radio/OLED/button
  * drivers remain hardware bring-up items. The state machine distinguishes a
  * network/provisioning problem from a system fault so the local UI can show

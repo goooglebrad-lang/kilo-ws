@@ -3,6 +3,8 @@
  * @brief STM32G0 node-identity flash media (read-only).
  */
 
+// REQ: COM-T-010
+
 #include "shared/comm/node_identity.h"
 
 #include <stdbool.h>

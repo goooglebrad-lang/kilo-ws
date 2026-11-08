@@ -5,6 +5,8 @@
  * @file pump.h
  * @brief Pump with priming and coasting transients.
  *
+ * @req SIM-T-006
+ *
  * Flow ramps from zero to max over prime_time_s after turn-on and back to zero
  * over coast_time_s after turn-off, so the simulator cannot assume
  * instantaneous on/off flow.

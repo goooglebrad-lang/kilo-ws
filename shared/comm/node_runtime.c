@@ -1,6 +1,8 @@
 /**
  * @file node_runtime.c
  * @brief Implementation of the portable node command loop (see node_runtime.h).
+ *
+ * @req COM-T-008
  */
 
 #include "shared/comm/node_runtime.h"

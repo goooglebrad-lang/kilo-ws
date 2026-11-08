@@ -1,6 +1,7 @@
 /**
  * @file fault.cpp
  * @brief Implementation of the scoped fault-injection map (see fault.h).
+ * @req FLT-T-002
  */
 
 #include "sim/world/fault.h"

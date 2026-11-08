@@ -5,6 +5,8 @@
  * @file pc_status_poll.h
  * @brief Bounded PC_STATUS polling scheduler (focused GP-16 prerequisite).
  *
+ * @req COM-T-009
+ *
  * The master issues at most one outstanding PC_STATUS request for the active
  * operation and accepts a response only when it names that operation AND
  * carries the exact link session/sequence token assigned to that request. A

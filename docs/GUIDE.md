@@ -3,8 +3,8 @@
 Hub and table of contents for the project documentation. The documentation is
 split three ways:
 
-- `requirements/` — source requirements (`input_documents/`) and the consolidated
-  `gpt_requirements.md` analysis.
+- `requirements/` — the numbered requirement tree (`requirements/README.md`),
+  sourced from `input_documents/` and the traceability index.
 - `plans/` — planning and execution documents (the canonical plan lives in
   `plans/irrigation-system-plan.md`).
 - `docs/` — as-built reference documents.
@@ -23,7 +23,7 @@ split three ways:
 | `docs/TESTING.md` | Suites, labels, adding tests, scenario authoring | adding tests |
 | `docs/FILE-INDEX.md` | Directory map + file/function index | navigating the tree |
 | `docs/implementing.md` | Step-by-step implementation record (S01–S39) | reviewing history/evidence |
-| `requirements/gpt_requirements.md` | Requirement analysis, decisions D01–D15, proposed GR requirements | reconciling requirements |
+| `requirements/README.md` | Requirement tree: numbering, F/T split, change process, traceability | reconciling requirements |
 | `requirements/input_documents/` | Original source requirements (`system`, `wc`, `pc`, `vc`, `sim`, `simui`, `webui`, `webui2`, `ui_draft`) | checking the original specification |
 | `docs/capability-matrix.md` | Fixed parts, capability profiles, pin/peripheral matrix, CP-01..CP-20 | verifying hardware assumptions |
 | `docs/resource-budgets.md` | Buffer, stack, firmware and storage budgets | checking resource fit |

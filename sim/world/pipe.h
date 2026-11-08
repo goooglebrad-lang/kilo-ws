@@ -5,6 +5,8 @@
  * @file pipe.h
  * @brief Linear pipe pressure/flow relation.
  *
+ * @req SIM-T-006
+ *
  * flow = max(0, (p_in - p_out) / R), where R is the resistance in Pa*s/L.
  * Models pressure dynamics with a one-way (non-negative) flow constraint.
  */

@@ -1,6 +1,8 @@
 /**
  * @file master_runtime.c
  * @brief Implementation of the portable master runtime (see master_runtime.h).
+ *
+ * @req COM-T-008
  */
 
 #include "shared/comm/master_runtime.h"

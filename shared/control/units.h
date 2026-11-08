@@ -5,6 +5,8 @@
  * @file units.h
  * @brief Fixed-width scaled-unit arithmetic and range validation.
  *
+ * @req SYS-T-015
+ *
  * The irrigation controllers exchange physical quantities as fixed-width
  * integers with an explicit power-of-ten scale. For example a volume of
  * 50 microlitres is represented as value=50 with scale=0 when the documented

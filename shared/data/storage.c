@@ -1,6 +1,8 @@
 /**
  * @file storage.c
  * @brief Implementation of the fixed-record storage probe (see storage.h).
+ *
+ * @req FLS-T-002
  */
 
 #include "shared/data/storage.h"

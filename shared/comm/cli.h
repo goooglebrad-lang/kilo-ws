@@ -5,6 +5,9 @@
  * @file cli.h
  * @brief Standalone diagnostic CLI contract (S06).
  *
+ * @req PC-F-002
+ * @req COM-T-006
+ *
  * The optional host diagnostic tool is the sole master while connected and
  * uses the same packed codec + link frames as the controllers over a real
  * serial adapter (or the virtual transport for validation). Command set:

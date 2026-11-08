@@ -1,6 +1,8 @@
 /**
  * @file link.c
  * @brief Implementation of link framing and the per-link supervisor (see link.h).
+ *
+ * @req COM-T-005
  */
 
 #include "shared/comm/link.h"

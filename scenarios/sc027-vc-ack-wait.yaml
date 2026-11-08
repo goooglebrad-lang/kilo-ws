@@ -13,7 +13,7 @@
 #   eventually_within: wc.phase eq 2 (within 2000 ms)
 #   never: pc.pump_on eq 1
 #
-# Cross-reference: SC027; action/observation vocabulary in
+# Cross-reference: SC027; PC-T-001, COM-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

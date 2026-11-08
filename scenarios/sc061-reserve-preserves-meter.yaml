@@ -14,7 +14,7 @@
 #   eventually_within: pc.dose_complete eq 1 (within 10000 ms)
 #   eventually_within: pc.lifetime_pulses eq 20 (within 10000 ms)
 #
-# Cross-reference: SC061; action/observation vocabulary in
+# Cross-reference: SC061; PC-T-003, PC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

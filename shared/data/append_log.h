@@ -6,6 +6,8 @@
  * @brief Append/recovery primitive for operation claims, counters and audit
  *        events (S07).
  *
+ * @req FLS-T-002
+ *
  * A bounded linear log of fixed-size entries; high-level history and query
  * services build on this at S15.
  *

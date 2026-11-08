@@ -6,6 +6,8 @@
  * @brief Wire budget: turns baud, topology and frame sizes into a documented
  *        latency and lease bound, not just a baud figure.
  *
+ * @req COM-T-011
+ *
  * All times are integer microseconds. During active operations, control and
  * lease frames are prioritized over bulk telemetry; the utilization ratio is
  * expressed against the reserved active-operation window.

@@ -1,6 +1,8 @@
 /**
  * @file config_store.c
  * @brief Implementation of the two-slot configuration store (see config_store.h).
+ *
+ * @req FLS-T-002
  */
 
 #include "shared/data/config_store.h"

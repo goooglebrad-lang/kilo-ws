@@ -2,7 +2,7 @@
 
 Date: 2026-11-04. Audited revision: `e73a765`. Scope: requirements alignment, architecture, implementation reliability, simulation/testing, documentation, and a proposed remediation plan. This audit changes no application code.
 
-Second review: 2026-11-04, same application revision. Read this together with [`requirements/gpt_requirements.md`](requirements/gpt_requirements.md), which analyzes original requirement inconsistencies and proposes software-only refinements within the fixed hardware. Sections 11-15 append the second-pass findings, evidence, revised priorities and requirement mappings. F01-F27 remain the first-pass baseline; F28-F45 add distinct findings or materially expanded integration gaps. Proposed new requirements are not misrepresented as obligations already approved in the original specification.
+Second review: 2026-11-04, same application revision. Read this together with the [`requirements/` tree](requirements/README.md), which analyzes original requirement inconsistencies and proposes software-only refinements within the fixed hardware. Sections 11-15 append the second-pass findings, evidence, revised priorities and requirement mappings. F01-F27 remain the first-pass baseline; F28-F45 add distinct findings or materially expanded integration gaps. Proposed new requirements are not misrepresented as obligations already approved in the original specification.
 
 ## 1. Executive Assessment
 
@@ -333,7 +333,7 @@ Implement in dependency order. Each phase should produce focused changes and reg
 
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
-| 0. Establish an honest baseline | Record F01-F45, resolve the proposed D01-D15 decisions in `requirements/gpt_requirements.md`, reconcile unsupported features, repair test inventory and Playwright launch, preserve current green suite. | Current revision has a requirement/evidence matrix; missing gates cannot appear as passes. |
+| 0. Establish an honest baseline | Record F01-F45, resolve the proposed D01-D15 decisions in the `requirements/` tree, reconcile unsupported features, repair test inventory and Playwright launch, preserve current green suite. | Current revision has a requirement/evidence matrix; missing gates cannot appear as passes. |
 | 1. Contain immediate control and memory hazards | Fix STOP/ABORT, duplicate START, boot admission, feedback correlation/error handling, measured outcomes, narrowing/SSE/revision bounds (F01-F03, F09, F11, F21). | Tests prove bounded stop/isolation, no over-delivery on replay, no actuation on failed readiness, and no invalid-ID aliasing or sanitizer errors. |
 | 2. Restore essential browser workflows | Fix asset streaming, helper scope/monthly preservation, lane/passphrase/manual-target semantics, diagnostics, and origin policy (F14-F16, F22). | All nine sections boot without errors; every asset is complete; browser tests cover saves and denied origins; opt-in LAN use works on mobile. |
 | 3. Complete the shared application/bus path | Implement reliable UART TX completion/RX buffering, master supervision, accepted lease semantics, target plan/time/telemetry loading, selected outlet/PWM interface, and standalone execution (F03-F06, F10, F27). | Same host application path completes discovered multi-node and PC-only cycles; UART fake and hardware traces satisfy overrun/turnaround/deadline budgets. |
@@ -350,7 +350,7 @@ Suggested regression order within Phase 1: first write tests that fail on the cu
 
 ## 11. Second Review: Baseline and Evidence
 
-The second pass examined architecture, simulation, controller/API/UI implementation and test oracles again, informed by the original-document consistency analysis and the proposed GR-01-GR-48 requirements. No hardware changes or application fixes were made. Online sources and their limitations are recorded in `requirements/gpt_requirements.md` Section 3; product examples motivated proposals, not assertions about this repository.
+The second pass examined architecture, simulation, controller/API/UI implementation and test oracles again, informed by the original-document consistency analysis and the proposed GR-01-GR-48 requirements. No hardware changes or application fixes were made. Online sources and their limitations are recorded in the `requirements/` tree; product examples motivated proposals, not assertions about this repository.
 
 The original requirements need resolution before they can serve as a complete acceptance baseline: unconditional PC AUTO boot conflicts with WC authority; maximum self-test has inconsistent stage counts; soil-sensor bindings, water/energy budgets, timing limits and all-sensor retention rates are unspecified; some diagnostic claims exceed the documented sensor observability. D01-D15 propose software resolutions and CP-01-CP-20 identify required existing-hardware/commissioning facts. The original passwordless-access and fixed-hardware constraints are retained. No new sensor or controller is used to make the requirements appear achievable.
 
@@ -531,6 +531,6 @@ Recommended immediate regression additions are the four successful temporary def
 
 ## 15. Updated Release Conclusion
 
-The disposition remains **development prototype, not accepted for unattended deployment**, now supported by stronger repeated-operation and power-output evidence. The original requirements themselves need the software clarifications and missing-data decisions in `requirements/gpt_requirements.md`; implementation cannot be judged complete against contradictory or unmeasurable promises.
+The disposition remains **development prototype, not accepted for unattended deployment**, now supported by stronger repeated-operation and power-output evidence. The original requirements themselves need the software clarifications and missing-data decisions in the `requirements/` tree; implementation cannot be judged complete against contradictory or unmeasurable promises.
 
 No hardware alteration is proposed. Required next work is software integration, truthful capability/quality reporting, commissioning of existing hardware parameters, and acceptance tests that observe real effects. If the fixed installation cannot isolate a hazardous hydraulic condition, the correct result is a documented operational restriction/manual intervention requirement, not a fabricated software guarantee.

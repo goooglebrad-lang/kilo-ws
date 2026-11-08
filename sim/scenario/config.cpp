@@ -1,6 +1,7 @@
 /**
  * @file config.cpp
  * @brief Implementation of the strict YAML configuration parser (see config.h).
+ * @req SIM-F-002
  */
 
 #include "sim/scenario/config.h"

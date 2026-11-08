@@ -17,7 +17,7 @@
 #   finally: store.active_slot eq 0
 #   finally: store.commit_result eq -1
 #
-# Cross-reference: SC051; action/observation vocabulary in
+# Cross-reference: SC051; FLS-T-002, SYS-T-009; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

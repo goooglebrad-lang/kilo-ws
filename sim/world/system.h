@@ -5,6 +5,8 @@
  * @file system.h
  * @brief Minimal closed hydraulic path for conservation checks.
  *
+ * @req SIM-T-006
+ *
  * tank (source) -> pump -> valve -> flow meter -> outlet.
  *
  * Water drawn from the tank equals water metered out, so the mass-balance

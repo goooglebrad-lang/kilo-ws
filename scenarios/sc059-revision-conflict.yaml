@@ -17,7 +17,7 @@
 #   finally: rev.armed eq 1
 #   finally: rev.revision eq 6
 #
-# Cross-reference: SC059; action/observation vocabulary in
+# Cross-reference: SC059; FLS-T-003, SYS-T-008; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

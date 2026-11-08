@@ -6,6 +6,8 @@
  * @brief Host-only JSON (de)serialization and fixture-file persistence for the
  *        simulator topology.
  *
+ * @req SIM-T-008
+ *
  * Uses the bounded shared JSON writer/parser directly (not a DOM), so the whole
  * document is rendered into a caller-owned buffer and parsing is strict:
  * unknown/duplicate/out-of-range fields are rejected rather than defaulted.

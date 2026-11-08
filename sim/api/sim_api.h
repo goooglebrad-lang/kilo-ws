@@ -5,6 +5,11 @@
  * @file sim_api.h
  * @brief Host-only simulator API (S18).
  *
+ * @req SIM-T-006
+ * @req SIM-T-007
+ * @req SIM-T-008
+ * @req SIM-T-009
+ *
  * A separate listener (default loopback 8081) exposes model edits, scoped fault
  * injection, execution control (pause/step/speed/reset) and scenario runs. It
  * drives the C++ world model and reports *ground truth* independently of the WC

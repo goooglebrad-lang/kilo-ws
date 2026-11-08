@@ -1,3 +1,4 @@
+// REQ: WC-T-011, UI-T-003, SIM-T-008 — host WC simulator HTTP server
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

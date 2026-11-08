@@ -5,6 +5,7 @@
  * @file vc_node.h
  * @brief VC dispatch binding for the portable node runtime (S11 + transport
  *        glue).
+ * @req VC-T-004
  *
  * Maps wire messages onto the `irr_vc_t` command API and back:
  *   HELLO   -> HELLO_ACK (serial + role)

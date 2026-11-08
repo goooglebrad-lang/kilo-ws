@@ -5,6 +5,9 @@
  * @file maintenance.h
  * @brief Maintenance operations (S14), shared C11 with explicit contexts.
  *
+ * @req PC-F-003
+ * @req WC-F-006
+ *
  * Bounded fill/blow-out through normal actuator ownership, tank refill with
  * available-volume reconciliation and a preflight fault clear, selected service
  * counter reset with lifetime retention, and the ready-for-power-off workflow.

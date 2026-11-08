@@ -8,10 +8,10 @@ headless YAML scenario runner for behavioral cases.
 
 | Label | Contents | Location |
 | --- | --- | --- |
-| `unit` | per-module C/C++ unit tests | `tests/unit/test_<module>` |
-| `integration` | loopback HTTP integration | `tests/integration/test_{wc_api,sim_api,simui_api,concurrent,wc_sim_bridge}` |
-| `rtos` | FreeRTOS POSIX integration | `tests/rtos/rtos_{smoke,progress,overflow,stall}` |
-| `scenario` | file-driven YAML cases (drive the real PC/VC cores) | `irrigation-sim` + `scenarios/sc*.yaml` |
+| `unit` | per-module C/C++ unit tests (SYS-T-015) | `tests/unit/test_<module>` |
+| `integration` | loopback HTTP integration (WC-T-011) | `tests/integration/test_{wc_api,sim_api,simui_api,concurrent,wc_sim_bridge}` |
+| `rtos` | FreeRTOS POSIX integration (SYS-T-013) | `tests/rtos/rtos_{smoke,progress,overflow,stall}` |
+| `scenario` | file-driven YAML cases (drive the real PC/VC cores) (SIM-T-004) | `irrigation-sim` + `scenarios/sc*.yaml` |
 
 Run everything:
 
@@ -26,24 +26,24 @@ Filter by label: `ctest --test-dir build/host -L integration --output-on-failure
 
 | Test | Covers |
 | --- | --- |
-| `test_units`, `test_time` | scaled arithmetic, two-clock contract |
-| `test_crc24`, `test_hash`, `test_codec`, `test_codec_json` | error detection, codec |
-| `test_link`, `test_transport`, `test_discovery`, `test_wire_budget`, `test_bus_service`, `test_node_identity`, `test_pc_status_poll` | bus/framing/discovery |
-| `test_media`, `test_record`, `test_config_store`, `test_revision`, `test_append_log` | storage commit/recovery |
-| `test_history`, `test_query`, `test_persist`, `test_update` | durable history/query/update |
-| `test_scheduler`, `test_moisture`, `test_standalone` | recurrence (incl. monthly), moisture, standalone |
-| `test_maintenance`, `test_calibration`, `test_local_ui` | fill/blow-out, calibration, local UI |
-| `test_pc`, `test_vc`, `test_psu`, `test_wc_coordinator`, `test_check_coordinator` | role controllers |
-| `test_engine`, `test_config`, `test_scenario`, `test_physics`, `test_telemetry` | simulator harness |
-| `test_json`, `test_http` | JSON parser, HTTP server core |
-| `test_wc_api`, `test_sim_api`, `test_concurrent` | loopback HTTP APIs (incl. concurrent) |
-| `test_rs485_driver_faults` | RX overrun/resync, DE turnaround, teardrop, ADC latency |
-| `test_comm_load` (`test_check_coordinator` + `test_wc_api`) | bus-budget PASS at 115200 and FAIL at 2400 |
-| `test_webui_serve` | minified dist tree, gzip serving, traversal guard |
+| `test_units`, `test_time` | scaled arithmetic, two-clock contract (SYS-T-015, SYS-T-016) |
+| `test_crc24`, `test_hash`, `test_codec`, `test_codec_json` | error detection, codec (COM-T-005, COM-T-006) |
+| `test_link`, `test_transport`, `test_discovery`, `test_wire_budget`, `test_bus_service`, `test_node_identity`, `test_pc_status_poll` | bus/framing/discovery (COM-T-005, COM-T-007, COM-T-009) |
+| `test_media`, `test_record`, `test_config_store`, `test_revision`, `test_append_log` | storage commit/recovery (FLS-T-001, FLS-T-002) |
+| `test_history`, `test_query`, `test_persist`, `test_update` | durable history/query/update (FLS-T-008) |
+| `test_scheduler`, `test_moisture`, `test_standalone` | recurrence (incl. monthly), moisture, standalone (WC-T-002, PC-F-002) |
+| `test_maintenance`, `test_calibration`, `test_local_ui` | fill/blow-out, calibration, local UI (WC-F-006, SYS-T-008, SYS-T-007) |
+| `test_pc`, `test_vc`, `test_psu`, `test_wc_coordinator`, `test_check_coordinator` | role controllers (PC-T-004, VC-T-001, WC-T-007) |
+| `test_engine`, `test_config`, `test_scenario`, `test_physics`, `test_telemetry` | simulator harness (SIM-T-005, SIM-T-006, SIM-F-002) |
+| `test_json`, `test_http` | JSON parser, HTTP server core (COM-T-012) |
+| `test_wc_api`, `test_sim_api`, `test_concurrent` | loopback HTTP APIs (incl. concurrent) (WC-T-011, SIM-F-001) |
+| `test_rs485_driver_faults` | RX overrun/resync, DE turnaround, teardrop, ADC latency (FLT-T-003) |
+| `test_comm_load` (`test_check_coordinator` + `test_wc_api`) | bus-budget PASS at 115200 and FAIL at 2400 (COM-T-011) |
+| `test_webui_serve` | minified dist tree, gzip serving, traversal guard (UI-T-003) |
 | `test_provisioning` | credential round-trip, invalid SSID, AP/connected/fault status |
-| `test_sd_history` | large-ring wrap/eviction, torn write, SD-removal gaps, file round-trip |
-| `test_wc_persist` | settings + zone persistence, torn-slot recovery, seed fallback |
-| `rtos_*` | FreeRTOS real-time integration |
+| `test_sd_history` | large-ring wrap/eviction, torn write, SD-removal gaps, file round-trip (FLS-T-011) |
+| `test_wc_persist` | settings + zone persistence, torn-slot recovery, seed fallback (FLS-T-012, WC-T-012) |
+| `rtos_*` | FreeRTOS real-time integration (SYS-T-013) |
 
 ## 3. Adding a unit test
 
@@ -93,31 +93,31 @@ There are two kinds of scenario:
 
 | Group | Names |
 | --- | --- |
-| `pc.` | `state`, `fault`, `pump_on`, `valve_open`, `pump_sel`, `dose_ul`, `dose_pulses`, `lifetime_pulses`, `lifetime_ul`, `dose_complete`, `stop_verified`, `resource_locked`, `needs_manual_intervention`, `fault_latched`, `terminal_stopped` |
-| `vc.<id>.` | `state`, `fault`, `valve_energized`, `valve_open`, `lease_active`, `mechanical_open`, `mechanical_mismatch`, `cycles_this_boot` |
-| `wc.` | `phase`, `active`, `done`, `aborted`, `volume` |
-| `sched.` | `due`, `missed_count`, `occ_epoch`, `window_close`, `last_claimed` |
-| `moist.` | `state`, `dose_now`, `reserved_ul`, `doses_today` |
-| `sa.` | `mode`, `valid`, `enabled`, `count`, `delivery_active`, `mode_rejected` |
-| `maint.` | `op`, `available_ul`, `commissioned_ul`, `lifetime_consumed_ul`, `op_applied_ul`, `empty_tank`, `ready_for_power_off`, `pump_cycles`, `valve_cycles`, `pump_runtime_s`, `lifetime_volume_ul` |
-| `cal.` | `dry_permille`, `wet_permille`, `max_pressure_pa`, `dose_ul`, `revision`, `rejected` |
-| `ui.` | `fault`, `acknowledged`, `inhibited`, `led`, `running`, `ready`, `provisioning` |
-| `boot.` | `ready`, `count`, `finalized`, `pass_count`, `fail_count`, `degraded_count` |
-| `check.` | `status`, `running`, `planned`, `results`, `pass_count`, `skipped_count`, `unsupported_count`, `busy_rejected` |
-| `psu.` | `source`, `fault`, `indicator`, `ccu_boot_enable`, `rail0`, `rail1`, `rail2`, `rail3` |
-| `store.` | `last_commit`, `active_slot`, `recovered`, `commit_result` |
-| `disc.` | `status`, `assigned`, `duplicate_count` |
-| `lease.` | `last_lease_id`, `have_lease`, `renew_count`, `duplicate_renew` |
-| `link.` | `state`, `rx_result`, `stats_stale`, `stats_duplicate` |
-| `frame.` | `pack_status`, `unpack_status`, `is_for` |
-| `hist.` | `count`, `capacity`, `evicted`, `gaps`, `next_seq` |
-| `update.` | `state`, `received`, `in_progress`, `role`, `role_updatable` |
-| `query.` | `buckets`, `count`, `min`, `max`, `gaps`, `uncertain`, `range_count`, `next_cursor`, `first_value`, `last_value` |
-| `comm.` | `count`, `result`, `topology_valid`, `serial`, `role`, `destination`, `armed`, `revision`, `lifetime_volume`, `lifetime_cycles` |
+| `pc.` (PC-T-004) | `state`, `fault`, `pump_on`, `valve_open`, `pump_sel`, `dose_ul`, `dose_pulses`, `lifetime_pulses`, `lifetime_ul`, `dose_complete`, `stop_verified`, `resource_locked`, `needs_manual_intervention`, `fault_latched`, `terminal_stopped` |
+| `vc.<id>.` (VC-T-001) | `state`, `fault`, `valve_energized`, `valve_open`, `lease_active`, `mechanical_open`, `mechanical_mismatch`, `cycles_this_boot` |
+| `wc.` (WC-T-008) | `phase`, `active`, `done`, `aborted`, `volume` |
+| `sched.` (WC-F-003) | `due`, `missed_count`, `occ_epoch`, `window_close`, `last_claimed` |
+| `moist.` (WC-T-002) | `state`, `dose_now`, `reserved_ul`, `doses_today` |
+| `sa.` (PC-F-002) | `mode`, `valid`, `enabled`, `count`, `delivery_active`, `mode_rejected` |
+| `maint.` (WC-F-006) | `op`, `available_ul`, `commissioned_ul`, `lifetime_consumed_ul`, `op_applied_ul`, `empty_tank`, `ready_for_power_off`, `pump_cycles`, `valve_cycles`, `pump_runtime_s`, `lifetime_volume_ul` |
+| `cal.` (SYS-T-008) | `dry_permille`, `wet_permille`, `max_pressure_pa`, `dose_ul`, `revision`, `rejected` |
+| `ui.` (SYS-T-007) | `fault`, `acknowledged`, `inhibited`, `led`, `running`, `ready`, `provisioning` |
+| `boot.` (WC-T-009) | `ready`, `count`, `finalized`, `pass_count`, `fail_count`, `degraded_count` |
+| `check.` (WC-T-009) | `status`, `running`, `planned`, `results`, `pass_count`, `skipped_count`, `unsupported_count`, `busy_rejected` |
+| `psu.` (WC-T-005) | `source`, `fault`, `indicator`, `ccu_boot_enable`, `rail0`, `rail1`, `rail2`, `rail3` |
+| `store.` (FLS-T-002) | `last_commit`, `active_slot`, `recovered`, `commit_result` |
+| `disc.` (COM-T-007) | `status`, `assigned`, `duplicate_count` |
+| `lease.` (VC-T-001) | `last_lease_id`, `have_lease`, `renew_count`, `duplicate_renew` |
+| `link.` (COM-T-005) | `state`, `rx_result`, `stats_stale`, `stats_duplicate` |
+| `frame.` (COM-T-005) | `pack_status`, `unpack_status`, `is_for` |
+| `hist.` (FLS-T-008) | `count`, `capacity`, `evicted`, `gaps`, `next_seq` |
+| `update.` (SYS-T-012) | `state`, `received`, `in_progress`, `role`, `role_updatable` |
+| `query.` (FLS-T-008) | `buckets`, `count`, `min`, `max`, `gaps`, `uncertain`, `range_count`, `next_cursor`, `first_value`, `last_value` |
+| `comm.` (WC-T-007) | `count`, `result`, `topology_valid`, `serial`, `role`, `destination`, `armed`, `revision`, `lifetime_volume`, `lifetime_cycles` |
 | `sup.` | `permit_result` |
-| `rev.` | `revision`, `armed`, `commit_result`, `reconciled` |
-| `loop.` | `entry_count`, `schedules_claimed`, `doses_released` |
-| `world.` | `tank_ml`, `outflow_ul`, `pulses` |
+| `rev.` (FLS-T-002) | `revision`, `armed`, `commit_result`, `reconciled` |
+| `loop.` (WC-T-008) | `entry_count`, `schedules_claimed`, `doses_released` |
+| `world.` (SIM-T-006) | `tank_ml`, `outflow_ul`, `pulses` |
 
 State/fault values are the controller enum ints (e.g. PC `state`: 0 OFF, 1 IDLE,
 2 PRIMING, 3 DELIVERING, 4 COASTING, 5 STOPPED, 6 FAULT). WC `phase`: 0 Idle,
@@ -359,7 +359,7 @@ cmake --build build/sanitize --parallel
 ctest --test-dir build/sanitize -E 'rtos_' --output-on-failure --no-tests=error
 ```
 
-## 8. Acceptance traceability
+## 8. Acceptance traceability (SIM-T-004)
 
 `build/reports/s20-traceability.md` maps the 96 scenario behaviors to their
 implementing step and test, with VERIFIED/PARTIAL status and an explicit

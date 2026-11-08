@@ -14,7 +14,7 @@
 #   finally: link.rx_result eq 1
 #   finally: link.stats_stale eq 1
 #
-# Cross-reference: SC011; action/observation vocabulary in
+# Cross-reference: SC011; VC-T-002, COM-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

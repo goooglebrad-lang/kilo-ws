@@ -1,6 +1,8 @@
 /**
  * @file psu_controller.cpp
  * @brief Implementation of the PSU coordination controller (see psu_controller.h).
+ * @req WC-T-005
+ * @req WC-T-006
  */
 
 #include "controllers/wc/psu/psu_controller.h"

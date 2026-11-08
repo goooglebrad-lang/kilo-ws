@@ -14,7 +14,7 @@
 #   eventually_within: pc.dose_complete eq 1 (within 10000 ms)
 #   never: pc.fault eq 9
 #
-# Cross-reference: SC028; action/observation vocabulary in
+# Cross-reference: SC028; PC-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

@@ -5,6 +5,9 @@
  * @file stream_parser.h
  * @brief Incremental byte-stream framer for the link layer.
  *
+ * @req COM-T-007
+ * @req COM-T-008
+ *
  * Link frames carry no length field, so the inter-frame idle gap is the only
  * reliable delimiter. The parser accumulates bytes; when the wire has been idle
  * for @c idle_limit consecutive ticks, the buffered bytes are finalized into a

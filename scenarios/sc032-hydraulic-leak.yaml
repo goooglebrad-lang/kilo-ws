@@ -14,7 +14,7 @@
 #   eventually_within: pc.state eq 6 (within 6000 ms)
 #   never: pc.dose_complete eq 1
 #
-# Cross-reference: SC032; action/observation vocabulary in
+# Cross-reference: SC032; PC-T-004, SYS-T-006; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

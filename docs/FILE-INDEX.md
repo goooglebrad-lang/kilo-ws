@@ -22,7 +22,7 @@ follow below.
 | `firmware/` | Cross-compiled target ELF definitions and linker regions |
 | `hal/` | Hardware abstraction: host adapters, MCU startup/drivers, FreeRTOS configs |
 | `plans/` | Planning and execution documents (canonical plan, gap/implementation plans) |
-| `requirements/` | Source requirements (`input_documents/`) and consolidated `gpt_requirements.md` |
+| `requirements/` | Numbered requirement tree (per-subsystem `functional.md`/`technical.md`, `README.md`, `TRACEABILITY.md`, `CHANGELOG.md`, `STATUS.md`) and source `input_documents/` |
 | `scenarios/` | Behavioral test scenarios (`sc*.yaml`) and timeline examples |
 | `shared/` | Portable C11 core: `comm`, `control`, `data`, `net` |
 | `sim/` | Host-only C++17 simulator (engine, world, scenario, api) |
@@ -45,7 +45,7 @@ docs), `start.sh` / `stop.sh` (merged WC + simulator server lifecycle).
 | `README.md` | Quick start, build/test/debug, scenario editing, manual execution |
 | `docs/GUIDE.md` | Documentation hub: table of contents for `docs/` and `plans/` |
 | `docs/implementing.md` | Step-by-step implementation record (S01–S39) with gates and evidence |
-| `requirements/gpt_requirements.md` | Requirement analysis, decisions D01–D15, proposed GR requirements |
+| `requirements/README.md` | Requirement tree index: numbering scheme, F/T rules, change process |
 | `docs/ARCHITECTURE.md`, `docs/SYSTEM-DESIGN.md`, `docs/MODULES.md`, `docs/STORAGE.md`, `docs/BUILD.md`, `docs/API.md`, `docs/TESTING.md` | As-built reference documents (see `docs/GUIDE.md`) |
 | `docs/capability-matrix.md`, `docs/resource-budgets.md`, `docs/memory-partitions.md`, `docs/blocked-features.md`, `docs/standalone-diagnostic-cli.md` | Hardware, budget, limitation and CLI registers |
 | `plans/lan-listen-plan.md`, `plans/documentation-plan.md` | LAN bind-address option; the documentation-system plan |

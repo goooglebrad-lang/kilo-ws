@@ -1,6 +1,8 @@
 /**
  * @file file_media.c
  * @brief Implementation of the file-backed host media (see file_media.h).
+ * @req SIM-T-009
+ * @req FLS-T-001
  */
 
 #define _GNU_SOURCE 1

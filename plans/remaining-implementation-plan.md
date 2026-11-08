@@ -3,7 +3,8 @@
 Scope: the not-yet-implemented items selected for execution. Each task is
 self-contained enough for an implementer to pick up and finish: it lists the
 verified current state, the exact files to touch, concrete steps, and the
-verification gate.
+verification gate. Each task maps to a requirement ID via
+`requirements/TRACEABILITY.md`.
 
 The item numbers below match the "not implemented" list. Items 4, 5, 13–21, 24
 and 26 were not selected and are out of scope here.

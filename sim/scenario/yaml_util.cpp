@@ -1,6 +1,7 @@
 /**
  * @file yaml_util.cpp
  * @brief Implementation of duplicate-key detection (see yaml_util.h).
+ * @req SIM-F-002
  */
 
 #include "sim/scenario/yaml_util.h"

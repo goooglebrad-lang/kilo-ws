@@ -14,7 +14,7 @@
 #   never: pc.pump_on eq 1
 #   never: wc.done eq 1
 #
-# Cross-reference: SC012; action/observation vocabulary in
+# Cross-reference: SC012; SYS-T-007, PC-T-005; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

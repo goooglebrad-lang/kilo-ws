@@ -1,6 +1,8 @@
 /**
  * @file zone.c
  * @brief Implementation of zone/scope identity validation (see zone.h).
+ *
+ * @req WC-F-001
  */
 
 #include "shared/control/zone.h"

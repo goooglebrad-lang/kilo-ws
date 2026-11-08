@@ -17,7 +17,7 @@
 #   never: wc.done eq 1
 #   finally: wc.volume eq 0
 #
-# Cross-reference: SC070; action/observation vocabulary in
+# Cross-reference: SC070; PC-T-006, WC-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

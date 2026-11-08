@@ -14,7 +14,7 @@
 #   eventually_within: pc.resource_locked eq 1 (within 10000 ms)
 #   never: pc.dose_complete eq 1
 #
-# Cross-reference: SC064; action/observation vocabulary in
+# Cross-reference: SC064; PC-T-006; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

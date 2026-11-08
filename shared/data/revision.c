@@ -1,6 +1,8 @@
 /**
  * @file revision.c
  * @brief Implementation of revision staging and reconcile (see revision.h).
+ *
+ * @req FLS-T-002
  */
 
 #include "shared/data/revision.h"

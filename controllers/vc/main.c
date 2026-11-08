@@ -1,6 +1,8 @@
 /**
  * @file main.c
  * @brief VC (valve controller) firmware entry point and RTOS application task.
+ * @req VC-T-001
+ * @req SYS-T-017
  *
  * The valve MOSFET driver is de-energized at reset, so the valve is OFF
  * (fail-closed) until the application drives it. The application task runs the

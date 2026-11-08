@@ -2,6 +2,8 @@
  * @file pc_status_poll.c
  * @brief Implementation of the bounded PC_STATUS poll scheduler (see
  *        pc_status_poll.h).
+ *
+ * @req COM-T-009
  */
 
 #include "shared/comm/pc_status_poll.h"

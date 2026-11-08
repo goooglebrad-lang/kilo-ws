@@ -5,6 +5,8 @@
  * @file message.h
  * @brief Shared protocol message catalog.
  *
+ * @req COM-T-006
+ *
  * S05 introduces the packed codec against a minimal two-type catalog to prove
  * round-trip and byte budgeting; the full command/telemetry catalog is defined
  * at S06 on top of this codec. All fields are fixed-width.

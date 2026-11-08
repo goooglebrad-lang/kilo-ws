@@ -12,7 +12,7 @@
 #   finally: sched.due eq 1
 #   finally: sched.occ_epoch eq 1767310200
 #
-# Cross-reference: SC019; action/observation vocabulary in
+# Cross-reference: SC019; WC-F-003, SYS-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

@@ -1,6 +1,8 @@
 /**
  * @file record.c
  * @brief Implementation of versioned record encoding (see record.h).
+ *
+ * @req FLS-T-002
  */
 
 #include "shared/data/record.h"

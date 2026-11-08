@@ -5,6 +5,8 @@
  * @file scheduler.h
  * @brief Recurrence scheduler (S13), shared C11 with explicit contexts.
  *
+ * @req WC-F-003
+ *
  * Recurrence rules (daily / weekday mask / every-N-days anchored to a start /
  * monthly day-of-month) are evaluated against UTC civil time. Occurrences are
  * claimed by their epoch in memory; persistence and restoration are the

@@ -5,6 +5,8 @@
  * @file event.h
  * @brief Event and command contract for the portable controller core.
  *
+ * @req SIM-T-005
+ *
  * Core controller functions consume timestamped events and produce bounded
  * commands plus a next deadline. Events are ordered by
  * (time_us, priority, device_id, seq) where a lower priority value is earlier

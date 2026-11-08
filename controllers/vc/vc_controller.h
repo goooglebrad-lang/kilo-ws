@@ -4,6 +4,10 @@
 /**
  * @file vc_controller.h
  * @brief VC (valve controller) core (S11).
+ * @req VC-T-001
+ * @req VC-T-002
+ * @req VC-T-003
+ * @req VC-F-001
  *
  * The VC is C11 application logic with an explicit context (irr_vc_t): no heap,
  * no C++ runtime. It owns exactly one valve, answers only its own address, and

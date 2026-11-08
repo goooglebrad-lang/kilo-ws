@@ -16,7 +16,7 @@
 #   eventually_within: pc.lifetime_ul ge 10000 (within 12000 ms)
 #   eventually_within: pc.lifetime_pulses ge 20 (within 12000 ms)
 #
-# Cross-reference: SC030; action/observation vocabulary in
+# Cross-reference: SC030; PC-T-004, SYS-T-010; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

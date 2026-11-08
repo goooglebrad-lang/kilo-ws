@@ -5,6 +5,8 @@
  * @file transport.h
  * @brief Virtual byte-timed half-duplex bus for the transport slice.
  *
+ * @req COM-T-007
+ *
  * Models only what a UART peripheral can actually observe on the wire:
  * delivered frames, collisions (two transmitters in the same byte slot),
  * corrupt bytes and silence. There is no side channel for firmware-internal

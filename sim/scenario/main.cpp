@@ -9,6 +9,8 @@
  *             2 = schema/parse error or missing files.
  */
 
+// REQ: SIM-F-002
+
 #include <cstdio>
 #include <cstring>
 #include <fstream>

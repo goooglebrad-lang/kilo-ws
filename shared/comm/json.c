@@ -2,6 +2,8 @@
  * @file json.c
  * @brief Implementation of the bounded JSON writer and strict reader (see
  *        json.h).
+ *
+ * @req COM-T-012
  */
 
 #include "shared/comm/json.h"

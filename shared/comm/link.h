@@ -6,6 +6,8 @@
  * @brief Link layer: addressing, sessions, sequencing and a per-link
  *        supervisor.
  *
+ * @req COM-T-005
+ *
  * Wire frame layout (little-endian):
  * - [0] dst address (u8)
  * - [1] src address (u8)

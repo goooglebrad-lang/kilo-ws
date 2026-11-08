@@ -6,6 +6,8 @@
  * @brief Byte-link seam between the portable node runtime and a physical (or
  *        modeled) half-duplex serial transport.
  *
+ * @req COM-T-004
+ *
  * The runtime only ever sees raw bytes plus a wire-idle signal, so the same
  * loop runs over a real STM32 UART + RS-485 transceiver (S19) or over the
  * virtual @ref irr_bus_t in the simulator. Implementations are responsible for

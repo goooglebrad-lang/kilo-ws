@@ -13,7 +13,7 @@
 #   eventually_within: pc.lifetime_ul ge 20000 (within 12000 ms)
 #   finally: pc.lifetime_ul le 20500
 #
-# Cross-reference: SC025; action/observation vocabulary in
+# Cross-reference: SC025; WC-F-001, PC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

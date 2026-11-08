@@ -5,6 +5,8 @@
  * @file layout_manifest.h
  * @brief Two-slot layout manifest describing media partitions and their flags.
  *
+ * @req FLS-T-009
+ *
  * Schema 1 is a canonical 512-byte record, not a raw C struct: magic ILM1 at
  * 0..3, schema/header-length/count at 4/5/6, reserved zero at 7, generation u64
  * at 8, media kind/size/erase-unit/slot-A/slot-B u32 at 16/20/24/28/32,

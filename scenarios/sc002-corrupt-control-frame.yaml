@@ -12,7 +12,7 @@
 # Expectation:
 #   finally: frame.unpack_status eq 3
 #
-# Cross-reference: SC002; action/observation vocabulary in
+# Cross-reference: SC002; COM-T-005, COM-T-008; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

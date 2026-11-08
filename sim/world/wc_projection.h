@@ -6,6 +6,8 @@
  * @brief Host-only projection of the simulator topology into the WC host
  *        model's physical/observed view (S27 sim <-> TIS bridge).
  *
+ * @req SIM-T-008
+ *
  * projectWcView is a pure function over SimTopology: it maps tank water/capacity
  * to the WC capacity percentage, the first PC's pump/valve state to the WC
  * pump/valves, and any WC/PC/line fault to the coarse `degraded` flag. It never

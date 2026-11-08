@@ -5,6 +5,8 @@
  * @file hal_host.h
  * @brief Host clock/timer implementation of `hal/include/hal.h` (S32).
  *
+ * @req SIM-T-009
+ *
  * Provides a settable virtual now (the sim time source) and a configurable beat
  * interval, so the CCU application runs on host time instead of the MCU
  * SysTick/RTC.

@@ -15,7 +15,7 @@
 #   eventually_within: pc.needs_manual_intervention eq 1 (within 10000 ms)
 #   never: pc.dose_complete eq 1
 #
-# Cross-reference: SC072; action/observation vocabulary in
+# Cross-reference: SC072; PC-F-002, SYS-T-006; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

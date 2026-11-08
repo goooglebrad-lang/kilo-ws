@@ -5,6 +5,9 @@
  * @file file_media.h
  * @brief File-backed host storage media (S32): "files instead of flash".
  *
+ * @req SIM-T-009
+ * @req FLS-T-001
+ *
  * Wraps an `irr_media_t` (whose backing buffer is owned by the caller) with a
  * POSIX file so the WC config/history/update stack can be loaded at startup and
  * saved after commit, surviving process restarts on the host. Target builds

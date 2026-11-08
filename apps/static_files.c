@@ -1,3 +1,4 @@
+// REQ: WC-T-011, UI-T-003, SIM-T-008 — host static-file fallback module
 #include "static_files.h"
 
 #include <stdio.h>

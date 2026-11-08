@@ -1,6 +1,7 @@
 /**
  * @file vc_node.c
  * @brief Implementation of the VC dispatch binding (see vc_node.h).
+ * @req VC-T-004
  */
 
 #include "controllers/vc/vc_node.h"

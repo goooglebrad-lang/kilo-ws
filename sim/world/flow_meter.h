@@ -5,6 +5,8 @@
  * @file flow_meter.h
  * @brief Pulse-based flow capture.
  *
+ * @req SIM-T-006
+ *
  * Volume is accumulated and quantized into pulses of a fixed liters-per-pulse
  * size; the measured volume is pulse_count * size, so the quantization residual
  * is bounded and never silently credited as flow.

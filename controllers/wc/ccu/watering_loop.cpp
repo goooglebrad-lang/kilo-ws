@@ -1,6 +1,7 @@
 /**
  * @file watering_loop.cpp
  * @brief Implementation of the end-to-end watering loop.
+ * @req WC-T-008
  */
 
 #include "controllers/wc/ccu/watering_loop.h"

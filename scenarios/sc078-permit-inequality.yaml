@@ -15,7 +15,7 @@
 #   eventually_within: sup.permit_result eq 0 (within 10 ms)
 #   finally: sup.permit_result eq 1
 #
-# Cross-reference: SC078; action/observation vocabulary in
+# Cross-reference: SC078; COM-T-003, COM-T-011; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

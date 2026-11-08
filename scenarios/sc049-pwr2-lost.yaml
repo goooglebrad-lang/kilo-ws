@@ -16,7 +16,7 @@
 #   eventually_within: pc.terminal_stopped eq 1 (within 10000 ms)
 #   never: wc.done eq 1
 #
-# Cross-reference: SC049; action/observation vocabulary in
+# Cross-reference: SC049; WC-T-015, VC-F-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

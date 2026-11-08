@@ -11,6 +11,7 @@
  * task in this minimal setup. The timer/queue/watchdog integration is revisited
  * with the full FreeRTOS consolidation (S19).
  */
+// Requirements: SIM-T-005
 
 #include "FreeRTOS.h"
 #include "task.h"

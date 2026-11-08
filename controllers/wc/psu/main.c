@@ -1,6 +1,7 @@
 /**
  * @file main.c
  * @brief PSU (power supply unit) safe-output main.
+ * @req WC-T-005
  *
  * On reset all downstream rails and the CCU supply are de-energized; the PSU
  * must run its supply checks and authorize rails before enabling them. The

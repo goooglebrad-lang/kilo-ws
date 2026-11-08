@@ -5,6 +5,9 @@
  * @file rs485_network.h
  * @brief Host-only RS-485 network (S29).
  *
+ * @req SIM-T-007
+ * @req FLT-T-003
+ *
  * The WC master plus one *real* `irr_vc_t` controller core per simulator VC,
  * all on a shared `irr_bus_t`. This replaces the S28 direct projection: the WC
  * learns the device inventory by running the discovery search over the bus

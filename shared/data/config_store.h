@@ -5,6 +5,8 @@
  * @file config_store.h
  * @brief Two-slot configuration commit and recovery (S07).
  *
+ * @req FLS-T-002
+ *
  * Each slot holds one encoded record (see shared/data/record.h) whose payload
  * is [commit counter u32][user config]. Commit writes the new record (with an
  * incremented counter) to the inactive slot; a torn write fails the record CRC

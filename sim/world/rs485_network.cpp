@@ -2,6 +2,8 @@
  * @file rs485_network.cpp
  * @brief Implementation of the simulated RS-485 network (see
  *        rs485_network.h).
+ * @req SIM-T-007
+ * @req FLT-T-003
  */
 
 #include "sim/world/rs485_network.h"

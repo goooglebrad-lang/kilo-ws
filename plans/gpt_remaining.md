@@ -3,6 +3,7 @@
 Updated: 2026-11-06. Requirements: `plans/gpt_plan.md`.
 Only open implementation, integration and qualification items are listed here.
 Completed work and verification evidence belong in `docs/implementing.md`.
+Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
 
 ## Safety And Contracts
 

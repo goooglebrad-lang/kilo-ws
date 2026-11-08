@@ -11,7 +11,7 @@
 #   eventually_within: psu.fault eq 1 (within 20 ms)
 #   eventually_within: psu.rail0 eq 0 (within 20 ms)
 #
-# Cross-reference: SC046; action/observation vocabulary in
+# Cross-reference: SC046; FLT-T-003, SYS-T-007; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

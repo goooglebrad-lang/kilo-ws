@@ -23,7 +23,7 @@
 #   finally: comm.lifetime_volume eq 123456
 #   finally: comm.lifetime_cycles eq 7
 #
-# Cross-reference: SC086; action/observation vocabulary in
+# Cross-reference: SC086; COM-T-002, VC-T-003; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

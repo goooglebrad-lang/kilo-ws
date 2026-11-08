@@ -5,6 +5,8 @@
  * @file revision.h
  * @brief Revision staging, reconciliation and safe unarmed fallback (S07).
  *
+ * @req FLS-T-002
+ *
  * The configuration blob encodes [revision u32][armed u8][data...]. A change is
  * staged, committed to the two-slot store, then reconciled by reading it back;
  * any mismatch or media failure leaves the system in the unarmed (safe) state,

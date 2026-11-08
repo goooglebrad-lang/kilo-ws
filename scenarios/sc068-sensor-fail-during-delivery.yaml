@@ -14,7 +14,7 @@
 #   never: pc.dose_complete eq 1
 #   finally: pc.pump_on eq 0
 #
-# Cross-reference: SC068; action/observation vocabulary in
+# Cross-reference: SC068; WC-T-013, PC-T-004; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

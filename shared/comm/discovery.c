@@ -2,6 +2,10 @@
  * @file discovery.c
  * @brief Implementation of bit-search discovery and address assignment (see
  *        discovery.h).
+ *
+ * @req COM-T-001
+ * @req COM-T-002
+ * @req COM-T-007
  */
 
 #include "shared/comm/discovery.h"

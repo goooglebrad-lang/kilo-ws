@@ -4,6 +4,7 @@
 /**
  * @file ccu_runtime.h
  * @brief CCU application runtime: the portable WC main cycle.
+ * @req WC-T-010
  *
  * Owns the C++ coordinators and the boot-integrity check list and exposes one
  * step() that advances them on a periodic beat. The header is dual C/C++: the

@@ -6,6 +6,8 @@
  * @brief Minimal fixed-route HTTP/1.1 service (S17), shared C11,
  *        transport-agnostic.
  *
+ * @req COM-T-012
+ *
  * A small server core with strict request parsing and bounded buffers. It is
  * not a general application server: a fixed route table dispatches exact
  * method/path pairs, bodies are bounded, unsupported encodings are rejected,

@@ -1,6 +1,8 @@
 /**
  * @file pc_node.c
  * @brief Implementation of the PC dispatch binding (see pc_node.h).
+ * @req PC-T-005
+ * @req PC-T-007
  */
 
 #include "controllers/pc/pc_node.h"

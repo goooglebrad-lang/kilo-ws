@@ -15,7 +15,7 @@
 #   finally: sched.missed_count eq 2
 #   finally: sched.due eq 1
 #
-# Cross-reference: SC022; action/observation vocabulary in
+# Cross-reference: SC022; SYS-T-004, SYS-T-005; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

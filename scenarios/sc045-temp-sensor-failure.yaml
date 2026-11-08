@@ -11,7 +11,7 @@
 #   never: psu.fault eq 1
 #   eventually_within: psu.indicator eq 2 (within 20 ms)
 #
-# Cross-reference: SC045; action/observation vocabulary in
+# Cross-reference: SC045; SYS-T-007, FLT-T-001; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

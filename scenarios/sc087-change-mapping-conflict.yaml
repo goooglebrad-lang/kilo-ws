@@ -15,7 +15,7 @@
 #   eventually_within: comm.result eq 0 (within 20 ms)
 #   finally: comm.topology_valid eq 1
 #
-# Cross-reference: SC087; action/observation vocabulary in
+# Cross-reference: SC087; COM-T-001, SYS-T-008; action/observation vocabulary in
 # docs/TESTING.md section 6 (scenario authoring).
 #
 schema: 1

@@ -5,6 +5,8 @@
  * @file uart_byte_link.h
  * @brief `irr_byte_link_t` over an `irr_uart_driver_t`.
  *
+ * @req COM-T-004
+ *
  * Adapts the byte-level UART driver to the link seam the node runtime uses:
  * TX asserts DE, queues each byte, and reports idle as "not transmitting";
  * RX delegates to the driver's ring.

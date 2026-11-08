@@ -53,45 +53,60 @@ if(CMAKE_CROSSCOMPILING)
     return()
 endif()
 
-# The sim build also drives the cross-compiled firmware build so the RAM/FLASH
-# size gate runs on every build. It fails the build (showing the sizes) when a
-# binary does not fit or RAM headroom drops below the threshold.
+# The sim build also drives the cross-compiled firmware build. The gate runs
+# whenever the firmware inputs changed (or the target tree is incomplete) and
+# fails the build (showing the sizes) when a binary does not fit or RAM headroom
+# drops below the threshold. Unchanged inputs skip the target build entirely.
 option(IRR_BUILD_TARGET
     "Build the cross-compiled firmware + RAM/FLASH size gate as part of the sim build" ON)
+option(IRR_GATE_HASH_PICO_SDK
+    "Include third_party/pico-sdk in the firmware size-gate input hash" OFF)
 
 if(IRR_BUILD_TARGET)
     find_program(IRR_ARM_GCC arm-none-eabi-gcc
         HINTS
             "/home/dmitry/.local/arm-none-eabi-toolchain/usr/bin"
             "/usr/bin")
-    if(IRR_ARM_GCC)
-        add_custom_target(firmware ALL
-            COMMAND ${CMAKE_COMMAND}
-                -S "${CMAKE_SOURCE_DIR}"
-                -B "${CMAKE_SOURCE_DIR}/build/target"
-                -DCMAKE_TOOLCHAIN_FILE=${CMAKE_SOURCE_DIR}/cmake/toolchains/arm-none-eabi.cmake
-                -DCMAKE_BUILD_TYPE=MinSizeRel
-            COMMAND ${CMAKE_COMMAND}
-                --build "${CMAKE_SOURCE_DIR}/build/target" --parallel
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-            COMMENT "Cross-compiled firmware + RAM/FLASH size gate"
-            VERBATIM)
-
-        # Consolidated size-gate report (limits, used sizes, percentages). Not
-        # part of `all`; run explicitly after the build/tests to print the
-        # summary after ctest's "Label Time Summary". It only reads the
-        # *.size.json reports the firmware build already wrote -- no rebuild.
-        add_custom_target(size-summary
-            COMMAND ${CMAKE_COMMAND}
-                -DJSON_DIR=${CMAKE_SOURCE_DIR}/build/target/firmware
-                -P ${CMAKE_SOURCE_DIR}/cmake/size_summary.cmake
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-            COMMENT "Size gate summary"
-            VERBATIM)
-    else()
-        message(WARNING "IRR_BUILD_TARGET=ON but arm-none-eabi-gcc was not found; "
-                        "skipping the firmware size gate")
+    if(NOT IRR_ARM_GCC)
+        message(FATAL_ERROR
+            "IRR_BUILD_TARGET=ON but arm-none-eabi-gcc was not found. "
+            "Install the Arm GNU toolchain, or configure with "
+            "-DIRR_BUILD_TARGET=OFF to build the host/sim tree only.")
     endif()
+
+    # One script invocation decides everything: it hashes the firmware inputs,
+    # skips the target tree entirely when the inputs and artifacts are
+    # unchanged, and otherwise configures + rebuilds clean. The target is not
+    # rebuilt on every sim build, and the summary target must not trigger it.
+    add_custom_target(firmware ALL
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -DBUILD_DIR=${CMAKE_SOURCE_DIR}/build/target
+            -DMANIFEST=${CMAKE_SOURCE_DIR}/build/target/firmware/gate-manifest.cmake
+            -DSTATE=${CMAKE_SOURCE_DIR}/build/target/firmware/last-build.hash
+            -DTOOLCHAIN_FILE=${CMAKE_SOURCE_DIR}/cmake/toolchains/arm-none-eabi.cmake
+            -DHASH_MODULE=${CMAKE_SOURCE_DIR}/cmake/firmware_inputs.cmake
+            -DCOMPILER=${IRR_ARM_GCC}
+            -DBUILD_TYPE=MinSizeRel
+            -DPICO_BOARD=pico2_w
+            -DPICO_SDK_HASH=${IRR_GATE_HASH_PICO_SDK}
+            -P ${CMAKE_SOURCE_DIR}/cmake/firmware_build.cmake
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Cross-compiled firmware + RAM/FLASH size gate"
+        VERBATIM)
+
+    # Consolidated size-gate report. Not part of `all`; run explicitly after
+    # the build/tests to print the summary after ctest's "Label Time Summary".
+    # It verifies the reports against the manifest and the current ELFs and
+    # fails on stale/missing data; it deliberately does not depend on
+    # `firmware`, so asking for a summary never causes a second target build.
+    add_custom_target(size-summary
+        COMMAND ${CMAKE_COMMAND}
+            -DJSON_DIR=${CMAKE_SOURCE_DIR}/build/target/firmware
+            -P ${CMAKE_SOURCE_DIR}/cmake/size_summary.cmake
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Size gate summary"
+        VERBATIM)
 endif()
 
 include(cmake/warnings.cmake)

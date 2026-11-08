@@ -225,9 +225,21 @@ There are two build options, exposed as CMake presets:
 cmake --preset sim && cmake --build --preset sim
 ctest --test-dir build/host --output-on-failure --no-tests=error
 
+# Same through the helper: build, tests, and a verified size summary
+./rebuild.sh              # incremental when inputs are unchanged, clean when they changed
+./rebuild.sh --cold       # also rebuild build/target from scratch
+
 # Target firmware only (cross-compiled, STM32G0 + RP2350)
 cmake --preset target && cmake --build --preset target
 ```
+
+The size gate is self-verifying: the firmware inputs are content-hashed, an
+unchanged run skips the target tree entirely, and a changed input set (or a
+missing gate report) forces a clean target rebuild. Each report records that
+hash, and the summary rejects a report that is missing, older than the ELF, or
+inconsistent with a fresh `arm-none-eabi-size` measurement. CTest runs the same
+check as `firmware_size_reports`, so build + `ctest` is sufficient without
+`rebuild.sh`.
 
 `IRR_WEBUI_MINIFY` (default ON outside `Debug`) minifies and gzips the Web UI
 into `build/host/webui/webui_dist/` and `build/host/testui/testui_dist/`; the

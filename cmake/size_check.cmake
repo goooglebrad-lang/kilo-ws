@@ -9,6 +9,8 @@
 #   RAM_LEN           RAM region length (bytes)
 #   OUT               output path for the machine-readable JSON report
 # Optional -D inputs:
+#   INPUT_HASH        hash of the image inputs (copied into the report so
+#                     cmake/size_summary.cmake can reject stale reports)
 #   RAM_HEADROOM_PCT  minimum RAM headroom percent (default 20)
 #   FLASH_RESERVE     minimum flash headroom bytes (default 0)
 #
@@ -82,16 +84,20 @@ endif()
 file(WRITE "${OUT}"
 "{\n"
 "  \"name\": \"${NAME}\",\n"
+"  \"elf\": \"${ELF}\",\n"
+"  \"input_hash\": \"${INPUT_HASH}\",\n"
 "  \"text\": ${TEXT},\n"
 "  \"data\": ${DATA},\n"
 "  \"bss\": ${BSS},\n"
 "  \"flash_used\": ${FLASH_USED},\n"
 "  \"flash_len\": ${FLASH_LEN},\n"
 "  \"flash_pct\": ${FLASH_PCT},\n"
+"  \"flash_reserve\": ${FLASH_RESERVE},\n"
 "  \"ram_used\": ${RAM_USED},\n"
 "  \"ram_len\": ${RAM_LEN},\n"
 "  \"ram_pct\": ${RAM_PCT},\n"
 "  \"ram_headroom_pct\": ${RAM_HEADROOM_PCT_CALC},\n"
+"  \"ram_headroom_min_pct\": ${RAM_HEADROOM_PCT},\n"
 "  \"ok\": ${_ok}\n"
 "}\n")
 

@@ -286,3 +286,17 @@ foreach(scenario_file ${IRR_SCENARIOS})
     )
     set_tests_properties(scenario_${scenario_name} PROPERTIES LABELS "scenario")
 endforeach()
+
+# Firmware size-gate reports: verify that each expected target report matches
+# the current ELF and input hash. This makes `cmake --build && ctest` a complete
+# validation path, not only `./rebuild.sh`. Read-only; the ELFs/reports are
+# produced by the `firmware` target in the same build.
+if(IRR_BUILD_TARGET AND TARGET firmware)
+    add_test(
+        NAME firmware_size_reports
+        COMMAND ${CMAKE_COMMAND}
+            -DJSON_DIR=${CMAKE_SOURCE_DIR}/build/target/firmware
+            -P ${CMAKE_SOURCE_DIR}/cmake/size_summary.cmake
+    )
+    set_tests_properties(firmware_size_reports PROPERTIES LABELS "gate")
+endif()

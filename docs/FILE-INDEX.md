@@ -14,7 +14,7 @@ follow below.
 | --- | --- |
 | `apps/` | Host executables (`sim_wc_server`, shared static-file serving) |
 | `build/` | Generated build trees (`host`, `target`, `sanitize`, `docs`); not committed |
-| `cmake/` | CMake helpers: warnings, Unity, target deps, size gate/summary, Arm toolchain |
+| `cmake/` | CMake helpers: warnings, Unity, target deps, firmware input hash, size gate/summary, Arm toolchain |
 | `configs/` | YAML fixtures (`default`, `maximum`, `standalone`) and simulator topology JSON |
 | `controllers/` | Role application logic — PC/VC (C11), WC CCU/PSU (C++17), WC API |
 | `docs/` | As-built reference documents (architecture, modules, storage, API, testing, index) |
@@ -237,6 +237,10 @@ docs), `start.sh` / `stop.sh` (merged WC + simulator server lifecycle).
 | `cmake/warnings.cmake` | `irr_set_project_warnings`, `irr_set_strict_warnings`, `irr_maybe_warnings_as_errors` |
 | `cmake/unity.cmake` | Unity test framework (v2.6.1) + `UNITY_INCLUDE_DOUBLE` |
 | `cmake/deps_target.cmake` | FreeRTOS fetch + `irr_attach_freertos` (CM0/CM33 ports) |
+| `cmake/firmware_inputs.cmake` | `irr_firmware_input_hash`: content hash of firmware sources, toolchain, build type, board |
+| `cmake/firmware_build.cmake` | Hashes firmware inputs; skips the target tree when unchanged, otherwise configures and rebuilds it clean |
+| `cmake/size_check.cmake` | Post-build RAM/FLASH gate; writes `*.size.json` with the input hash |
+| `cmake/size_summary.cmake` | Verifies reports against `gate-manifest.cmake` and current ELFs; fails on stale/missing/inconsistent data |
 | `cmake/toolchains/arm-none-eabi.cmake` | Target toolchain + `IRR_NEWLIB_INCLUDE`/`IRR_CXX_INCLUDE` |
 
 ## Self-check convention

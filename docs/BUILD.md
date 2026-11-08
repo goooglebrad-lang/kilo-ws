@@ -110,13 +110,15 @@ submodules initialized).
 
 | Tool / script | Purpose |
 | --- | --- |
-| `rebuild.sh [sim\|target]` | Clean configure + build (`sim` also runs CTest and the size summary); default `sim` |
+| `rebuild.sh [sim\|target] [--cold]` | Configure + build (`sim` also runs CTest and the verified size summary); `--cold` also deletes `build/target`; default `sim` |
 | `rebuild.doc.sh` | Configure/run the Doxygen `docs` target and print the HTML output path |
 | `start.sh` | Start the merged server (`sim_wc_server`) with persistence; opens WC (8080) and simulator (8081); `BIND`/`WC_PORT`/`SIM_PORT` env overrides |
 | `stop.sh` | Stop the merged server by PID/port |
 | `tools/minify.py` | Minify + gzip the Web UI asset trees into `build/host/{webui,testui}/*_dist/` (driven by the `webui_dist` CMake target; `IRR_WEBUI_MINIFY`) |
-| `cmake/size_check.cmake` | Post-build RAM/FLASH gate; fails a target when it overflows or RAM headroom < 20% |
-| `cmake/size_summary.cmake` | Reads `*.size.json` and prints the consolidated size report (`size-summary` target) |
+| `cmake/firmware_inputs.cmake` | Content hash of the firmware image inputs (sources, toolchain, build type, board) |
+| `cmake/firmware_build.cmake` | Hashes firmware inputs; skips the target tree when unchanged, otherwise configures and rebuilds it clean |
+| `cmake/size_check.cmake` | Post-build RAM/FLASH gate; fails a target when it overflows or RAM headroom < 20%; embeds the input hash in the report |
+| `cmake/size_summary.cmake` | Verifies `*.size.json` against the gate manifest and current ELFs, then prints the consolidated report (`size-summary` target) |
 | `.github/workflows/ci.yml` | CI: install build tools, configure/build host Debug, run CTest, upload JUnit |
 
 CMake presets (`CMakePresets.json`): `sim` (host + firmware size gate) and
@@ -124,9 +126,28 @@ CMake presets (`CMakePresets.json`): `sim` (host + firmware size gate) and
 
 ```sh
 ./rebuild.sh                 # host build + tests + size gate
+./rebuild.sh --cold          # same, but rebuild build/target from scratch
 ./rebuild.sh target          # target firmware
 cmake --preset sim && cmake --build --preset sim && ctest --test-dir build/host --output-on-failure
 ```
+
+The sim build hashes the firmware image inputs (sources, toolchain, build type,
+board) on every run. When the hash matches the last successful build and every
+expected ELF/report is present with the same hash, the whole target tree is
+skipped: no configure and no build. Otherwise `cmake/firmware_build.cmake`
+configures `build/target` once and rebuilds with `--clean-first`, so a changed
+source cannot be skipped by Make's mtime detection (restored files, clock skew).
+The hash is also recorded in each report, and `size_summary.cmake` (also run by
+the `firmware_size_reports` CTest case) rejects a report whose hash does not
+match the manifest, whose timestamp predates its ELF, or whose numbers do not
+match a fresh `arm-none-eabi-size` measurement. The summary only verifies; it
+never triggers a target build. A stale report fails the run instead of printing
+old "OK" numbers; `./rebuild.sh --cold` forces a full rebuild of the host and
+target trees, and deleting a report/ELF (or any input change) triggers the
+clean rebuild automatically on the next build. A missing `arm-none-eabi-gcc`
+with `IRR_BUILD_TARGET=ON` is a configure error; pass `-DIRR_BUILD_TARGET=OFF`
+for a host-only build. Setting `-DIRR_GATE_HASH_PICO_SDK=ON` includes the
+vendored Pico SDK in the input hash.
 
 ## S39 build notes
 

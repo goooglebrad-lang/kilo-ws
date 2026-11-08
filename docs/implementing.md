@@ -1658,7 +1658,7 @@ primitives: System Checks, telemetry charts, log/update flows and SSE resnapshot
 ---
 
 ## S18 — Simulator API and Browser Workflows
-### Requirements: SIM-F-001
+### Requirements: SIM-F-001, SIM-F-009
 
 ### Goal
 
@@ -1869,7 +1869,7 @@ from `file://` and the UIs showed "unreachable".
 ---
 
 ## S24 — Web UI Rebuild + WC Host API Extensions
-### Requirements: WC-T-011
+### Requirements: UI-F-005, UI-F-006, UI-F-008, UI-F-009, UI-F-011, WC-T-011
 
 ### Goal
 
@@ -1978,7 +1978,7 @@ lwIP and the cyw43 WiFi driver instead of the previous non-FreeRTOS placeholder.
 ---
 
 ## S26 — Simulator Web UI
-### Requirements: SIM-F-001
+### Requirements: SIM-F-001, SIM-F-003, SIM-F-004, SIM-F-005, SIM-F-006, SIM-F-007, SIM-F-008, SIM-F-011
 
 ### Goal
 
@@ -2662,7 +2662,7 @@ Completes `plans/integrate-unwired-modules.md` (all remaining items).
 ---
 
 ## S37 — WebUI update: 9-section UI + per-zone irrigation + full control surface
-### Requirements: UI-F-004, WC-T-011
+### Requirements: UI-F-004, UI-F-005, UI-F-006, UI-F-007, UI-F-008, UI-F-009, UI-F-010, UI-F-011, UI-F-012, UI-F-013, WC-T-011
 
 Implements `plans/1793046562332-webui-update-plan.md` (Phase 1–3). Supersedes the
 S30 5-section UI and closes the `webui2.md` gaps against the per-zone irrigation
@@ -3148,3 +3148,86 @@ Verification:
 - Smoke: `--bind not-an-ip` exits 1 with a clear message; `--bind 0.0.0.0` answers
   HTTP `200` for `/api/v1/status` and `/api/v1/world` on both `127.0.0.1` and the
   host LAN IP; `start.sh` passes a shell syntax check.
+
+## Firmware Size Gate Freshness (2026-11-08)
+### Requirements: SYS-T-017
+
+The sim build already reconfigured and incrementally rebuilt `build/target`, but
+the summary trusted whatever `*.size.json` files were present. A report could be
+from a previous run, and Make's mtime-only detection can skip a changed source
+whose timestamp is older than its object (restored files, clock skew). The gate
+now proves that the numbers it prints belong to the current sources and ELFs.
+
+- `cmake/firmware_inputs.cmake`: `irr_firmware_input_hash` SHA256s the target
+  input set (controllers, shared/{comm,control,data}, hal/mcu, hal/include,
+  firmware, toolchain/deps, vendored FreeRTOS/STM32G0, top-level build files)
+  plus compiler path/version, build type, and Pico board. Pico SDK hashing is
+  opt-in (`IRR_GATE_HASH_PICO_SDK`).
+- `cmake/firmware_build.cmake`: computes the hash before touching the target
+  tree; when it matches `last-build.hash` and every ELF/report is intact and
+  carries the same hash, it skips configure and build entirely. Otherwise it
+  configures once, checks the host/target hashes agree, rebuilds with
+  `--clean-first`, and writes the state only after success.
+- `firmware/CMakeLists.txt`: computes the hash, writes
+  `build/target/firmware/gate-manifest.cmake` (hash, size tool, expected
+  targets, ELF dir), and passes `INPUT_HASH` to both gate invocations.
+- `cmake/size_check.cmake`: embeds `input_hash`, `elf`, `flash_reserve`, and
+  `ram_headroom_min_pct` in the report.
+- `cmake/size_summary.cmake`: loads the manifest, then for each expected target
+  rejects a hash mismatch, a report older than its ELF, a missing/unknown
+  report, and any numbers that disagree with a fresh `arm-none-eabi-size`
+  measurement; it re-applies the overflow/headroom rules and prints only
+  recomputed values.
+- `CMakeLists.txt`: missing `arm-none-eabi-gcc` with `IRR_BUILD_TARGET=ON` is
+  now a configure error. `size-summary` deliberately does **not** depend on
+  `firmware`: it verifies and fails on stale data instead of triggering a
+  second target build (previously the summary dependency made `./rebuild.sh`
+  run the firmware target twice, and each invocation configured the target
+  twice in this clock-skewed environment: 4 Pico SDK configure runs for 2 build
+  steps).
+- `tests/CMakeLists.txt`: `firmware_size_reports` (label `gate`) runs the same
+  verifier, so `ctest` alone covers the gate.
+- `rebuild.sh`: accepts `--cold` (deletes `build/host` and `build/target`) and
+  runs the summary via `cmake -P cmake/size_summary.cmake` instead of the
+  `size-summary` build target, so printing the report does not trigger a host
+  build-system reconfigure.
+- Docs: `docs/BUILD.md`, `docs/ARCHITECTURE.md`, `docs/FILE-INDEX.md`,
+  `README.md`, `plans/firmware-gate-freshness-plan.md`.
+
+Verification:
+
+- Warm no-op: one `firmware` target invocation, `up to date; skipping
+  configure/build`, 0 target configures, 0 relinks, 0 gate runs, summary
+  `verified 4/4 targets`.
+- `--target size-summary` alone: prints the verified summary with 0 firmware
+  target/configure/build lines.
+- Shared-source change (comment in `shared/comm/codec.c`): hash changed,
+  configure + clean rebuild, 4 relinks + 4 `size_check` runs, summary verified
+  with the new hash; restoring the file returned to the original hash/values.
+- Deleted report (`vc.size.json`): the next build detected it and rebuilt clean,
+  regenerating all four reports.
+- mtime-skew simulation (content change, source mtime set to 2020): hash change
+  forced `--clean-first`; the codec object was recompiled and the gate ran for
+  all four targets, proving a stale object cannot survive an input edit.
+- Negative tests against the verifier: wrong `input_hash` → `STALE`; modified
+  `ram_used` → `FAIL (report does not match the ELF)`; report older than the ELF
+  → `STALE`; deleted `vc.size.json` → summary `FAIL (report missing)`; unknown
+  `ghost.size.json` → `FAIL (report for unknown target)`; each exit 1.
+- `./rebuild.sh`: 186/186 tests pass, summary `verified 4/4 targets`, exit 0.
+- `./rebuild.sh --cold`: deletes both build trees, clean target rebuild, 186/186
+  tests, verified summary, exit 0.
+
+Redundancy optimization (same day, follow-up):
+
+- Before: `./rebuild.sh` ran the `firmware` target twice (the ALL build plus
+  `add_dependencies(size-summary firmware)`), and each invocation configured
+  `build/target` twice in this clock-skewed tree (explicit configure, then
+  `cmake --build`'s regeneration check) — 4 Pico SDK configure passes and 2
+  build steps; the summary also paid a host build-system pass.
+- After: `size-summary` has no `firmware` dependency; `firmware_build.cmake`
+  hashes inputs first and skips the target tree entirely when unchanged;
+  `rebuild.sh` calls `cmake -P cmake/size_summary.cmake` directly.
+- Verified with a warm `./rebuild.sh`: 1 `firmware` target invocation, 0 target
+  configures, 0 relinks, 1 summary verification, 186/186 tests, exit 0. A
+  changed input still produces exactly one invocation with a clean rebuild, and
+  a deleted/extra report is detected: missing ⇒ rebuild clean; extra ⇒ pruned.

@@ -117,7 +117,9 @@ described in §2.
 | PC | STM32G030K8 | 46 KiB | 8 KiB | pump/valve arbiter, hydraulics protections | `pc` |
 | VC | STM32G030F6 | 14 KiB | 8 KiB | valve lease, sensor diagnostics | `vc` |
 
-Every target image is RAM/FLASH size-gated (`cmake/size_check.cmake`); budgets are
+Every target image is RAM/FLASH size-gated (`cmake/size_check.cmake`); each gate
+report carries the hash of its image inputs, and `cmake/size_summary.cmake`
+re-measures the current ELFs and rejects stale or missing reports. Budgets are
 tracked in [`docs/resource-budgets.md`](resource-budgets.md) and
 [`docs/memory-partitions.md`](memory-partitions.md).
 

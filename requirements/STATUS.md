@@ -49,6 +49,15 @@ Regenerate after every requirement edit (see `README.md`).
 | PC-T-008 | planned | — | GS-01 | GP-33 |
 | SIM-F-001 | implemented | — | test_simui_topology | — |
 | SIM-F-002 | implemented | — | test_config · test_scenario | — |
+| SIM-F-003 | implemented | — | test_simui_topology · test_sim_vc_add_to_wc_zones | — |
+| SIM-F-004 | implemented | — | test_simui_topology | — |
+| SIM-F-005 | implemented | — | test_simui_topology | — |
+| SIM-F-006 | implemented | — | test_simui_topology | — |
+| SIM-F-007 | implemented | — | test_simui_topology | — |
+| SIM-F-008 | implemented | — | test_sim_speed | — |
+| SIM-F-009 | implemented | — | test_simui_api | — |
+| SIM-F-010 | implemented | — | test_physics | — |
+| SIM-F-011 | implemented | — | test_simui_topology | — |
 | SIM-T-001 | planned | — | GS-42 | GP-19 / GP-23 |
 | SIM-T-002 | planned | — | GS-42 | GP-22 |
 | SIM-T-003 | planned | — | GS-43 | GP-23 |
@@ -111,10 +120,19 @@ Regenerate after every requirement edit (see `README.md`).
 | UI-F-002 | planned | — | GS-39 | GP-29 |
 | UI-F-003 | planned | — | GS-38 | GP-39 |
 | UI-F-004 | implemented | — | test_wc_api | — |
+| UI-F-005 | implemented | — | test_wc_api | — |
+| UI-F-006 | implemented | — | test_wc_api | — |
+| UI-F-007 | implemented | — | test_wc_api | — |
+| UI-F-008 | implemented | — | test_wc_api | — |
+| UI-F-009 | implemented | — | test_wc_api | — |
+| UI-F-010 | implemented | — | test_wc_api | — |
+| UI-F-011 | implemented | — | test_wc_api | — |
+| UI-F-012 | implemented | — | test_wc_api | — |
+| UI-F-013 | implemented | — | test_wc_api | — |
 | UI-T-001 | planned | — | GS-34/GS-35 | GP-28 |
 | UI-T-002 | planned | — | GS-40 | GP-26 |
 | UI-T-003 | implemented | — | test_webui_serve | — |
 | UI-T-004 | implemented | — | test_cors · test_http | — |
 | UI-T-005 | planned | — | GS-38 | GP-35 |
 
-Total: 111 requirements.
+Total: 129 requirements.

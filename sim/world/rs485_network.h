@@ -16,9 +16,9 @@
  * its peripheral inputs (sensors/feedback/coil/supply) from the topology's
  * `VcState` and reads the core's valve output back.
  *
- * PCs are modeled as discoverable bus nodes (role=PC, serial, online, address)
- * but do not run a controller core on the bus; their pump/valve behavior stays
- * in the hydraulic sim (`PcState`). Address assignment is sequential across the
+ * PCs run controller cores behind discoverable bus nodes. Their actual actuator
+ * outputs are distinct from the physical test controls in `PcState` and can be
+ * observed through pcOutputs(). Address assignment is sequential across the
  * whole bus, with the role carried in the `HELLO_ACK` and reported separately
  * (D5 fallback): this keeps the discovery primitive unchanged and avoids
  * role-range regressions.
@@ -70,6 +70,21 @@ struct DriverFaults {
  */
 class Rs485Network {
 public:
+    /* Synthetic host-model reset namespace, never a wire/hardware session. */
+    static constexpr uint64_t kModelSessionDomain = UINT64_C(0x484f53544d4f444c);
+    struct ModelSessionEvidence {
+        uint32_t pc_serial = 0;
+        uint64_t domain = kModelSessionDomain;
+        uint64_t generation = 0;
+        irr_time_us sampled_us = IRR_TIME_NEVER;
+        bool qualified = false;
+        bool bootstrap_zero = false;
+        uint64_t flow_pulses = 0;
+    };
+    bool configureModelSessions(bool qualified, uint64_t generation,
+                                irr_time_us quiet_us, irr_time_us max_age_us);
+    bool pcModelSession(uint32_t serial, irr_time_us now_us,
+                        ModelSessionEvidence *out);
     /**
      * @brief Rebuild the bus and controller cores to match @p topo, then run
      *        discovery.
@@ -88,14 +103,26 @@ public:
      * @brief Send an OPEN command to a VC over the bus.
      * @param serial  VC serial (numeric form).
      * @param now_us  Current simulated time in microseconds.
-     * @return        true when the command was delivered and the valve is open.
+     * @return        true only for a matched acceptance response, not physical proof.
+     * @note Two-argument overload is for local simulation UI/tests only. It
+     * allocates a monotonic intent and retains it across uncertain retries
+     * until local CLOSE; control backends must supply their operation identity.
      */
     bool applyOpen(uint32_t serial, int64_t now_us);
+    bool applyOpen(uint32_t serial, uint64_t operation_id, int64_t lease_us,
+                   int64_t max_total_us, int64_t now_us);
+    /** Retransmit the original OPEN payload, including after uncertain ACK loss. */
+    bool applyOpen(uint32_t serial, uint64_t operation_id, int64_t now_us);
+    bool applyRenew(uint32_t serial, uint64_t operation_id, uint32_t renewal_seq,
+                    uint32_t permit_ms, int64_t now_us);
+    bool applyClose(uint32_t serial, uint64_t operation_id, int64_t now_us);
+    bool applyVcStopAll(uint32_t serial, int64_t now_us);
+    bool readVcStatus(uint32_t serial, int64_t now_us, irr_msg_status_ack_t *out);
     /**
      * @brief Send a CLOSE command to a VC over the bus.
      * @param serial  VC serial (numeric form).
      * @param now_us  Current simulated time in microseconds.
-     * @return        true when the command was delivered and the valve is closed.
+     * @return        true only for a matched acceptance response, not physical proof.
      */
     bool applyClose(uint32_t serial, int64_t now_us);
 
@@ -143,9 +170,11 @@ public:
      *                  the exchange failed.
      */
     bool readPcLevel(uint32_t serial, int64_t now_us, int64_t *level_ml);
+    /** Correlated wire observation only; contains no raw Hall/session proof. */
+    bool readPcStatus(uint32_t serial, int64_t now_us, irr_msg_pc_status_ack_t *out);
 
     /**
-     * @brief Read the PC core's delivery state for the coordinator feedback
+     * @brief Read the PC's correlated wire delivery state for the coordinator feedback
      *        loop.
      * @param serial          PC serial (numeric form).
      * @param operation_id    Operation that must be bound to the core.
@@ -155,7 +184,7 @@ public:
      * @param dose_ul         Optional destination for the measured dose in
      *                        microliters.
      * @param dose_validity   Optional destination for the measured-dose validity.
-     * @return                false unless the core is bound to @p operation_id,
+     * @return                false unless a wire reply is bound to @p operation_id,
      *                        so stale state cannot advance a newer operation.
      *
      * @note The dose is usable only when @p dose_validity is
@@ -164,6 +193,17 @@ public:
     bool pcFeedback(uint32_t serial, uint64_t operation_id, bool *terminal,
                     bool *fault, bool *dose_complete, uint64_t *dose_ul,
                     irr_validity_t *dose_validity);
+
+    /** Live common-meter HOST-MODEL input, including after STOP; never the frozen
+     * dose total. ModelSessionEvidence qualification is separate from PC_STATUS;
+     * this method and pcOutputs never supply wire/session proof. */
+    bool pcFlowCounter(uint32_t serial, uint64_t operation_id, uint64_t *pulses,
+                       irr_time_us *sampled_us, irr_validity_t *validity);
+
+    /** @brief Read actual simulated PC actuator outputs, not topology hints.
+     * @note Read-only host-model observation, not wire telemetry or delivery ACK.
+     */
+    bool pcOutputs(uint32_t serial, irr_pc_outputs_t *out) const;
 
     /**
      * @brief Read a VC's observed soil moisture over the wire (TELEMETRY).
@@ -238,6 +278,15 @@ public:
     bool configured() const { return ran_; }
 
 private:
+    void observeModelSession(const SimTopology &topo, int64_t now_us);
+    ModelSessionEvidence model_session_{};
+    uint64_t previous_model_generation_ = 0;
+    irr_time_us model_quiet_us_ = 0;
+    irr_time_us model_max_age_us_ = 0;
+    irr_time_us model_first_sample_us_ = IRR_TIME_NEVER;
+    bool model_configured_ = false;
+    bool model_reset_witness_ = false;
+    bool model_dispatched_ = false;
     struct PcNode {
         uint32_t serial = 0;           /**< Numeric PC serial. */
         int pc_id = 0;                 /**< Topology PC id. */
@@ -303,6 +352,8 @@ private:
         irr_vc_t core{};               /**< VC controller core. */
         irr_vc_inputs_t in{};          /**< Core input snapshot. */
         irr_vc_outputs_t out{};        /**< Core output snapshot. */
+        uint64_t local_operation_id = 0; /**< Local test/UI wrapper only. */
+        irr_msg_vc_open_t open_intent{}; /**< Exact most recently sent OPEN intent. */
 
         irr_node_t node{};             /**< Bus node runtime. */
         irr_byte_link_t link{};        /**< Byte link binding. */
@@ -322,8 +373,11 @@ private:
     void advance(VcNode &vc, int64_t now_us);
     /** @brief Copy sensor values and validity from topology into a VC node. */
     void copySensors(VcNode &vc, const VcState &vs);
-    /** @brief Send a bare VC command frame and drive the bus to dispatch. */
-    bool sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us);
+    /** @brief Send an identified VC command and await its correlated result. */
+    bool sendCommand(VcNode &vc, const irr_msg_t &msg, int64_t now_us);
+    bool exchange(irr_node_t &node, uint8_t address, const DriverFaults &faults,
+                  const irr_msg_t &request, irr_msg_type_t response_type,
+                  int64_t now_us, irr_msg_t *response, uint32_t device_id = 0);
     /** @brief Build a PC core's inputs from its topology state. */
     void buildPcInputs(PcNode &pc, const PcState &ps, int64_t now_us);
     /** @brief Send a PC command message and drive the bus to dispatch. */
@@ -351,11 +405,12 @@ private:
     bool wc_fault_oled_ = false;
     bool wc_fault_buzzer_ = false;
     bool ran_ = false;
+    uint64_t next_local_operation_id_ = 0;
 
     /* Exchange statistics (system.md §5), accumulated by the sim RS-485 model. */
     uint32_t crc_errors_ = 0;
     uint32_t retries_ = 0;
-    int64_t last_valid_response_us_ = 0;
+    int64_t last_valid_response_us_ = -1;
     int64_t last_valid_response_age_us_ = -1;
     int64_t last_step_us_ = 0;
 

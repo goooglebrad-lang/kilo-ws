@@ -29,6 +29,7 @@
 #include <stdint.h>
 
 #include "shared/net/http.h"
+#include "shared/control/clock_authority.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -533,6 +534,21 @@ typedef struct {
  * @param source  Source callbacks, or NULL to clear the registration.
  */
 void irr_wc_api_set_world_source(const irr_wc_world_source_t *source);
+
+/** Borrowed owner-thread read port. The callback snapshots the owner's clock at
+ * its current monotonic instant, including persistence fences; it never syncs
+ * or supplies a fallback clock. Context lifetime belongs to the caller. */
+typedef struct {
+    void *ctx;
+    bool (*snapshot)(void *ctx, irr_clock_snapshot_t *out);
+} irr_wc_clock_source_t;
+
+/** Copy a complete port atomically; reject incomplete ports without changing
+ * the previous source. NULL detaches before owner teardown. */
+bool irr_wc_api_set_clock_source(const irr_wc_clock_source_t *source);
+/** Read fresh owner evidence. Missing/failed sources clear out and return false;
+ * an expired or unsynced snapshot is available evidence with valid=false. */
+bool irr_wc_api_read_clock(irr_clock_snapshot_t *out);
 
 /**
  * @brief Copy the WC-local watering configuration for the sim's WateringLoop.

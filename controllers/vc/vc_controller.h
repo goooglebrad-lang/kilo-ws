@@ -62,6 +62,16 @@ typedef enum {
     IRR_VC_CMD_IDENTIFY = 4     /**< bounded LED identification */
 } irr_vc_command_kind_t;
 
+/** Identified command acceptance, not physical valve confirmation. */
+typedef enum {
+    IRR_VC_RESULT_APPLIED = 0,
+    IRR_VC_RESULT_DUPLICATE = 1,
+    IRR_VC_RESULT_INVALID = 2,
+    IRR_VC_RESULT_STALE = 3,
+    IRR_VC_RESULT_CONFLICT = 4,
+    IRR_VC_RESULT_FAULT = 5
+} irr_vc_result_t;
+
 /**
  * @brief Latched fault codes reported by the VC core.
  */
@@ -142,11 +152,17 @@ typedef struct {
     irr_vc_fault_t fault;          /**< current fault */
 
     irr_time_us lease_expiry_us;   /**< absolute lease expiry (0 = no lease) */
+    uint64_t operation_id;         /**< highest accepted operation this boot */
+    uint64_t initial_lease_us;     /**< immutable OPEN intent */
+    uint64_t max_total_us;         /**< immutable OPEN intent */
+    irr_time_us hard_deadline_us;  /**< immutable local operation deadline */
+    uint32_t renewal_seq;          /**< highest accepted renewal sequence */
+    uint64_t renewal_lease_us;     /**< intent of the latest renewal */
     irr_time_us transition_started_us; /**< start of the current transition */
 
     uint32_t cycles_this_boot;     /**< completed cycles this boot */
-    uint64_t open_us_this_boot;    /**< energized time this boot */
-    irr_time_us open_started_us;   /**< last energized-time accounting instant */
+    uint64_t open_us_this_boot;    /**< commanded energized time, saturates */
+    irr_time_us open_started_us;   /**< accounting boundary; never rewound by ticks */
 
     bool identify_until_us_set;    /**< identification window is armed */
     irr_time_us identify_until_us; /**< absolute identification expiry */
@@ -216,6 +232,22 @@ void irr_vc_reset(irr_vc_t *vc);
  */
 bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
                     irr_time_us arg, irr_time_us now_us);
+
+/** Identified wire-safe APIs. IDs increase strictly within a boot session.
+ * Reset preserves the terminal fence; reboot/session persistence is external.
+ * Relative durations must be positive and fit the signed local clock without
+ * overflow. Duplicate OPEN/RENEW never changes a deadline or transition.
+ */
+irr_vc_result_t irr_vc_open_op(irr_vc_t *vc, uint32_t target,
+    uint64_t operation_id, uint64_t lease_us, uint64_t max_total_us,
+    irr_time_us now_us);
+irr_vc_result_t irr_vc_renew_op(irr_vc_t *vc, uint32_t target,
+    uint64_t operation_id, uint32_t renewal_seq, uint64_t lease_us,
+    irr_time_us now_us);
+irr_vc_result_t irr_vc_close_op(irr_vc_t *vc, uint32_t target,
+    uint64_t operation_id, irr_time_us now_us);
+/** Enforce expiry before processing any new command or status query. */
+void irr_vc_expire(irr_vc_t *vc, irr_time_us now_us);
 
 /**
  * @brief Advance the controller: lease expiry, diagnostics and transitions.

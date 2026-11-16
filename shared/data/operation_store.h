@@ -30,14 +30,15 @@
  * be dispatched again through this store; the owner must finish/reconcile it.
  *
  * Deliberately out of scope here (still owned by the caller/GP-18 integration):
- * readiness, revision authority, budget admission/settlement, scope conflicts, FIFO
- * scheduling, client idempotency keys, clean checkpoints/audited re-enable,
+ * readiness, revision authority, scope conflicts, FIFO
+ * scheduling, clean checkpoints/audited re-enable,
  * bus STOP/CLOSE recovery,
  * queued-work revalidation at dispatch and journal compaction. The journal
  * region is fixed and linear, so a full
  * journal rejects admission until a future checkpoint/generation step exists.
- * Terminal results are retained on a best-effort bounded basis and may be
- * evicted by newer admissions; active operations are never evicted.
+ * Terminal results may leave the bounded RAM cache but keyed outcomes remain
+ * searchable in the retained linear journal. Active operations are never evicted.
+ * No compaction/erase is authorized; full storage refuses new admission.
  *
  * One owner must serialize all access to one store and its journal region.
  */
@@ -47,6 +48,7 @@
 
 #include "shared/control/journal.h"
 #include "shared/control/operation.h"
+#include "shared/control/budget.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +61,51 @@ extern "C" {
 
 /** @brief Admission/dispatch schema version. */
 #define IRR_OPERATION_STORE_SCHEMA_VERSION 2u
+/** @brief Keyed ADMIT v4: tag 0, v2 fields 1..94, key 95..110, flags 111 (bit 0 derived window). */
+#define IRR_OPERATION_STORE_ADMIT_VERSION 4u
+/** @brief Atomic budget admission: v4 fields plus profile ID and accounting class. */
+#define IRR_OPERATION_STORE_BUDGET_ADMIT_VERSION 5u
+
+#define IRR_OPERATION_BUDGET_MAX_ZONES 36u
+#define IRR_OPERATION_BUDGET_WORKSPACE_MAX_BYTES 4608u
+#define IRR_OPERATION_BUDGET_ACCOUNT_IRRIGATION 0u
+typedef struct {
+    irr_zone_id_t zone_id;
+    uint64_t rolling_cap_ul;
+    irr_time_us minimum_interval_us;
+} irr_operation_budget_zone_t;
+
+typedef struct {
+    uint64_t id;
+    uint64_t capacity_ul;
+    uint64_t reserve_ul;
+    uint8_t count;
+    irr_operation_budget_zone_t zones[IRR_OPERATION_BUDGET_MAX_ZONES];
+} irr_operation_budget_profile_t;
+
+/** @brief Typed single-journal budget projection; never serialize raw structs. */
+typedef struct {
+    irr_operation_budget_profile_t profile;
+    irr_budget_t ledger;
+    bool configured;
+    bool inventory_seen;
+    bool batch_open;
+    bool legacy_seen;
+    bool rebase_required;
+    uint8_t batch_received;
+} irr_operation_budget_projection_t;
+
+/**
+ * @brief Explicit bounded caller-owned workspace, retained for store lifetime.
+ * No allocation and no budget-sized automatic replay/candidate copies. The
+ * replay projection is scratch, not a second authority/cache/writer. Access is
+ * serialized with the store; callers must not mutate it while attached.
+ */
+typedef struct {
+    irr_operation_budget_projection_t live;
+    irr_operation_budget_projection_t replay;
+    irr_budget_t candidate;
+} irr_operation_budget_t;
 /**
  * @brief Per-kind terminal record version.
  *
@@ -101,17 +148,19 @@ typedef struct {
     /**
      * @brief Evidence supplied by the admission owner.
      *
-     * Not a reservation performed by this store. Zero means no budget barrier
-     * was supplied. Never substitute requested volume for it. A positive
-     * reservation must cover the request. Full shared-ledger integration
-     * remains a separate acceptance gate.
+     * Budget-authoritative admission overrides this with its actual reservation
+     * in the same ADMIT v5. Older diagnostic records retain this field as caller
+     * evidence only, never as proof of a shared-ledger reservation.
      */
     uint64_t reserved_ul;
+    uint64_t budget_profile_id; /**< Store-selected committed profile; zero for legacy. */
+    uint8_t accounting_class; /**< 0 irrigation; unsupported draw classes refused. */
 } irr_operation_admission_t;
 
 /** @brief Operation-store result codes. */
 typedef enum {
     IRR_OPERATION_STORE_OK = 0,               /**< Success. */
+    IRR_OPERATION_STORE_DUPLICATE = 1,        /**< Original returned; MUST NOT dispatch/charge. */
     IRR_OPERATION_STORE_ERR_ARGUMENT = -1,    /**< Invalid argument. */
     IRR_OPERATION_STORE_ERR_NOT_RECOVERED = -2, /**< Recovery not completed. */
     IRR_OPERATION_STORE_ERR_STORAGE = -3,     /**< Durable write failed. */
@@ -123,7 +172,15 @@ typedef enum {
     IRR_OPERATION_STORE_ERR_WINDOW = -9,      /**< Outside the request window. */
     IRR_OPERATION_STORE_ERR_EXHAUSTED = -10,  /**< ID/sequence exhausted. */
     IRR_OPERATION_STORE_ERR_IDENTITY = -11,   /**< Identity missing/mismatched. */
-    IRR_OPERATION_STORE_ERR_SUSPENDED = -12   /**< Control ownership suspended. */
+    IRR_OPERATION_STORE_ERR_SUSPENDED = -12,  /**< Control ownership suspended. */
+    IRR_OPERATION_STORE_ERR_CONFLICT = -13,  /**< Key already used for different intent. */
+    IRR_OPERATION_STORE_ERR_KEY_NOT_RETAINED = -14, /**< No key in complete retained journal. */
+    IRR_OPERATION_STORE_ERR_BUDGET_PROFILE = -15,
+    IRR_OPERATION_STORE_ERR_BUDGET_UNKNOWN = -16,
+    IRR_OPERATION_STORE_ERR_BUDGET_WATER = -17,
+    IRR_OPERATION_STORE_ERR_BUDGET_CAP = -18,
+    IRR_OPERATION_STORE_ERR_BUDGET_INTERVAL = -19,
+    IRR_OPERATION_STORE_ERR_BUDGET_REBASE = -20
 } irr_operation_store_status_t;
 
 /** @brief Classification of recovered active work. */
@@ -143,6 +200,7 @@ typedef struct {
     uint64_t estimated_destination_ul;    /**< Estimated destination volume. */
     uint64_t uncertain_ul;                /**< Bounded uncertainty. */
     irr_time_us finished_us;              /**< Terminal instant. */
+    bool meter_qualified;                 /**< Explicit common-meter qualification, not inferred. */
 } irr_operation_result_t;
 
 /** @brief One retained operation entry. */
@@ -155,8 +213,58 @@ typedef struct {
     bool terminal_committed;           /**< Terminal result recorded. */
     bool recovery_required;            /**< Unresolved safety evidence retained. */
     bool binding_known;                /**< false only for recovered v1 admissions. */
+    uint64_t budget_profile_id;        /**< Atomic budget admission evidence, else zero. */
     irr_operation_store_recovery_t recovery; /**< Recovery classification. */
 } irr_operation_store_entry_t;
+
+/**
+ * @brief Owner policy codec. apply=false must validate without side effects;
+ * apply=true explicitly restores policy evidence during visit_policy only.
+ * Must not reenter the store, write media, or claim a clean checkpoint.
+ */
+typedef bool (*irr_operation_store_policy_fn)(void *ctx, const uint8_t *payload,
+                                            uint8_t len, bool apply);
+
+#define IRR_OPERATION_STORE_DIGEST_BYTES 32u
+#define IRR_OPERATION_STORE_QUIESCENCE_STOP_FLOW 1u
+#define IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP 2u
+
+/** Caller-qualified evidence, not authentication or physical proof by the store. */
+typedef struct {
+    bool desired_enable_on_restart;
+    uint8_t quiescence_basis;
+    uint64_t run_token;
+    uint64_t operation_id_highwater;
+    uint64_t config_revision;
+    uint64_t budget_profile_id;
+    irr_time_us now_us;
+    uint64_t quiescence_generation;
+    uint8_t config_digest[IRR_OPERATION_STORE_DIGEST_BYTES];
+    uint8_t policy_digest[IRR_OPERATION_STORE_DIGEST_BYTES];
+    uint32_t policy_count;
+} irr_operation_store_close_t;
+
+typedef struct {
+    bool explicit_enable_intent;
+    uint64_t config_revision;
+    uint64_t budget_profile_id;
+    irr_time_us now_us;
+    uint8_t config_digest[IRR_OPERATION_STORE_DIGEST_BYTES];
+} irr_operation_store_open_t;
+
+/** Read-only replay summary. CLOSED is eligibility, never live authority. */
+typedef struct {
+    bool closed;
+    bool revoked;
+    bool owned;
+    uint8_t guard_version;
+    uint64_t run_token_highwater;
+    uint64_t previous_closed_token;
+    uint64_t config_revision;
+    uint8_t bound_config_digest[IRR_OPERATION_STORE_DIGEST_BYTES];
+    irr_time_us opened_us;
+    irr_operation_store_close_t close;
+} irr_operation_store_run_state_t;
 
 /** @brief Durable operation store state. */
 typedef struct {
@@ -176,7 +284,14 @@ typedef struct {
     bool run_guard_owned;    /**< Volatile current-owner claim; never replayed. */
     bool run_guard_revoked;  /**< Sticky across recover(); cleared by a new context. */
     uint64_t run_guard_id;   /**< Current boot-run token. */
+    irr_operation_store_run_state_t run_state;
     irr_operation_store_status_t status; /**< Last status. */
+    irr_operation_store_policy_fn policy_callback; /**< Owner's strict policy codec. */
+    void *policy_ctx;         /**< Borrowed callback context. */
+    bool budget_required;
+    bool bootstrap_only;     /**< Only identity and explicit fresh budget bootstrap facts. */
+    irr_operation_budget_t *budget_workspace;
+    irr_operation_budget_projection_t *budget;
     irr_operation_store_entry_t entries[IRR_OPERATION_STORE_SLOTS]; /**< Entries. */
 } irr_operation_store_t;
 
@@ -188,7 +303,61 @@ typedef struct {
  * @param region_size  Region size in bytes.
  */
 void irr_operation_store_init(irr_operation_store_t *store, irr_media_t *media,
-                               uint32_t base_off, uint32_t region_size);
+                                uint32_t base_off, uint32_t region_size);
+
+bool irr_operation_store_set_budget_workspace(irr_operation_store_t *store,
+    irr_operation_budget_t *workspace);
+/** @brief Set before recover. Legacy history stays readable but grants no budget authority. */
+bool irr_operation_store_require_budget(irr_operation_store_t *store, bool required);
+bool irr_operation_budget_profile_valid(const irr_operation_budget_profile_t *profile);
+/**
+ * @brief Commit an explicit fresh identity-only profile, or assert the existing
+ * frozen profile exactly. No defaults, authority migration or automatic refill.
+ * A failed/incomplete batch fences the writer and cannot publish a profile.
+ */
+irr_operation_store_status_t irr_operation_store_configure_budget(
+    irr_operation_store_t *store, const irr_operation_budget_profile_t *profile,
+    bool explicit_provision);
+/** @brief Initial measured inventory only; explicit fresh provisioning, never startup refill. */
+irr_operation_store_status_t irr_operation_store_reconcile_tank(
+    irr_operation_store_t *store, uint64_t water_ul, irr_time_us now_us,
+    bool explicit_provision);
+/** @brief Durable unknown-downtime rebase; permitted suspended, never restores authority. */
+irr_operation_store_status_t irr_operation_store_rebase_budget(
+    irr_operation_store_t *store, irr_time_us now_us);
+/**
+ * @brief Pure accounting preflight before local policy spending; duplicate first.
+ * Candidate preparation uses the store-selected next ID without publishing it
+ * or spending water. ADMIT repeats preparation and atomically commits v5 before
+ * publishing the real reservation. No separate budget-reserve record exists.
+ */
+irr_operation_store_status_t irr_operation_store_check_budget(
+    irr_operation_store_t *store, const irr_operation_admission_t *admission,
+    irr_time_us now_us);
+bool irr_operation_store_budget_snapshot(const irr_operation_store_t *store,
+    irr_budget_t *out);
+bool irr_operation_store_budget_profile(const irr_operation_store_t *store,
+    irr_operation_budget_profile_t *out);
+
+/** @brief Install the borrowed strict codec before recovery; no schema guessing. */
+bool irr_operation_store_set_policy_callback(irr_operation_store_t *store,
+    irr_operation_store_policy_fn callback, void *ctx);
+
+/**
+ * @brief Append owner-encoded policy evidence through the same durable writer.
+ * Requires live ownership and validated payload; ambiguous writes fence store.
+ * Full storage refuses; no policy checkpoint, compaction or recovery-clear claim.
+ */
+irr_operation_store_status_t irr_operation_store_append_policy(
+    irr_operation_store_t *store, const uint8_t *payload, uint8_t len);
+
+/**
+ * @brief Explicitly replay validated policy records in journal order.
+ * Readable suspended stores permit restoration, never actuation. The owner must
+ * reset its projection before visiting and discard it if any record fails.
+ * Codec validation also runs on recover/key lookup without restoring state.
+ */
+irr_operation_store_status_t irr_operation_store_visit_policy(irr_operation_store_t *store);
 
 /**
  * @brief Require a provisioned identity before recovery.
@@ -247,6 +416,19 @@ irr_operation_store_status_t irr_operation_store_open_run_guard(
  */
 void irr_operation_store_suspend_run(irr_operation_store_t *store);
 
+/** Revoke RAM immediately, then persist revocation even while CLOSED. */
+irr_operation_store_status_t irr_operation_store_suspend_run_durable(
+    irr_operation_store_t *store, irr_time_us now_us);
+/** Qualified first v2 OPEN or next OPEN; atomically includes conservative rebase. */
+irr_operation_store_status_t irr_operation_store_open_next_run(
+    irr_operation_store_t *store, const irr_operation_store_open_t *request,
+    uint64_t *out_run_id);
+/** Caller must first qualify configuration, final policy and quiescence evidence. */
+irr_operation_store_status_t irr_operation_store_close_run(
+    irr_operation_store_t *store, const irr_operation_store_close_t *evidence);
+bool irr_operation_store_run_state(const irr_operation_store_t *store,
+    irr_operation_store_run_state_t *out);
+
 /**
  * @brief Provision an identity into a blank, never-used journal region.
  *
@@ -284,8 +466,10 @@ uint32_t irr_operation_store_recover(irr_operation_store_t *store);
  * @brief Durably admit the complete owner-resolved envelope.
  *
  * Window/expiry are checked against @p now_us. Legacy v1 records are
- * recoverable without invented binding or reservation evidence; only v2
- * envelopes can be newly admitted.
+ * recoverable without invented binding or reservation evidence. Unkeyed
+ * diagnostic envelopes write v2/v4; budget-authoritative envelopes write v5.
+ * DUPLICATE returns original ID/current retained view without appending. It is
+ * not a fresh admission and must never cause another dispatch or budget charge.
  *
  * @param store      Store.
  * @param admission  Admission envelope.
@@ -298,6 +482,45 @@ irr_operation_store_status_t irr_operation_store_admit(
     irr_operation_store_t *store, const irr_operation_admission_t *admission,
     irr_time_us now_us, irr_operation_id_t *out_id,
     irr_operation_view_t *out_view);
+
+/**
+ * @brief Read the original full entry by nonzero key and compare logical intent.
+ *
+ * OK means found, CONFLICT means different intent, KEY_NOT_RETAINED means absent
+ * from the complete retained journal (not an evicted known key). Suspended but
+ * readable stores allow this query. Ambiguous/unreadable storage refuses it.
+ * Outputs are unchanged on error. This query never grants dispatch authority.
+ * admit returns DUPLICATE with original ID/view before ownership/time gates;
+ * callers must not reserve, charge or dispatch again. Query before owner policy
+ * admission to avoid repeating those effects. Key zero remains legacy/internal
+ * only pending owner integration; external manual admission must require a key.
+ */
+irr_operation_store_status_t irr_operation_store_lookup_key(
+    irr_operation_store_t *store, const irr_operation_request_t *request,
+    irr_operation_store_entry_t *out_entry);
+
+/**
+ * @brief Find original keyed evidence without comparing newly derived inputs.
+ * The owner must compare every actual client-supplied intent field itself.
+ * Same read-only and error-output guarantees as lookup_key.
+ */
+irr_operation_store_status_t irr_operation_store_find_key(
+    irr_operation_store_t *store, const irr_operation_key_t *key,
+    irr_operation_store_entry_t *out_entry);
+
+/**
+ * @brief Find full retained evidence by operation ID, including unkeyed history.
+ *
+ * Scans and strictly validates the complete retained journal even for a cached
+ * result. OK returns the current entry, including terminals evicted from RAM;
+ * NOT_FOUND means absent, ARGUMENT rejects zero ID or NULL pointers. Suspended
+ * readable stores permit this read without granting dispatch authority. Storage
+ * or corrupt evidence fences the store. Output is unchanged on every failure;
+ * policy callbacks validate with apply=false, never restore state here.
+ */
+irr_operation_store_status_t irr_operation_store_find_id(
+    irr_operation_store_t *store, irr_operation_id_t id,
+    irr_operation_store_entry_t *out_entry);
 
 /**
  * @brief Durably record that the executor may issue an irreversible command.

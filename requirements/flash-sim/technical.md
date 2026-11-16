@@ -50,16 +50,22 @@ Storage shall use bounded read/program/erase/sync media ports with atomic host f
 - **Evidence:** —
 - **Deprecated by:** —
 
-### FLS-T-005 — Operation journal + ID allocation + recovery  [priority: M · status: planned] {NEW}
+### FLS-T-005 — Operation journal + ID allocation + recovery  [priority: M · status: implemented] {CHANGED:2026-11-15}
 
 The operation journal shall record ADMIT, DISPATCH_INTENT and terminal states with never-reused operation IDs, request-key retention, a boot-run guard and bounded compaction, so interrupted runs recover as aborted or uncertain with outputs off instead of replaying the remaining dose.
 
+Implementation evidence covers this flash-simulation/host journal contract and its
+portable codecs. It assumes retained validated history and independently supplied
+expected identity; it does not claim resistance to malicious whole-state rollback,
+completion of every GP-11 task, target storage/peripheral integration, or physical
+hydraulic qualification. Clean-close/re-enable remains a separate system contract.
+
 - **Origin:** GP-11
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-15
 - **Trace:** GP-11 · F08
-- **Verify:** GS-19
+- **Verify:** GS-19; test_operation · test_operation_store · test_operation_compact · test_ccu_runtime · test_control_compaction_unit · test_control_compaction · test_host_owner_http
 - **Task:** GP-11
-- **Evidence:** —
+- **Evidence:** test_operation_store · test_operation_compact · test_control_compaction_unit · test_control_compaction · test_host_owner_http; docs/implementing.md (2026-11-15 offline publication, fault/crash matrices and scoped clause audit; host 194/194, sanitizer 190/190, fresh ELF 4/4)
 - **Deprecated by:** —
 
 ### FLS-T-006 — Typed production history + retention budget  [priority: M · status: planned] {NEW}
@@ -144,4 +150,40 @@ Per-zone configuration shall persist in a two-slot region of stable records, wit
 - **Verify:** zone-persist tests
 - **Task:** —
 - **Evidence:** zone-persist tests
+- **Deprecated by:** —
+
+### FLS-T-013 — Fixed-hardware file-media fidelity and namespace  [priority: M · status: planned] {NEW:2026-11-14}
+
+Host media adapters shall reuse the portable C media/record APIs and model SPI NOR, SD, FRAM and MCU flash only where declared by the device capability/fixture. Each medium shall declare capacity, erase/program/block alignment, erased value, overwrite rules, operation timing/fault model and durability boundary. Images shall use isolated run/device namespaces and validated identity/geometry/layout; missing, inaccessible, truncated, oversized and incompatible files shall be distinct outcomes, not all treated as new erased media. No host file shall imply that additional storage hardware exists on a controller.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** 2026-11-14
+- **Trace:** input_documents/system.md §8 items 5,9; input_documents/wc.md storage hardware; FLS-T-001; hal/host/file_media.c; flash-sim/design-context.md
+- **Verify:** Planned acceptance FLS-A02: geometry/alignment/bit-transition limits per medium, absent versus permission-denied file, short/extra bytes, identity/layout mismatch and concurrent isolated runs; invalid image load leaves published state unchanged. Verified adapter milestone: test_file_media (17 cases), test_host_persist_startup; production namespaces and complete profile coverage pending (docs/implementing.md).
+- **Task:** GP-10
+- **Evidence:** —
+- **Deprecated by:** —
+
+### FLS-T-014 — Honest durability barriers and byte-level crash recovery  [priority: M · status: planned] {NEW:2026-11-14}
+
+Host snapshot publication shall distinguish write, flush, file sync, rename, directory durability and readback outcomes; failure at a required barrier shall not be acknowledged as durable. Tests shall independently model target program/erase tears and host image-publication interruption, reopen from persisted bytes with fresh controller objects, and verify last valid commit or explicit safe recovery. Whole-image atomic replacement shall not mask a target torn-record test, and graceful shutdown alone shall not constitute power-loss evidence.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** 2026-11-14
+- **Trace:** input_documents/system.md §8 item 9; FLS-T-002; FLS-T-004; hal/host/file_media.c fsync_parent_dir; docs/STORAGE.md; flash-sim/design-context.md
+- **Verify:** Planned acceptance FLS-A03: fail every required publication barrier and each relevant record write/erase boundary, reopen using only durable bytes, assert no false durable success, no mixed generation and no replay of interrupted watering. Verified adapter milestone: test_file_media (both-adapter required-barrier matrix with reopened bytes); integrated journal/product acknowledgement recovery pending (docs/implementing.md).
+- **Task:** GP-10 / GP-11
+- **Evidence:** —
+- **Deprecated by:** —
+
+### FLS-T-015 — Storage campaign capacity, migration and safety qualification  [priority: M · status: planned] {NEW:2026-11-14}
+
+Storage acceptance shall cover full/removed/read-only media, corrupt metadata/payload, layout/schema incompatibility, counter rollover, repeated recovery/compaction, history gaps and concurrent stale revisions under bounded I/O. Migration/provisioning shall be explicit and never silently format an unknown image. Oracles shall distinguish missing history from zero measurements and shall prove affected operations remain disarmed or terminal/uncertain after interrupted persistence. Host filesystem guarantees shall be reported separately from physical medium guarantees.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/system.md §§5,8; FLS-T-003..007; FLS-T-009..010; SIM-T-013; flash-sim/design-context.md
+- **Verify:** Planned acceptance FLS-A04: isolated CI matrix covering every listed condition with reopened-media and output assertions, bounded wall/virtual deadlines and retained failing images; unsupported hardware durability shall remain an explicit qualification gap.
+- **Task:** GP-10 / GP-36
+- **Evidence:** —
 - **Deprecated by:** —

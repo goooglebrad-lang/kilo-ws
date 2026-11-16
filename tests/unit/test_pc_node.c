@@ -101,17 +101,6 @@ static bool got_expected(void)
     return false;
 }
 
-static bool pc_priming(void)
-{
-    return pc.state == IRR_PC_STATE_PRIMING;
-}
-
-static bool pc_coasting(void)
-{
-    return pc.state == IRR_PC_STATE_COASTING;
-}
-
-
 static void step_pc(uint64_t pulses, bool flow_ok, bool flowing,
                     irr_time_us now)
 {
@@ -177,20 +166,22 @@ static void test_start_status_stop(void)
 
     memset(&start, 0, sizeof(start));
     start.type = IRR_MSG_PC_START;
-    start.u.pc_start.operation_id = 0; /* legacy path */
+    start.u.pc_start.operation_id = 1;
     start.u.pc_start.valve_index = 0;
     start.u.pc_start.volume_ul = 5000u;
     start.u.pc_start.timeout_ms = 1000;
     start.u.pc_start.permit_ms = 1000;
 
     TEST_ASSERT_TRUE(irr_master_send_msg(&master, PC_ADDR, &start));
-    drive_until(pc_priming, 500);
+    expected_type = IRR_MSG_COMMAND_RESULT;
+    drive_until(got_expected, 500);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
     TEST_ASSERT_EQUAL(IRR_PC_STATE_PRIMING, pc.state);
 
     irr_master_send(&master, PC_ADDR, IRR_MSG_PC_STATUS);
     expected_type = IRR_MSG_PC_STATUS_ACK;
     drive_until(got_expected, 500);
-    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_ID_NONE,
+    TEST_ASSERT_EQUAL_UINT64(1,
                              got.u.pc_status_ack.operation_id);
     TEST_ASSERT_EQUAL_UINT8((uint8_t)IRR_PC_STATE_PRIMING, got.u.pc_status_ack.state);
     TEST_ASSERT_EQUAL_UINT8((uint8_t)IRR_PC_FAULT_NONE, got.u.pc_status_ack.fault);
@@ -200,8 +191,14 @@ static void test_start_status_stop(void)
     TEST_ASSERT_EQUAL_UINT8((uint8_t)IRR_VALIDITY_UNKNOWN,
                             got.u.pc_status_ack.dose_validity);
 
-    irr_master_send(&master, PC_ADDR, IRR_MSG_PC_STOP);
-    drive_until(pc_coasting, 500);
+    irr_msg_t stop = {0};
+    stop.type = IRR_MSG_PC_STOP;
+    stop.u.pc_stop.operation_id = 1;
+    TEST_ASSERT_TRUE(irr_master_send_msg(&master, PC_ADDR, &stop));
+    expected_type = IRR_MSG_COMMAND_RESULT;
+    drive_until(got_expected, 500);
+    TEST_ASSERT_EQUAL_UINT8(IRR_MSG_PC_STOP, got.u.command_result.command);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
     TEST_ASSERT_EQUAL(IRR_PC_STATE_COASTING, pc.state);
 }
 
@@ -213,6 +210,11 @@ static void send_start_frame(const irr_msg_t *start)
         beat();
     }
     TEST_ASSERT_EQUAL_UINT32(before + 1, node.rx_frames);
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_COMMAND_RESULT, got.type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_MSG_PC_START, got.u.command_result.command);
+    TEST_ASSERT_EQUAL_UINT64(start->u.pc_start.operation_id,
+                            got.u.command_result.operation_id);
+    got_pending = false;
 }
 
 /* Send a frame and return the node's receipt time (the `now_us` used when the
@@ -225,6 +227,9 @@ static irr_time_us send_msg_frame(const irr_msg_t *msg)
         irr_time_us applied_us = now_us;
         beat();
         if (node.rx_frames > before) {
+            expected_type = IRR_MSG_COMMAND_RESULT;
+            drive_until(got_expected, 500);
+            TEST_ASSERT_EQUAL_UINT8(msg->type, got.u.command_result.command);
             return applied_us;
         }
     }
@@ -672,10 +677,142 @@ static void test_poll_scheduler_requires_exact_operation_and_token(void)
     TEST_ASSERT_FALSE(poll.have_response);
 }
 
+static void assert_command_result(const irr_msg_t *out, irr_msg_type_t command,
+                                  uint64_t operation_id, uint8_t result)
+{
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_COMMAND_RESULT, out->type);
+    TEST_ASSERT_EQUAL_UINT8(command, out->u.command_result.command);
+    TEST_ASSERT_EQUAL_UINT64(operation_id, out->u.command_result.operation_id);
+    TEST_ASSERT_EQUAL_UINT8(result, out->u.command_result.result);
+}
+
+static void test_wire_zero_ids_refused_without_legacy_fallback(void)
+{
+    irr_msg_t msg = {0}, out = {0};
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.volume_ul = 5000;
+    msg.u.pc_start.timeout_ms = 10000;
+    msg.u.pc_start.permit_ms = 10000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 0));
+    assert_command_result(&out, msg.type, 0, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_IDLE, pc.state);
+    TEST_ASSERT_FALSE(pc.order_active);
+
+    /* The direct local legacy helper remains available; wire zero must not
+     * stop or renew even that local operation. */
+    irr_pc_order_t order = {0};
+    order.volume_ul = 5000;
+    order.deadline = 10000000;
+    order.permit_expiry = 5000000;
+    TEST_ASSERT_TRUE(irr_pc_start(&pc, &order, 0));
+    msg.type = IRR_MSG_PC_STOP;
+    msg.u.pc_stop.operation_id = 0;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
+    assert_command_result(&out, msg.type, 0, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+    msg.type = IRR_MSG_PC_RENEW;
+    msg.u.pc_renew.operation_id = 0;
+    msg.u.pc_renew.renewal_seq = 1;
+    msg.u.pc_renew.permit_ms = 10000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
+    assert_command_result(&out, msg.type, 0, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_EQUAL_INT64(5000000, pc.order.permit_expiry);
+}
+
+static void test_pc_command_acceptance_refusal_and_protective_stop(void)
+{
+    irr_msg_t msg = {0}, out = {0};
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.operation_id = 42;
+    msg.u.pc_start.volume_ul = 5000;
+    msg.u.pc_start.timeout_ms = 10000;
+    msg.u.pc_start.permit_ms = 10000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 0));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_INT64(0, pc.prime_started_us);
+    msg.u.pc_start.operation_id = 43;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
+    assert_command_result(&out, msg.type, 43, IRR_COMMAND_RESULT_CONFLICT);
+    msg.type = IRR_MSG_PC_STOP;
+    msg.u.pc_stop.operation_id = 43;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
+    assert_command_result(&out, msg.type, 43, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+    msg.type = IRR_MSG_STOP_ALL;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 200));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, pc.state);
+    TEST_ASSERT_FALSE(pc.stop_verified); /* ACK is not no-flow proof. */
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 300));
+    TEST_ASSERT_EQUAL_INT64(200, pc.coast_started_us);
+    step_pc(0, true, false, 200 + pc.cfg.coast_us);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_FALSE(pc.order_active);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+    msg.type = IRR_MSG_PC_RENEW;
+    msg.u.pc_renew.operation_id = 42;
+    msg.u.pc_renew.renewal_seq = 1;
+    msg.u.pc_renew.permit_ms = 1000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 200 + pc.cfg.coast_us));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+}
+
+static void test_pc_invalid_wire_start_never_enters_core(void)
+{
+    irr_msg_t msg = {0}, out = {0};
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.operation_id = 42;
+    msg.u.pc_start.volume_ul = 5000;
+    msg.u.pc_start.timeout_ms = 10000;
+    msg.u.pc_start.permit_ms = 10000;
+    pc.cfg.ul_per_pulse = 0;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 0));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_FALSE(pc.order_active);
+    pc.cfg.ul_per_pulse = 500;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, IRR_TIME_NEVER - 1));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_FALSE(pc.order_active);
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, -1));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_FALSE(pc.order_active);
+}
+
+static void test_pc_faulted_stop_all_does_not_recover(void)
+{
+    step_pc_wet(0);
+    irr_msg_t msg = {0}, out = {0};
+    msg.type = IRR_MSG_STOP_ALL;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
+    assert_command_result(&out, msg.type, 0, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_WET, pc.fault);
+    TEST_ASSERT_TRUE(pc.hazard_latched);
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.operation_id = 42;
+    msg.u.pc_start.volume_ul = 5000;
+    msg.u.pc_start.timeout_ms = 10000;
+    msg.u.pc_start.permit_ms = 10000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 200));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_FAULT);
+    TEST_ASSERT_FALSE(pc.order_active);
+    msg.u.pc_start.valve_index = IRR_PC_VALVE_INDEX_MAX + 1;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 200));
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_hello_ack_role_pc);
+    RUN_TEST(test_wire_zero_ids_refused_without_legacy_fallback);
+    RUN_TEST(test_pc_command_acceptance_refusal_and_protective_stop);
+    RUN_TEST(test_pc_faulted_stop_all_does_not_recover);
+    RUN_TEST(test_pc_invalid_wire_start_never_enters_core);
     RUN_TEST(test_start_status_stop);
     RUN_TEST(test_status_ack_carries_active_operation_id);
     RUN_TEST(test_status_ack_reports_valid_operation_dose);

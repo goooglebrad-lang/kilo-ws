@@ -7,25 +7,15 @@
 
 #include "controllers/wc/api/wc_api.h"
 #include "sim/api/sim_api.h"
+#include "tests/helpers/shared_owner_fixture.h"
 
 void setUp(void) {}
 void tearDown(void) {}
 
 /* Moisture-enabled config: dry below 50% (target 60%), 5 ml per dose. */
-static void watering_cfg(irr_wc_watering_cfg_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    out->period = 2u; /* IRR_WC_PERIOD_ALLDAY */
-    strcpy(out->start_time, "00:00");
-    out->freq_times = 1;
-    out->freq_per_days = 1;
-    out->portion_ml = 5;
-    out->moisture_enabled = true;
-    out->humidity_target_pct = 60;
-}
-
 static void test_moisture_dose_released(void)
 {
+    TEST_ASSERT_TRUE(irr_test_owner_attach(2));
     irr_wc_watering_status_t st;
     int released = 0;
     int accounted = 0;
@@ -58,7 +48,6 @@ int main(void)
     UNITY_BEGIN();
 
     irr_sim_api_set_fixture_path(fixture);
-    irr_sim_api_set_watering_cfg_source(watering_cfg);
     irr_sim_api_init();
 
     RUN_TEST(test_moisture_dose_released);

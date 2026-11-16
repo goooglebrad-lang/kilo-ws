@@ -347,7 +347,7 @@ static void test_discovery_command_roundtrip(void)
     status.type = IRR_MSG_STATUS_ACK;
     status.u.status_ack.open = true;
     TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&status, buf, sizeof(buf), &len));
-    TEST_ASSERT_EQUAL_INT(6, len); /* version + type + open + CRC24 */
+    TEST_ASSERT_EQUAL_INT(18, len); /* version + type + extended status + CRC24 */
     TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
     TEST_ASSERT_EQUAL_INT(IRR_MSG_STATUS_ACK, out.type);
     TEST_ASSERT_TRUE(out.u.status_ack.open);
@@ -568,10 +568,167 @@ static void test_hello_ack_role_budget(void)
     TEST_ASSERT_EQUAL_UINT8(IRR_DEV_ROLE_VC, out.u.hello_ack.role);
 }
 
+static void repair_crc(uint8_t *buf, size_t len)
+{
+    uint32_t crc = irr_crc24(buf, len - 3);
+    buf[len - 3] = (uint8_t)(crc >> 16);
+    buf[len - 2] = (uint8_t)(crc >> 8);
+    buf[len - 1] = (uint8_t)crc;
+}
+
+static void test_vc_identified_golden_roundtrip(void)
+{
+    const irr_msg_type_t types[] = {IRR_MSG_OPEN, IRR_MSG_CLOSE, IRR_MSG_VC_RENEW};
+    const size_t lengths[] = {29, 13, 21};
+    const uint8_t id[] = {8, 7, 6, 5, 4, 3, 2, 1};
+    for (size_t i = 0; i < 3; ++i) {
+        irr_msg_t msg = {0}, out = {0};
+        msg.type = types[i];
+        if (msg.type == IRR_MSG_OPEN) {
+            msg.u.vc_open.operation_id = 0x0102030405060708ULL;
+            msg.u.vc_open.lease_us = 0x1112131415161718ULL;
+            msg.u.vc_open.max_total_us = 0x2122232425262728ULL;
+        } else if (msg.type == IRR_MSG_CLOSE) {
+            msg.u.vc_close.operation_id = 0x0102030405060708ULL;
+        } else {
+            msg.u.vc_renew.operation_id = 0x0102030405060708ULL;
+            msg.u.vc_renew.renewal_seq = 0x11121314;
+            msg.u.vc_renew.permit_ms = 0x21222324;
+        }
+        uint8_t buf[IRR_CODEC_MAX_SIZE] = {0};
+        size_t len = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+        TEST_ASSERT_EQUAL_UINT(lengths[i], len);
+        TEST_ASSERT_EQUAL_UINT8(IRR_CODEC_VERSION, buf[0]);
+        TEST_ASSERT_EQUAL_UINT8(types[i], buf[1]);
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(id, buf + 2, sizeof(id));
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+        if (msg.type == IRR_MSG_OPEN) {
+            const uint8_t durations[] = {
+                0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
+                0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21};
+            TEST_ASSERT_EQUAL_UINT8_ARRAY(durations, buf + 10, sizeof(durations));
+            TEST_ASSERT_EQUAL_UINT64(msg.u.vc_open.operation_id, out.u.vc_open.operation_id);
+            TEST_ASSERT_EQUAL_UINT64(msg.u.vc_open.lease_us, out.u.vc_open.lease_us);
+            TEST_ASSERT_EQUAL_UINT64(msg.u.vc_open.max_total_us, out.u.vc_open.max_total_us);
+        } else if (msg.type == IRR_MSG_CLOSE) {
+            TEST_ASSERT_EQUAL_UINT64(msg.u.vc_close.operation_id, out.u.vc_close.operation_id);
+        } else {
+            const uint8_t renewal[] = {0x14, 0x13, 0x12, 0x11, 0x24, 0x23, 0x22, 0x21};
+            TEST_ASSERT_EQUAL_UINT8_ARRAY(renewal, buf + 10, sizeof(renewal));
+            TEST_ASSERT_EQUAL_UINT64(msg.u.vc_renew.operation_id, out.u.vc_renew.operation_id);
+            TEST_ASSERT_EQUAL_UINT32(msg.u.vc_renew.renewal_seq, out.u.vc_renew.renewal_seq);
+            TEST_ASSERT_EQUAL_UINT32(msg.u.vc_renew.permit_ms, out.u.vc_renew.permit_ms);
+        }
+    }
+    const irr_msg_type_t legacy[] = {IRR_MSG_OPEN, IRR_MSG_CLOSE};
+    for (size_t i = 0; i < 2; ++i) {
+        uint8_t frame[5] = {IRR_CODEC_VERSION, (uint8_t)legacy[i]};
+        repair_crc(frame, sizeof(frame));
+        irr_msg_t out;
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_SHORT,
+            irr_msg_unpack(frame, sizeof(frame), &out));
+    }
+}
+
+static void test_command_result_and_stop_all_wire_contract(void)
+{
+    irr_msg_t msg = {0}, out = {0};
+    uint8_t buf[IRR_CODEC_MAX_SIZE] = {0};
+    size_t len = 0;
+    msg.type = IRR_MSG_COMMAND_RESULT;
+    msg.u.command_result.command = IRR_MSG_OPEN;
+    msg.u.command_result.operation_id = 0x0102030405060708ULL;
+    for (uint8_t result = 0; result <= IRR_COMMAND_RESULT_FAULT; ++result) {
+        msg.u.command_result.result = result;
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+        TEST_ASSERT_EQUAL_UINT(15, len);
+        const uint8_t golden[] = {2, 16, 4, 8, 7, 6, 5, 4, 3, 2, 1};
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(golden, buf, sizeof(golden));
+        TEST_ASSERT_EQUAL_UINT8(result, buf[11]);
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+        TEST_ASSERT_EQUAL_UINT8(IRR_MSG_OPEN, out.u.command_result.command);
+        TEST_ASSERT_EQUAL_UINT64(msg.u.command_result.operation_id, out.u.command_result.operation_id);
+        TEST_ASSERT_EQUAL_UINT8(result, out.u.command_result.result);
+    }
+    buf[11] = IRR_COMMAND_RESULT_FAULT + 1;
+    repair_crc(buf, len);
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_unpack(buf, len, &out));
+    msg.u.command_result.result = IRR_COMMAND_RESULT_FAULT + 1;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    msg.u.command_result.result = IRR_COMMAND_RESULT_APPLIED;
+    msg.u.command_result.command = IRR_MSG_STATUS;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    msg.u.command_result.command = IRR_MSG_OPEN;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    buf[2] = 255;
+    repair_crc(buf, len);
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_unpack(buf, len, &out));
+
+    msg.type = IRR_MSG_STOP_ALL;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    TEST_ASSERT_EQUAL_UINT(5, len);
+    TEST_ASSERT_EQUAL_UINT8(17, buf[1]);
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_STOP_ALL, out.type);
+    buf[len] = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_TRAILING, irr_msg_unpack(buf, len + 1, &out));
+    for (int type = 0; type < IRR_MSG_COUNT; ++type) {
+        TEST_ASSERT_TRUE(irr_msg_packed_size((irr_msg_type_t)type) <= IRR_CODEC_MAX_SIZE);
+    }
+}
+
+static void test_vc_status_golden_and_malformed_bounds(void)
+{
+    irr_msg_t msg = {0}, out = {0};
+    msg.type = IRR_MSG_STATUS_ACK;
+    msg.u.status_ack.operation_id = 0x0102030405060708ULL;
+    msg.u.status_ack.electrical_state = 2;
+    msg.u.status_ack.fault = 0;
+    msg.u.status_ack.lease_active = true;
+    msg.u.status_ack.open = true;
+    msg.u.status_ack.position_validity = IRR_VALIDITY_UNKNOWN;
+    uint8_t buf[IRR_CODEC_MAX_SIZE] = {0};
+    size_t len = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    TEST_ASSERT_EQUAL_UINT(18, len);
+    const uint8_t golden[] = {2, 7, 8, 7, 6, 5, 4, 3, 2, 1, 2, 0, 1, 1, 4};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(golden, buf, sizeof(golden));
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_unpack(buf, len, &out));
+    TEST_ASSERT_EQUAL_UINT64(msg.u.status_ack.operation_id, out.u.status_ack.operation_id);
+    TEST_ASSERT_EQUAL_UINT8(2, out.u.status_ack.electrical_state);
+    TEST_ASSERT_EQUAL_UINT8(0, out.u.status_ack.fault);
+    TEST_ASSERT_TRUE(out.u.status_ack.lease_active);
+    TEST_ASSERT_TRUE(out.u.status_ack.open);
+    TEST_ASSERT_EQUAL_UINT8(IRR_VALIDITY_UNKNOWN, out.u.status_ack.position_validity);
+    const size_t offsets[] = {10, 11, 12, 13, 14};
+    const uint8_t invalid[] = {6, 4, 2, 2, 5};
+    for (size_t i = 0; i < 5; ++i) {
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_OK, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+        buf[offsets[i]] = invalid[i];
+        repair_crc(buf, len);
+        TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_unpack(buf, len, &out));
+    }
+    msg.u.status_ack.electrical_state = 6;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    msg.u.status_ack.electrical_state = 2;
+    msg.u.status_ack.fault = 4;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    msg.u.status_ack.fault = 0;
+    msg.u.status_ack.position_validity = 5;
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_INVALID, irr_msg_pack(&msg, buf, sizeof(buf), &len));
+    uint8_t legacy[6] = {2, IRR_MSG_STATUS_ACK, 1};
+    repair_crc(legacy, sizeof(legacy));
+    TEST_ASSERT_EQUAL_INT(IRR_CODEC_ERR_SHORT, irr_msg_unpack(legacy, sizeof(legacy), &out));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_ping_roundtrip);
+    RUN_TEST(test_vc_identified_golden_roundtrip);
+    RUN_TEST(test_command_result_and_stop_all_wire_contract);
+    RUN_TEST(test_vc_status_golden_and_malformed_bounds);
     RUN_TEST(test_telemetry_roundtrip);
     RUN_TEST(test_pc_start_v2_roundtrip);
     RUN_TEST(test_pc_stop_v2_roundtrip);

@@ -50,11 +50,11 @@ void irr_sd_file_media_init(irr_sd_file_media_t *fm, irr_media_t *media,
  * @brief Load the backing file into @c media->backing.
  *
  * Reads exactly @c media->size bytes through a temporary buffer and publishes
- * them only after a complete read, so a short or unreadable file never
- * partially overwrites the live backing.
+ * them only after an exact-length read and successful close, so a short,
+ * oversized or unreadable file never partially overwrites the live backing.
  *
  * @param fm  File-media binding initialized with irr_sd_file_media_init().
- * @return    0 on success, 1 when no file exists (backing left erased), -1 on
+ * @return    0 on success, 1 on ENOENT (backing left as-is), -1 on
  *            I/O/size error or invalid argument.
  */
 int irr_sd_file_media_load(irr_sd_file_media_t *fm);
@@ -62,11 +62,14 @@ int irr_sd_file_media_load(irr_sd_file_media_t *fm);
 /**
  * @brief Save @c media->backing to the backing file.
  *
- * Writes a sibling temporary file, flushes it, renames it over the target and
- * syncs the parent directory, so a crash never leaves a truncated live image.
+ * Uses the file_media whole-image protocol: unique sibling temporary file,
+ * flush, file fsync, close, rename, and required parent open/fsync/close.
+ * Failure after rename may leave the new image visible and does not imply
+ * rollback. This is not evidence of physical SD power-loss durability.
  *
  * @param fm  File-media binding initialized with irr_sd_file_media_init().
- * @return    0 on success, -1 on I/O/size error or invalid argument.
+ * @return    0 on success, -1 on I/O/size error or invalid argument. Requires a
+ *            nonempty path and nonzero, array-backed media.
  */
 int irr_sd_file_media_save(irr_sd_file_media_t *fm);
 

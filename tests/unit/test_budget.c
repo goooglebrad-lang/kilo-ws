@@ -281,9 +281,55 @@ static void test_excess_over_inventory_keeps_other_reservations(void)
     TEST_ASSERT_EQUAL(IRR_BUDGET_OK, irr_budget_cancel(&budget, 2u));
 }
 
+static void test_staged_reservation_never_mutates_live_ledger_on_refusal(void)
+{
+    fill();
+    irr_budget_t before = budget;
+    irr_budget_t candidate = budget;
+    TEST_ASSERT_EQUAL(IRR_BUDGET_OK, irr_budget_advance(&candidate, 1000));
+    TEST_ASSERT_EQUAL(IRR_BUDGET_WATER,
+        irr_budget_reserve(&candidate, 7u, 1u, 9001u, 10000u, 0));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &budget, sizeof(budget));
+    TEST_ASSERT_EQUAL_UINT64(0u, candidate.high_water_id);
+    TEST_ASSERT_EQUAL(IRR_BUDGET_OK,
+        irr_budget_reserve(&candidate, 7u, 1u, 100u, 10000u, 0));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &budget, sizeof(budget));
+    budget = candidate; /* owner publishes only after its durable ADMIT barrier */
+    TEST_ASSERT_EQUAL_UINT64(7u, budget.high_water_id);
+    TEST_ASSERT_EQUAL_UINT64(8900u, irr_budget_spendable(&budget));
+    TEST_ASSERT_EQUAL(IRR_BUDGET_OK, irr_budget_cancel(&budget, 7u));
+    TEST_ASSERT_EQUAL_UINT64(7u, budget.high_water_id);
+}
+
+static void test_repeated_rebase_preserves_mixed_sixteen_slot_accounting(void)
+{
+    fill();
+    for (unsigned i = 1u; i <= IRR_BUDGET_SLOTS; ++i) reserve(i, i, 1u);
+    for (unsigned i = 1u; i <= 8u; ++i) settle(i, 2u, 0u);
+    for (unsigned boot = 0; boot < 3u; ++boot) {
+        TEST_ASSERT_EQUAL(IRR_BUDGET_OK, irr_budget_rebase(&budget, 0));
+        TEST_ASSERT_EQUAL_UINT64(16u, budget.high_water_id);
+        TEST_ASSERT_EQUAL_UINT64(16u, budget.lifetime_consumed_ul);
+        TEST_ASSERT_EQUAL_UINT64(9984u, budget.available_ul);
+        TEST_ASSERT_EQUAL_UINT64(8976u, irr_budget_spendable(&budget));
+        TEST_ASSERT_EQUAL(IRR_BUDGET_FULL,
+            irr_budget_reserve(&budget, 17u, 17u, 1u, 1000u, 0));
+        unsigned terminal = 0u, live = 0u;
+        for (unsigned i = 0; i < IRR_BUDGET_SLOTS; ++i) {
+            TEST_ASSERT_NOT_EQUAL_UINT64(0u, budget.entries[i].id);
+            if (budget.entries[i].terminal) terminal++;
+            else live++;
+        }
+        TEST_ASSERT_EQUAL_UINT32(8u, terminal);
+        TEST_ASSERT_EQUAL_UINT32(8u, live);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_staged_reservation_never_mutates_live_ledger_on_refusal);
+    RUN_TEST(test_repeated_rebase_preserves_mixed_sixteen_slot_accounting);
     RUN_TEST(test_unknown_initial_tank_and_validation);
     RUN_TEST(test_live_reservations_share_tank_and_caps);
     RUN_TEST(test_only_never_dispatched_can_be_refunded);

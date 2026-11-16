@@ -59,6 +59,10 @@ typedef void (*MoistureSampleFn)(void *ctx, uint32_t sensor_serial,
  * @brief One plan entry for an irrigation destination.
  */
 struct WateringEntry {
+    irr_zone_id_t zone_id = IRR_ZONE_ID_NONE; /**< stable typed owner identity */
+    uint32_t config_revision = 0; /**< revision carried into admission */
+    irr_network_type_t network = IRR_NETWORK_PYRAMID; /**< commissioned shape */
+    uint64_t volume_limit_ul = UINT64_MAX; /**< configured request ceiling */
     int destination = -1;        /**< destination index */
     uint32_t vc_serial = 0;      /**< destination VC serial, 0 for a VC-less line */
     uint32_t pc_serial = 0;      /**< PC serial */
@@ -89,6 +93,17 @@ public:
     /** @brief Maximum number of plan entries. */
     static constexpr size_t kMaxEntries = 36;
 
+    /* Validation-only maintenance context; entries are normalized projections.
+     * Callback treats ctx as const, rejects apply=true and count > kMaxEntries,
+     * and never restores runtime authority or expires retained evidence. */
+    struct PolicyValidationWorkspace {
+        uint32_t count = 0;
+        WateringEntry entries[kMaxEntries]{};
+    };
+    static irr_operation_store_policy_fn policyValidationCodec() noexcept;
+    static bool checkpointPolicyValid(const irr_operation_store_t &store,
+                                     const PolicyValidationWorkspace &workspace);
+
     /**
      * @brief Construct a loop over the given coordinators.
      *
@@ -109,6 +124,13 @@ public:
      *           invalid.
      */
     bool addEntry(const WateringEntry &e);
+
+    /* Owner transaction: prepare is side-effect-free, publication cannot fail.
+     * A null entry prepares deletion. The owner serializes prepare/commit/apply. */
+    bool prepareConfiguration(irr_zone_id_t id, const WateringEntry *entry,
+                              irr_time_us now_us);
+    void applyPreparedConfiguration();
+    void discardPreparedConfiguration() { prepared_ = false; }
 
     /**
      * @brief Maintain admitted moisture work independently of calendar
@@ -241,6 +263,12 @@ public:
      * @return       true when the index selects a moisture-enabled entry.
      */
     bool moistureState(size_t index, irr_moisture_t &out) const;
+    /* Same-journal policy codec and replay, serialized by the runtime owner. */
+    static bool policyRecord(void *ctx, const uint8_t *bytes, uint8_t len, bool apply);
+    bool policyReady() const { return policy_ready_; }
+    bool flushCleanPolicy(irr_time_us now_us, uint8_t digest[32]);
+    bool retainedPolicyDigest(uint8_t digest[32]) const;
+    bool pendingPolicy() const;
     /* Suspend suggestions/admissions without discarding policy evidence or
      * interrupting active monotonic stop/isolation and pending-result tracking. */
     /**
@@ -259,15 +287,28 @@ public:
     bool automaticAdmissionEnabled() const { return automatic_admission_enabled_; }
 
 private:
+    friend class CcuRuntime;
+    bool recoverPolicy(irr_time_us now_us);
+    bool configuration_managed_ = false;
+    bool configuration_authority_ready_ = false;
+    bool policy_ready_ = true;
+    irr_time_us policy_recovery_now_ = 0;
     /**
      * @brief Per-entry runtime state paired with a WateringEntry.
      */
     struct EntryState {
-        irr_scheduler_t scheduler; /**< recurrence scheduler state */
-        irr_moisture_t moisture;   /**< moisture policy state */
+        irr_scheduler_t scheduler{}; /**< recurrence scheduler state */
+        irr_moisture_t moisture{};   /**< moisture policy state */
         irr_operation_id_t moisture_pending = IRR_OPERATION_ID_NONE; /**< admitted moisture operation */
         bool moisture_terminal_observed = false; /**< terminal Done seen for pending work */
+        bool evaluated = false; /**< structural edits must not reset policy history */
     };
+    bool persistPolicy(size_t index, const EntryState &state);
+    static bool restorePolicy(const WateringEntry &entry, const uint8_t *bytes,
+                              irr_time_us now_us, EntryState &state);
+    static bool validatePolicy(void *ctx, const uint8_t *bytes, uint8_t len, bool apply);
+    static bool admissionPolicy(void *ctx, const DeliveryRequest &request,
+                               irr_time_us now_us, uint64_t &reserved_ul);
 
     /**
      * @brief Build a delivery request for an entry and enqueue it.
@@ -296,6 +337,13 @@ private:
     uint32_t schedules_claimed_ = 0; /**< schedule occurrences claimed */
     uint32_t doses_released_ = 0;  /**< moisture doses released */
     bool automatic_admission_enabled_ = true; /**< automatic admission gate */
+    bool clean_frozen_ = false;
+    uint8_t retained_policy_[kMaxEntries][80]{};
+    WateringEntry prepared_entry_{};
+    EntryState prepared_state_{};
+    size_t prepared_index_ = 0;
+    bool prepared_ = false;
+    bool prepared_delete_ = false;
 };
 
 } // namespace wc

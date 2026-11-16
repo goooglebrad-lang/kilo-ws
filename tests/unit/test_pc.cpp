@@ -5,6 +5,8 @@
 
 extern "C" {
 #include "controllers/pc/pc_controller.h"
+#include "controllers/pc/pc_target_inputs.h"
+#include "controllers/pc/pc_node.h"
 }
 
 #include "sim/world/system.h"
@@ -1392,9 +1394,73 @@ static void test_start_rejects_lockouts_in_any_state(void)
     TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &o, 71u, 0));
 }
 
+static void test_uncommissioned_calibration_rejects_start_and_renew(void)
+{
+    irr_pc_t pc;
+    irr_pc_config_t config = cfg();
+    config.ul_per_pulse = 0;
+    irr_pc_init(&pc, &config);
+    irr_pc_order_t order = {0, 5000, 100000000, 100000000};
+    TEST_ASSERT_FALSE(irr_pc_start(&pc, &order, 0));
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &order, 1, 0));
+    TEST_ASSERT_FALSE(pc.order_active);
+    TEST_ASSERT_EQUAL_UINT64(0, pc.last_operation_id);
+
+    irr_pc_init(&pc, nullptr);
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 1, 0));
+    pc.cfg.ul_per_pulse = 0; /* Lost calibration cannot extend authority. */
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 1, 1, 1000000, 1000));
+    TEST_ASSERT_FALSE(pc.renewal_seq_seen);
+    TEST_ASSERT_EQUAL_INT64(order.permit_expiry, pc.order.permit_expiry);
+}
+
+static void test_target_missing_drivers_never_claim_valid_or_isolated(void)
+{
+    irr_pc_inputs_t in;
+    irr_pc_target_fill_inputs(&in, 987654321);
+    const irr_telemetry_t *channels[] = {
+        &in.pressure_in_pa, &in.pressure_out_pa, &in.tank_level,
+        &in.flow_lps, &in.main_pump_current_ma, &in.reserve_pump_current_ma
+    };
+    for (const auto *channel : channels) {
+        TEST_ASSERT_EQUAL_INT(IRR_QUALITY_UNSUPPORTED, channel->quality);
+        TEST_ASSERT_EQUAL_INT64(0, channel->timestamp_us);
+    }
+    TEST_ASSERT_EQUAL_INT64(987654321, in.now_us);
+    TEST_ASSERT_FALSE(in.flow_sensor_ok);
+    TEST_ASSERT_FALSE(in.isolation_available);
+    TEST_ASSERT_FALSE(in.isolation_verified);
+    TEST_ASSERT_EQUAL_INT(0, in.tank_level.value);
+
+    irr_pc_config_t config = cfg();
+    config.ul_per_pulse = 0;
+    irr_pc_t pc;
+    irr_pc_init(&pc, &config);
+    irr_pc_outputs_t output;
+    irr_pc_step(&pc, &in, &output);
+    TEST_ASSERT_FALSE(output.pump_on);
+    TEST_ASSERT_FALSE(output.valve_open);
+    TEST_ASSERT_FALSE(output.stop_verified);
+    uint64_t dose = 0;
+    TEST_ASSERT_NOT_EQUAL(IRR_VALIDITY_VALID, irr_pc_measured_dose(&pc, &dose));
+
+    irr_pc_node_ctx_t node = {};
+    node.core = &pc;
+    irr_msg_t request = {}, response = {};
+    request.type = IRR_MSG_TELEMETRY;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&node, &request, &response, in.now_us));
+    TEST_ASSERT_NOT_EQUAL(IRR_QUALITY_VALID, response.u.telemetry.quality);
+    request.type = IRR_MSG_PC_STATUS;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&node, &request, &response, in.now_us));
+    TEST_ASSERT_NOT_EQUAL(IRR_VALIDITY_VALID, response.u.pc_status_ack.dose_validity);
+    TEST_ASSERT_FALSE(response.u.pc_status_ack.dose_complete);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_uncommissioned_calibration_rejects_start_and_renew);
+    RUN_TEST(test_target_missing_drivers_never_claim_valid_or_isolated);
     RUN_TEST(test_normal_bringup_completes);
     RUN_TEST(test_terminal_stop_fences_restart);
     RUN_TEST(test_renewal_at_expiry_rejected);

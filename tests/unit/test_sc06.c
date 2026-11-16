@@ -3,6 +3,9 @@
 
 #include <string.h>
 
+#include "hal/mcu/codec_exercise.h"
+#include "hal/mcu/link_exercise.h"
+#include "hal/mcu/node_exercise.h"
 #include "shared/comm/discovery.h"
 #include "shared/comm/link.h"
 #include "shared/comm/transport.h"
@@ -10,6 +13,13 @@
 
 void setUp(void) {}
 void tearDown(void) {}
+
+static void test_mcu_wire_exercises(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, irr_codec_selfcheck());
+    TEST_ASSERT_EQUAL_INT(0, irr_link_selfcheck());
+    TEST_ASSERT_EQUAL_INT(0, irr_node_runtime_selfcheck());
+}
 
 static void build_ping_frame(irr_link_frame_t *f, uint8_t dst, uint8_t src,
                              uint16_t session, uint16_t seq)
@@ -351,6 +361,7 @@ static void test_sc12_pwr1_absent(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_mcu_wire_exercises);
     RUN_TEST(test_sc01_drop_ack);
     RUN_TEST(test_sc02_corrupt_frame);
     RUN_TEST(test_sc03_truncate_resync);

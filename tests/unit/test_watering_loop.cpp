@@ -2,9 +2,8 @@
 #include "unity.h"
 #include <cstring>
 
-#include <cstring>
-
 #include "controllers/wc/ccu/watering_loop.h"
+#include "controllers/wc/ccu/ccu_runtime.h"
 
 extern "C" {
 #include "controllers/pc/pc_controller.h"
@@ -642,11 +641,12 @@ static void test_policy_window_close_is_preserved_in_durable_admission(void)
         irr_media_init(&media, IRR_MEDIA_FRAM, backing, sizeof(backing), 1u);
         irr_operation_store_t store;
         irr_operation_store_init(&store, &media, 0u, sizeof(backing));
-        (void)irr_operation_store_recover(&store);
         CommissioningCoordinator c;
         DeviceSupervisor s(c);
         WateringCoordinator w(c, s);
         WateringLoop loop(c, s, w);
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        (void)irr_operation_store_recover(&store);
         w.attachOperationStore(&store);
         commission(c, s);
         TEST_ASSERT_TRUE(loop.manualDeliver(0, 1, 2, 0, 5000, 10000000, 3000000, 0));
@@ -729,6 +729,31 @@ static void test_schedule_preview_tracks_the_execution_claim_without_mutation(vo
     e.moisture_enabled = true;
     TEST_ASSERT_TRUE(gate.addEntry(e));
     TEST_ASSERT_FALSE(gate.nextScheduledOccurrence(0, epoch_at(6, 0), &occurrence, &close));
+}
+
+static void test_schedule_preview_pending_scan_is_read_only_and_resumes_on_tick(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c,s);
+    WateringLoop loop(c,s,w); commission(c,s);
+    auto e=moisture_entry_with_window(); e.moisture_enabled=false;
+    TEST_ASSERT_TRUE(loop.addEntry(e));
+    Feedback fb;
+    const int64_t start=epoch_at(5,59);
+    const int64_t later=start+static_cast<int64_t>(IRR_SCHEDULER_SCAN_DAYS_PER_ADVANCE+10)*86400;
+    (void)loop.step(0,start,fb,nullptr,nullptr);
+    (void)loop.step(10,later,fb,nullptr,nullptr);
+    unsigned char before[sizeof(loop)]; std::memcpy(before,&loop,sizeof(loop));
+    int64_t occurrence=-7,close=-8;
+    for(unsigned i=0;i<3;++i) {
+        TEST_ASSERT_FALSE(loop.nextScheduledOccurrence(0,later,&occurrence,&close));
+        TEST_ASSERT_EQUAL_INT64(-7,occurrence); TEST_ASSERT_EQUAL_INT64(-8,close);
+    }
+    TEST_ASSERT_EQUAL_MEMORY(before,&loop,sizeof(loop));
+    TEST_ASSERT_EQUAL_UINT32(0,loop.schedulesClaimed());
+    (void)loop.step(20,later,fb,nullptr,nullptr);
+    TEST_ASSERT_TRUE(loop.nextScheduledOccurrence(0,later,&occurrence,&close));
+    TEST_ASSERT_EQUAL_INT64(later+60,occurrence);
+    TEST_ASSERT_EQUAL_INT64(occurrence+1800,close);
 }
 
 static void test_invalid_selected_recurrence_is_not_installed(void)
@@ -946,9 +971,334 @@ static void test_terminal_observation_survives_an_invalid_time_step(void)
     }
 }
 
+static void test_prepared_dose_edit_preserves_claim_and_unrelated_entry(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    auto e = moisture_entry_with_window();
+    e.zone_id = 42; e.moisture_enabled = false; e.moisture_sensor_serial = 0;
+    TEST_ASSERT_TRUE(loop.addEntry(e));
+    Harness h; h.init(); h.pc_target_ul = 5000; h.pc_deadline = 10000000; h.pc_permit = 3000000;
+    drive_loop(loop, w, h, epoch_at(6, 0), nullptr, nullptr, 100);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Done, (int)w.phase());
+    TEST_ASSERT_EQUAL_UINT32(1, loop.schedulesClaimed());
+    (void)w.step(100000, h.feedback(100000));
+    e.volume_ul = 7000;
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(42, &e, 100000));
+    TEST_ASSERT_EQUAL_UINT64(5000, loop.entry(0).volume_ul); /* not yet effective */
+    loop.applyPreparedConfiguration();
+    TEST_ASSERT_EQUAL_UINT64(7000, loop.entry(0).volume_ul);
+    int64_t occurrence;
+    TEST_ASSERT_TRUE(loop.nextScheduledOccurrence(0, epoch_at(6, 0), &occurrence, nullptr));
+    TEST_ASSERT_TRUE(occurrence > epoch_at(6, 0));
+    auto other = e; other.zone_id = 43; other.destination = 1;
+    other.schedule_enabled = false;
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(43, &other, 100000));
+    loop.applyPreparedConfiguration();
+    TEST_ASSERT_EQUAL_UINT32(2, loop.entryCount());
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(43, nullptr, 100000));
+    loop.applyPreparedConfiguration();
+    TEST_ASSERT_EQUAL_UINT32(1, loop.entryCount());
+    TEST_ASSERT_EQUAL_UINT32(1, loop.schedulesClaimed());
+    TEST_ASSERT_EQUAL_UINT64(5000, loop.accounted(0));
+    TEST_ASSERT_TRUE(loop.nextScheduledOccurrence(0, epoch_at(6, 0), &occurrence, nullptr));
+    TEST_ASSERT_TRUE(occurrence > epoch_at(6, 0));
+    e.schedule.minute = 1;
+    TEST_ASSERT_FALSE(loop.prepareConfiguration(42, &e, 100000));
+    TEST_ASSERT_EQUAL_INT(0, loop.entry(0).schedule.minute);
+}
+
+static void test_prepared_moisture_edit_retains_soak_budget_and_suspension(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    auto e = moisture_entry_with_window(); e.zone_id = 42;
+    TEST_ASSERT_TRUE(loop.addEntry(e));
+    Harness h; h.init(); h.pc_target_ul = 5000; h.pc_deadline = 10000000; h.pc_permit = 3000000;
+    irr_telemetry_t sample{}; sample.value = 100; sample.quality = IRR_QUALITY_VALID;
+    drive_loop(loop, w, h, epoch_at(6, 0), test_moisture_fn, &sample, 100);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Done, (int)w.phase());
+    loop.trackPending(100000);
+    (void)w.step(100000, h.feedback(100000));
+    irr_moisture_t before, after;
+    TEST_ASSERT_TRUE(loop.moistureState(0, before));
+    loop.setAutomaticAdmissionEnabled(false);
+    e.volume_ul = 6000; e.moisture.dose_ul = 6000; e.moisture.soak_minutes = 1;
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(42, &e, 100000));
+    loop.applyPreparedConfiguration();
+    TEST_ASSERT_FALSE(loop.automaticAdmissionEnabled());
+    TEST_ASSERT_TRUE(loop.moistureState(0, after));
+    TEST_ASSERT_EQUAL_UINT64(before.reserved_ul, after.reserved_ul);
+    TEST_ASSERT_EQUAL_UINT64(before.campaign_ul, after.campaign_ul);
+    TEST_ASSERT_EQUAL_UINT32(before.campaign_doses, after.campaign_doses);
+    TEST_ASSERT_EQUAL_INT64(before.soak_duration_us, after.soak_duration_us);
+    TEST_ASSERT_EQUAL_INT(before.state, after.state);
+    TEST_ASSERT_EQUAL_UINT32(1, loop.dosesReleased());
+    e.moisture_enabled = false;
+    TEST_ASSERT_FALSE(loop.prepareConfiguration(42, &e, 100000));
+    TEST_ASSERT_FALSE(loop.prepareConfiguration(42, nullptr, 100000));
+}
+
+static void test_prepared_moisture_edit_does_not_clear_target_latch(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    auto e = moisture_entry_with_window(); e.zone_id = 42;
+    TEST_ASSERT_TRUE(loop.addEntry(e));
+    irr_telemetry_t sample{}; sample.value = 900; sample.quality = IRR_QUALITY_VALID;
+    Feedback fb;
+    loop.step(0, epoch_at(6, 0), fb, test_moisture_fn, &sample);
+    irr_moisture_t state;
+    TEST_ASSERT_TRUE(loop.moistureState(0, state));
+    TEST_ASSERT_EQUAL_INT(IRR_MOISTURE_TARGET_REACHED, state.state);
+    e.volume_ul = 6000; e.moisture.dose_ul = 6000;
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(42, &e, 1000));
+    loop.applyPreparedConfiguration();
+    TEST_ASSERT_TRUE(loop.moistureState(0, state));
+    TEST_ASSERT_EQUAL_INT(IRR_MOISTURE_TARGET_REACHED, state.state);
+    e.moisture_sensor_serial = 99;
+    TEST_ASSERT_FALSE(loop.prepareConfiguration(42, &e, 1000));
+    TEST_ASSERT_EQUAL_UINT32(1, loop.entry(0).moisture_sensor_serial);
+}
+
+static void test_prepared_volume_ceiling_blocks_actual_request(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    auto e = moisture_entry_with_window(); e.zone_id = 42;
+    e.volume_limit_ul = 4000;
+    TEST_ASSERT_FALSE(loop.prepareConfiguration(42, &e, 0));
+    e.volume_limit_ul = 5000;
+    e.moisture.dose_ul = 6000;
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(42, &e, 0));
+    loop.discardPreparedConfiguration();
+    TEST_ASSERT_EQUAL_UINT32(0, loop.entryCount());
+    TEST_ASSERT_TRUE(loop.prepareConfiguration(42, &e, 0));
+    loop.applyPreparedConfiguration();
+    TEST_ASSERT_EQUAL_UINT32(1, loop.entryCount());
+    irr_telemetry_t sample{}; sample.value = 100; sample.quality = IRR_QUALITY_VALID;
+    Feedback fb;
+    loop.step(0, epoch_at(6, 0), fb, test_moisture_fn, &sample);
+    TEST_ASSERT_EQUAL_UINT32(0, loop.dosesReleased());
+    TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+    TEST_ASSERT_FALSE(w.active());
+}
+
+static void fixture_policy_number(uint8_t *out, uint64_t value, unsigned length)
+{
+    for (unsigned i = 0; i < length; ++i) out[i] = uint8_t(value >> (8 * i));
+}
+
+static void test_offline_policy_codec_is_configuration_aware_and_read_only(void)
+{
+    WateringLoop::PolicyValidationWorkspace workspace{};
+    workspace.count = 1;
+    auto &entry = workspace.entries[0];
+    entry.zone_id = 1;
+    entry.schedule_enabled = true;
+    uint8_t bytes[80]{};
+    bytes[0] = 1; bytes[1] = 1;
+    fixture_policy_number(bytes + 2, 1, 8);
+    std::memset(bytes + 10, 0xff, 24); // no claimed/scanned/pending occurrence
+    auto codec = WateringLoop::policyValidationCodec();
+    uint8_t original[sizeof(workspace)];
+    std::memcpy(original, &workspace, sizeof(workspace));
+    TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
+    TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
+    TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), true));
+    TEST_ASSERT_EQUAL_MEMORY(original, &workspace, sizeof(workspace));
+    bytes[1] = 3; // a valid old moisture mode must not be hidden by a later policy
+    TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), false));
+    bytes[1] = 1;
+    TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
+    fixture_policy_number(bytes + 2, 99, 8); // deleted-zone evidence remains retained
+    TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
+    bytes[0] = 2;
+    TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), false));
+    TEST_ASSERT_EQUAL_MEMORY(original, &workspace, sizeof(workspace));
+    workspace.count = WateringLoop::kMaxEntries + 1;
+    bytes[0] = 1;
+    TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), false));
+}
+
+static void test_offline_policy_codec_validates_moisture_restoration(void)
+{
+    WateringLoop::PolicyValidationWorkspace workspace{};
+    workspace.count = 1;
+    auto &entry = workspace.entries[0];
+    entry.zone_id = 1; entry.schedule_enabled = true; entry.moisture_enabled = true;
+    entry.moisture = {10, 100, 200, 600, 1, 1000000, 1000, 100, 10};
+    uint8_t bytes[80]{};
+    bytes[0] = 1; bytes[1] = 3;
+    fixture_policy_number(bytes + 2, 1, 8);
+    std::memset(bytes + 10, 0xff, 24);
+    fixture_policy_number(bytes + 38, 10, 8);
+    fixture_policy_number(bytes + 46, 1, 4);
+    fixture_policy_number(bytes + 50, 10, 8);
+    fixture_policy_number(bytes + 58, 1, 4);
+    bytes[62] = IRR_MOISTURE_AWAITING_SOAK;
+    fixture_policy_number(bytes + 63, 60000000, 8);
+    fixture_policy_number(bytes + 71, 1000, 8);
+    auto codec = WateringLoop::policyValidationCodec();
+    TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
+    entry.moisture.daily_cap_ul = 0;
+    TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), false));
+}
+
+static void test_pure_configuration_projection_uses_explicit_registry(void)
+{
+    CommissioningCoordinator registry;
+    TEST_ASSERT_TRUE(registry.addDevice(100, DeviceRole::Pc, 2));
+    TEST_ASSERT_TRUE(registry.addDevice(1, DeviceRole::Vc, 1));
+    TEST_ASSERT_TRUE(registry.bindDestination(1, 0));
+    TEST_ASSERT_TRUE(registry.bindZone(1, 0, 100, 1, 0));
+    irr_config_zone_t zone{};
+    zone.id = 1; zone.pc_serial = 100; zone.vc_serial = 1; zone.soil_serial = 1;
+    zone.network = IRR_NETWORK_TRUNK; zone.plant_count = 4;
+    zone.policy = IRR_CONFIG_SCHEDULE; zone.basis = IRR_CONFIG_PER_PLANT;
+    zone.dose_ul = 50000; zone.volume_limit_ul = 1000000; zone.max_runtime_us = 60000000;
+    WateringEntry entry{};
+    TEST_ASSERT_TRUE(CcuRuntime::projectConfiguration(zone, 2, registry, entry));
+    TEST_ASSERT_EQUAL_UINT64(200000, entry.volume_ul);
+    TEST_ASSERT_EQUAL_UINT32(2, entry.config_revision);
+    TEST_ASSERT_FALSE(registry.find(100)->armed);
+    TEST_ASSERT_FALSE(registry.find(1)->armed);
+    TEST_ASSERT_FALSE(CcuRuntime::projectConfiguration(zone, uint64_t(UINT32_MAX) + 1, registry, entry));
+    zone.dose_ul = UINT64_MAX;
+    TEST_ASSERT_FALSE(CcuRuntime::projectConfiguration(zone, 2, registry, entry));
+    zone.dose_ul = 50000; zone.pc_serial = 101;
+    TEST_ASSERT_FALSE(CcuRuntime::projectConfiguration(zone, 2, registry, entry));
+}
+
+static void test_clean_policy_flush_restores_caps_and_soak_from_media_bytes(void)
+{
+    uint8_t image[4096], digest[32];
+    memset(image, 0xff, sizeof(image));
+    const auto entry = [] {
+        auto e = moisture_entry_with_window();
+        e.zone_id = 42;
+        e.schedule_enabled = false;
+        return e;
+    }();
+    irr_moisture_t before{};
+    {
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        TEST_ASSERT_TRUE(loop.addEntry(entry));
+        Harness h; h.init(); h.pc_target_ul = 5000;
+        h.pc_deadline = 10000000; h.pc_permit = 3000000;
+        irr_telemetry_t sample{}; sample.value = 100; sample.quality = IRR_QUALITY_VALID;
+        drive_loop(loop, w, h, epoch_at(6, 0), test_moisture_fn, &sample, 100);
+        loop.trackPending(100000);
+        TEST_ASSERT_FALSE(loop.pendingPolicy());
+        TEST_ASSERT_TRUE(loop.moistureState(0, before));
+        TEST_ASSERT_EQUAL_INT(IRR_MOISTURE_AWAITING_SOAK, before.state);
+        (void)w.step(100000, h.feedback(100000));
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        TEST_ASSERT_TRUE(loop.flushCleanPolicy(100000, digest));
+        TEST_ASSERT_EQUAL_UINT32(1, store.journal.count);
+    }
+    uint8_t restored[sizeof(image)]; memcpy(restored, image, sizeof(image));
+    irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, restored, sizeof(restored), 1);
+    irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(restored));
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    TEST_ASSERT_TRUE(loop.addEntry(entry));
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_visit_policy(&store));
+    w.attachOperationStore(&store);
+    TEST_ASSERT_EQUAL_MEMORY(image, restored, sizeof(image));
+    irr_moisture_t after{};
+    TEST_ASSERT_TRUE(loop.moistureState(0, after));
+    TEST_ASSERT_EQUAL_UINT64(before.reserved_ul, after.reserved_ul);
+    TEST_ASSERT_EQUAL_UINT32(before.doses_reserved, after.doses_reserved);
+    TEST_ASSERT_EQUAL_UINT64(before.campaign_ul, after.campaign_ul);
+    TEST_ASSERT_EQUAL_UINT32(before.campaign_doses, after.campaign_doses);
+    TEST_ASSERT_EQUAL_INT64(before.soak_duration_us, after.soak_duration_us);
+    TEST_ASSERT_EQUAL_INT(before.state, after.state);
+    uint8_t recovered_digest[32];
+    TEST_ASSERT_TRUE(loop.retainedPolicyDigest(recovered_digest));
+    TEST_ASSERT_EQUAL_MEMORY(digest, recovered_digest, sizeof(digest));
+    TEST_ASSERT_TRUE(loop.flushCleanPolicy(0, recovered_digest));
+    TEST_ASSERT_EQUAL_MEMORY(digest, recovered_digest, sizeof(digest));
+    TEST_ASSERT_EQUAL_UINT32(2, store.journal.count);
+}
+
+static void test_clean_policy_digest_binds_count_and_semantics_not_insertion_order(void)
+{
+    uint8_t digests[3][32];
+    for (unsigned variant = 0; variant < 3; ++variant) {
+        uint8_t bytes[2048]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(bytes));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s); w.attachOperationStore(&store);
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        auto e = moisture_entry_with_window(); e.moisture_enabled = false;
+        e.zone_id = variant == 1 ? 43 : 42;
+        e.destination = e.zone_id == 43 ? 1 : 0;
+        TEST_ASSERT_TRUE(loop.addEntry(e));
+        if (variant != 2) {
+            e.zone_id = variant == 1 ? 42 : 43;
+            e.destination = e.zone_id == 43 ? 1 : 0;
+            TEST_ASSERT_TRUE(loop.addEntry(e));
+        }
+        TEST_ASSERT_TRUE(loop.flushCleanPolicy(0, digests[variant]));
+        TEST_ASSERT_EQUAL_UINT32(variant == 2 ? 1 : 2, store.journal.count);
+    }
+    TEST_ASSERT_EQUAL_MEMORY(digests[0], digests[1], 32);
+    TEST_ASSERT_NOT_EQUAL(0, memcmp(digests[0], digests[2], 32));
+}
+
+static void test_clean_policy_flush_refuses_pending_moisture_and_faults_fence_policy(void)
+{
+    for (unsigned pending = 0; pending < 2; ++pending) {
+        uint8_t bytes[4096]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(bytes));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s); w.attachOperationStore(&store);
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        auto e = moisture_entry_with_window(); e.zone_id = 42; e.schedule_enabled = false;
+        TEST_ASSERT_TRUE(loop.addEntry(e));
+        if (pending) {
+            irr_telemetry_t sample{}; sample.value = 100; sample.quality = IRR_QUALITY_VALID;
+            (void)loop.step(0, epoch_at(6, 0), Feedback{}, test_moisture_fn, &sample);
+            TEST_ASSERT_TRUE(loop.pendingPolicy());
+        } else media.fault.fail_sync = true;
+        const auto head = store.journal.head;
+        uint8_t digest[32]; memset(digest, 0xa5, sizeof(digest));
+        TEST_ASSERT_FALSE(loop.flushCleanPolicy(0, digest));
+        for (uint8_t byte : digest) TEST_ASSERT_EQUAL_HEX8(0xa5, byte);
+        if (pending) TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+        else {
+            TEST_ASSERT_FALSE(loop.policyReady());
+            TEST_ASSERT_FALSE(store.ready);
+            TEST_ASSERT_FALSE(loop.retainedPolicyDigest(digest));
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_clean_policy_flush_restores_caps_and_soak_from_media_bytes);
+    RUN_TEST(test_clean_policy_digest_binds_count_and_semantics_not_insertion_order);
+    RUN_TEST(test_clean_policy_flush_refuses_pending_moisture_and_faults_fence_policy);
+    RUN_TEST(test_offline_policy_codec_is_configuration_aware_and_read_only);
+    RUN_TEST(test_offline_policy_codec_validates_moisture_restoration);
+    RUN_TEST(test_pure_configuration_projection_uses_explicit_registry);
+    RUN_TEST(test_prepared_dose_edit_preserves_claim_and_unrelated_entry);
+    RUN_TEST(test_prepared_moisture_edit_retains_soak_budget_and_suspension);
+    RUN_TEST(test_prepared_moisture_edit_does_not_clear_target_latch);
+    RUN_TEST(test_prepared_volume_ceiling_blocks_actual_request);
     RUN_TEST(test_schedule_drives_delivery);
     RUN_TEST(test_schedule_claims_once);
     RUN_TEST(test_moisture_drives_delivery);
@@ -965,6 +1315,7 @@ int main(void)
     RUN_TEST(test_policy_window_close_is_preserved_in_durable_admission);
     RUN_TEST(test_queued_schedule_revalidates_civil_and_monotonic_windows);
     RUN_TEST(test_schedule_preview_tracks_the_execution_claim_without_mutation);
+    RUN_TEST(test_schedule_preview_pending_scan_is_read_only_and_resumes_on_tick);
     RUN_TEST(test_invalid_selected_recurrence_is_not_installed);
     RUN_TEST(test_infeasible_window_does_not_claim_or_consume_moisture_dose);
     RUN_TEST(test_sensor_binding_is_explicit_and_independent_of_delivery_vc);

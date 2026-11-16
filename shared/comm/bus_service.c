@@ -204,6 +204,8 @@ static bool bus_request_valid(const irr_bus_request_t *request)
         request->expected_type >= IRR_MSG_COUNT) {
         return false;
     }
+    if (request->queued_deadline_us != 0 &&
+        !bus_time_valid(request->queued_deadline_us)) return false;
     return true;
 }
 
@@ -487,6 +489,34 @@ static irr_bus_event_t bus_handle_rx(irr_bus_service_t *service,
         bus_count(&service->responses_rejected);
         return IRR_BUS_EVENT_NONE;
     }
+    bool identity_matches = true;
+    if (msg->type == IRR_MSG_COMMAND_RESULT) {
+        uint64_t operation_id = 0;
+        switch (a->request.msg.type) {
+        case IRR_MSG_OPEN: operation_id = a->request.msg.u.vc_open.operation_id; break;
+        case IRR_MSG_CLOSE: operation_id = a->request.msg.u.vc_close.operation_id; break;
+        case IRR_MSG_VC_RENEW: operation_id = a->request.msg.u.vc_renew.operation_id; break;
+        case IRR_MSG_PC_START: operation_id = a->request.msg.u.pc_start.operation_id; break;
+        case IRR_MSG_PC_STOP: operation_id = a->request.msg.u.pc_stop.operation_id; break;
+        case IRR_MSG_PC_RENEW: operation_id = a->request.msg.u.pc_renew.operation_id; break;
+        default: break;
+        }
+        /* STOP_ALL returns the observed operation, not a scoped request ID. */
+        identity_matches = msg->u.command_result.command == a->request.msg.type &&
+            (a->request.msg.type == IRR_MSG_STOP_ALL ||
+             msg->u.command_result.operation_id == operation_id);
+    } else if (a->request.match_operation) {
+        identity_matches =
+            (msg->type == IRR_MSG_PC_STATUS_ACK &&
+             msg->u.pc_status_ack.operation_id == a->request.operation_id) ||
+            (msg->type == IRR_MSG_STATUS_ACK &&
+             msg->u.status_ack.operation_id == a->request.operation_id);
+    }
+    if (!identity_matches) {
+        bus_count(&service->responses_wrong_operation);
+        bus_count(&service->responses_rejected);
+        return IRR_BUS_EVENT_NONE;
+    }
     if (irr_time_compare(now_us,
                          irr_time_add_us(a->tx_complete_us,
                                          service->config.turnaround_us)) < 0) {
@@ -675,6 +705,22 @@ irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
                           NULL, out);
     }
 
+    /* Queued work can expire even while a higher class owns the wire. It has
+     * accepted zero bytes, so expiry is a failed send, not uncertain delivery. */
+    for (uint8_t i = 0; i < service->queue_count; ++i) {
+        const irr_bus_request_t *request = &service->queue[i];
+        if (request->queued_deadline_us == 0 ||
+            now_us < request->queued_deadline_us) continue;
+        if (out != NULL)
+            bus_completion_from_request(out, request, IRR_BUS_EVENT_SEND_FAILED,
+                                        IRR_BUS_CANCEL_NONE);
+        for (uint8_t j = i + 1; j < service->queue_count; ++j)
+            service->queue[j - 1] = service->queue[j];
+        --service->queue_count;
+        bus_count(&service->send_timeouts);
+        return IRR_BUS_EVENT_SEND_FAILED;
+    }
+
     if (a->state == IRR_BUS_TXN_IDLE) {
         if (service->queue_count == 0u) {
             return IRR_BUS_EVENT_NONE;
@@ -704,6 +750,9 @@ irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
                                     service->quiet_until_us));
             a->wait_deadline_us =
                 irr_time_add_us(earliest, service->config.send_timeout_us);
+            if (a->request.queued_deadline_us != 0 &&
+                a->request.queued_deadline_us < a->wait_deadline_us)
+                a->wait_deadline_us = a->request.queued_deadline_us;
         }
     }
 

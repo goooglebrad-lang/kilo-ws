@@ -11,8 +11,8 @@
  * @req COM-T-008
  *
  * It drives one node against a scripted in-memory byte link: a pre-encoded
- * HELLO frame is fed through the stream parser and dispatched, and the node's
- * encoded HELLO_ACK response is captured and decoded back. No bus, UART or
+ * identified OPEN frame is fed through the stream parser and dispatched, and
+ * the node's COMMAND_RESULT is decoded with exact request-token checks. No bus, UART or
  * controller core is required, so this stays inside the shared comm layer.
  */
 
@@ -97,31 +97,37 @@ static bool irr_script_idle(void *ctx)
 }
 
 /**
- * @brief Stand-in application handler that answers every request with HELLO_ACK.
+ * @brief Stand-in codec handler; not controller or physical actuation evidence.
  * @param ctx      Unused.
- * @param in       Incoming message (unused).
- * @param out      Message to send; filled with a fixed HELLO_ACK.
+ * @param in       Identified OPEN request.
+ * @param out      Applied command result for the exact request operation.
  * @param now_us   Current monotonic time (unused).
- * @return         Always true (a response was produced).
+ * @return         True only for the expected exercise payload.
  */
 static bool irr_node_exercise_apply(void *ctx, const irr_msg_t *in,
                                     irr_msg_t *out, irr_time_us now_us)
 {
     (void)ctx;
-    (void)in;
     (void)now_us;
-    out->type = IRR_MSG_HELLO_ACK;
-    out->u.hello_ack.serial = 7u;
-    out->u.hello_ack.role = IRR_DEV_ROLE_VC;
+    if (in->type != IRR_MSG_OPEN ||
+        in->u.vc_open.operation_id != UINT64_C(0x1020304050607080) ||
+        in->u.vc_open.lease_us != 2000000u ||
+        in->u.vc_open.max_total_us != 9000000u) {
+        return false;
+    }
+    out->type = IRR_MSG_COMMAND_RESULT;
+    out->u.command_result.command = (uint8_t)in->type;
+    out->u.command_result.operation_id = in->u.vc_open.operation_id;
+    out->u.command_result.result = IRR_COMMAND_RESULT_APPLIED;
     return true;
 }
 
 /**
- * @brief Drive one node through a scripted HELLO exchange over the in-memory
+ * @brief Drive one node through a scripted identified OPEN exchange over the in-memory
  *        byte link.
  * @return 0 on success; a non-zero value identifies the failing step (1 pack
- *         HELLO, 2 pack frame, 3 no response captured, 4 unpack frame, 5 unpack
- *         message, 6 unexpected response type).
+ *         OPEN, 2 pack frame, 3 no response captured, 4 unpack frame, 5 unpack
+ *         message, 6 unexpected result, 7 mismatched response token).
  */
 static int irr_node_runtime_selfcheck(void)
 {
@@ -137,16 +143,19 @@ static int irr_node_runtime_selfcheck(void)
     irr_script_byte_link_ctx_t sctx;
 
     memset(&m, 0, sizeof(m));
-    m.type = IRR_MSG_HELLO;
+    m.type = IRR_MSG_OPEN;
+    m.u.vc_open.operation_id = UINT64_C(0x1020304050607080);
+    m.u.vc_open.lease_us = 2000000u;
+    m.u.vc_open.max_total_us = 9000000u;
     if (irr_msg_pack(&m, payload, sizeof(payload), &plen) != IRR_CODEC_OK) {
         return 1;
     }
 
     memset(&f, 0, sizeof(f));
-    f.dst = IRR_LINK_ADDR_BROADCAST;
+    f.dst = 1u;
     f.src = IRR_LINK_ADDR_MASTER;
     f.session = 1u;
-    f.seq = 1u;
+    f.seq = 41u;
     memcpy(f.payload, payload, plen);
     f.payload_len = (uint8_t)plen;
     if (irr_link_frame_pack(&f, frame, sizeof(frame), &flen) != IRR_LINK_OK) {
@@ -186,8 +195,15 @@ static int irr_node_runtime_selfcheck(void)
         if (irr_msg_unpack(rf.payload, rf.payload_len, &rm) != IRR_CODEC_OK) {
             return 5;
         }
-        if (rm.type != IRR_MSG_HELLO_ACK) {
+        if (rm.type != IRR_MSG_COMMAND_RESULT ||
+            rm.u.command_result.command != IRR_MSG_OPEN ||
+            rm.u.command_result.operation_id != m.u.vc_open.operation_id ||
+            rm.u.command_result.result != IRR_COMMAND_RESULT_APPLIED) {
             return 6;
+        }
+        if (rf.dst != f.src || rf.src != f.dst ||
+            rf.session != f.session || rf.seq != f.seq) {
+            return 7;
         }
     }
 

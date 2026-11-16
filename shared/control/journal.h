@@ -49,7 +49,11 @@ typedef enum {
     IRR_JOURNAL_KIND_OP_TERMINAL = 6,        /**< Terminal outcome recorded. */
     IRR_JOURNAL_KIND_OP_IDENTITY = 7,        /**< Operation identity record. */
     IRR_JOURNAL_KIND_BOOT_RUN_GUARD = 8,     /**< Boot/run guard record. */
-    IRR_JOURNAL_KIND_MAX = IRR_JOURNAL_KIND_BOOT_RUN_GUARD /**< Highest kind. */
+    IRR_JOURNAL_KIND_OP_POLICY = 9,          /**< Owner-validated durable policy evidence. */
+    IRR_JOURNAL_KIND_OP_BUDGET = 10,         /**< Atomic shared water ledger configuration/events. */
+    IRR_JOURNAL_KIND_CLEAN_CLOSE = 11,       /**< Qualified clean run checkpoint. */
+    IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE = 12, /**< Durable safety revocation. */
+    IRR_JOURNAL_KIND_MAX = IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE /**< Highest kind. */
 } irr_journal_kind_t;
 
 /** @brief Maximum payload bytes in one record. */

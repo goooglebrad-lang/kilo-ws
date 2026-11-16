@@ -5,11 +5,30 @@
  */
 
 #include "controllers/wc/ccu/watering_loop.h"
+#include "shared/comm/sha256.h"
+#include <cstring>
 
 namespace irr {
 namespace wc {
 
 namespace {
+
+/* OP_POLICY v1, little endian: version/flags [0..1], zone [2..9],
+ * claim/scan/pending [10..33], missed [34..37], daily amount/count [38..49],
+ * campaign amount/count [50..61], state [62], soak/warmup bounds [63..78],
+ * limit latch [79]. No prior-boot monotonic timestamp is elapsed-time proof.
+ * This is policy evidence, NOT a complete clean-run checkpoint or tank ledger. */
+constexpr uint8_t kPolicyBytes = 80u;
+void policyPut(uint8_t *p, uint64_t value, unsigned width)
+{
+    for (unsigned i = 0; i < width; ++i) p[i] = static_cast<uint8_t>(value >> (8u * i));
+}
+uint64_t policyGet(const uint8_t *p, unsigned width)
+{
+    uint64_t value = 0;
+    for (unsigned i = 0; i < width; ++i) value |= static_cast<uint64_t>(p[i]) << (8u * i);
+    return value;
+}
 
 /* A fresh claim-free scheduler shares the full bounded window-span predicate,
  * independent of occurrence claims. Even multi-day windows remain eligible. */
@@ -51,6 +70,262 @@ WateringLoop::WateringLoop(CommissioningCoordinator &cc, DeviceSupervisor &sup,
                            WateringCoordinator &wc)
     : cc_(cc), sup_(sup), wc_(wc)
 {
+    wc_.setAdmissionBarrier(admissionPolicy, this);
+}
+
+bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
+{
+    auto *store = wc_.operationStore();
+    if (store == nullptr) return true; /* standalone primitive harness */
+    uint8_t bytes[kPolicyBytes]{};
+    const auto &e = entries_[index];
+    bytes[0] = 1u;
+    bytes[1] = static_cast<uint8_t>((e.schedule_enabled ? 1u : 0u) |
+        (e.moisture_enabled ? 2u : 0u) | (st.evaluated ? 4u : 0u) |
+        (st.scheduler.scan_incomplete ? 8u : 0u));
+    policyPut(bytes + 2, e.zone_id, 8);
+    policyPut(bytes + 10, static_cast<uint64_t>(st.scheduler.last_claimed_epoch), 8);
+    policyPut(bytes + 18, static_cast<uint64_t>(st.scheduler.scanned_through_epoch), 8);
+    policyPut(bytes + 26, static_cast<uint64_t>(st.scheduler.pending_claim_epoch), 8);
+    policyPut(bytes + 34, st.scheduler.missed_count, 4);
+    const auto &m = st.moisture;
+    policyPut(bytes + 38, m.reserved_ul, 8);
+    policyPut(bytes + 46, m.doses_reserved, 4);
+    policyPut(bytes + 50, m.campaign_ul, 8);
+    policyPut(bytes + 58, m.campaign_doses, 4);
+    bytes[62] = static_cast<uint8_t>(m.state);
+    policyPut(bytes + 63, static_cast<uint64_t>(m.soak_duration_us), 8);
+    policyPut(bytes + 71, static_cast<uint64_t>(m.warmup_duration_us), 8);
+    bytes[79] = m.limit_pending ? 1u : 0u;
+    if (irr_operation_store_append_policy(store, bytes, sizeof(bytes)) == IRR_OPERATION_STORE_OK) {
+        std::memcpy(retained_policy_[index], bytes, sizeof(bytes));
+        return true;
+    }
+    policy_ready_ = false;
+    irr_operation_store_suspend_run(store);
+    return false;
+}
+
+static bool policyStructure(const uint8_t *b, uint8_t len)
+{
+    if (b == nullptr || len != kPolicyBytes || b[0] != 1u || (b[1] & 0xf0u) != 0u ||
+        !irr_zone_id_valid(policyGet(b + 2, 8)) || b[62] > IRR_MOISTURE_LIMIT_REACHED ||
+        b[79] > 1u || policyGet(b + 63, 8) >= static_cast<uint64_t>(IRR_TIME_NEVER) ||
+        policyGet(b + 71, 8) >= static_cast<uint64_t>(IRR_TIME_NEVER)) return false;
+    for (unsigned off = 10u; off <= 26u; off += 8u) {
+        uint64_t value = policyGet(b + off, 8);
+        if (value > static_cast<uint64_t>(INT64_MAX) && value != UINT64_MAX) return false;
+    }
+    const uint64_t reserved = policyGet(b + 38, 8), campaign = policyGet(b + 50, 8);
+    const uint64_t doses = policyGet(b + 46, 4), campaign_doses = policyGet(b + 58, 4);
+    if (reserved == UINT64_MAX || campaign == UINT64_MAX || doses == UINT32_MAX ||
+        campaign_doses == UINT32_MAX || reserved < doses || campaign < campaign_doses ||
+        ((reserved == 0u) != (doses == 0u)) ||
+        ((campaign == 0u) != (campaign_doses == 0u)) ||
+        (b[62] == IRR_MOISTURE_AWAITING_SOAK && campaign == 0u)) return false;
+    return true;
+}
+
+bool WateringLoop::policyRecord(void *ctx, const uint8_t *b, uint8_t len, bool apply)
+{
+    if (!policyStructure(b, len)) return false;
+    if (!apply) return true;
+    if (ctx == nullptr) return false;
+    auto &loop = *static_cast<WateringLoop *>(ctx);
+    for (size_t i = 0; i < loop.count_; ++i) {
+        const auto &e = loop.entries_[i];
+        if (e.zone_id != policyGet(b + 2, 8)) continue;
+        EntryState st{};
+        if (!restorePolicy(e, b, loop.policy_recovery_now_, st)) return false;
+        loop.states_[i] = st;
+        std::memcpy(loop.retained_policy_[i], b, kPolicyBytes);
+    }
+    return true;
+}
+
+bool WateringLoop::restorePolicy(const WateringEntry &e, const uint8_t *b,
+                                 irr_time_us now_us, EntryState &st)
+{
+        if (e.schedule_enabled != ((b[1] & 1u) != 0u) ||
+            e.moisture_enabled != ((b[1] & 2u) != 0u)) return false;
+        st.evaluated = (b[1] & 4u) != 0u;
+        if (e.schedule_enabled && !e.moisture_enabled) {
+            irr_scheduler_init(&st.scheduler, &e.schedule);
+            st.scheduler.last_claimed_epoch = static_cast<int64_t>(policyGet(b + 10, 8));
+            st.scheduler.scanned_through_epoch = static_cast<int64_t>(policyGet(b + 18, 8));
+            st.scheduler.pending_claim_epoch = static_cast<int64_t>(policyGet(b + 26, 8));
+            st.scheduler.missed_count = static_cast<uint32_t>(policyGet(b + 34, 4));
+            st.scheduler.scan_incomplete = (b[1] & 8u) != 0u;
+        }
+        if (e.moisture_enabled) {
+            irr_moisture_init(&st.moisture, &e.moisture);
+            irr_moisture_recovery_t recovery{};
+            recovery.reserved_ul = policyGet(b + 38, 8);
+            recovery.doses_reserved = static_cast<uint32_t>(policyGet(b + 46, 4));
+            recovery.campaign_ul = policyGet(b + 50, 8);
+            recovery.campaign_doses = static_cast<uint32_t>(policyGet(b + 58, 4));
+            recovery.state = static_cast<irr_moisture_state_t>(b[62]);
+            recovery.soak_duration_us = static_cast<irr_time_us>(policyGet(b + 63, 8));
+            recovery.warmup_duration_us = static_cast<irr_time_us>(policyGet(b + 71, 8));
+            recovery.limit_pending = b[79] != 0u;
+            if (!irr_moisture_restore(&st.moisture, &recovery, now_us)) return false;
+        }
+    return true;
+}
+
+bool WateringLoop::validatePolicy(void *ctx, const uint8_t *b, uint8_t len, bool apply)
+{
+    if (apply || ctx == nullptr || !policyStructure(b, len)) return false;
+    const auto &workspace = *static_cast<const PolicyValidationWorkspace *>(ctx);
+    if (workspace.count > kMaxEntries) return false;
+    for (uint32_t i = 0; i < workspace.count; ++i) {
+        const auto &e = workspace.entries[i];
+        if (e.zone_id != policyGet(b + 2, 8)) continue;
+        EntryState scratch{};
+        if (!restorePolicy(e, b, 0, scratch)) return false;
+    }
+    return true;
+}
+
+irr_operation_store_policy_fn WateringLoop::policyValidationCodec() noexcept
+{
+    return validatePolicy;
+}
+
+bool WateringLoop::recoverPolicy(irr_time_us now_us)
+{
+    if (wc_.active() || wc_.hasQueuedWork()) return false;
+    policy_ready_ = false;
+    if (now_us < 0 || now_us == IRR_TIME_NEVER) return false;
+    policy_recovery_now_ = now_us;
+    auto *store = wc_.operationStore();
+    policy_ready_ = store == nullptr ||
+        irr_operation_store_visit_policy(store) == IRR_OPERATION_STORE_OK;
+    return policy_ready_;
+}
+
+bool WateringLoop::pendingPolicy() const
+{
+    if (prepared_ || !policy_ready_) return true;
+    for (size_t i = 0; i < count_; ++i)
+        if (states_[i].moisture_pending != IRR_OPERATION_ID_NONE ||
+            states_[i].moisture_terminal_observed) return true;
+    return false;
+}
+
+bool WateringLoop::retainedPolicyDigest(uint8_t digest[32]) const
+{
+    if (digest == nullptr || !policy_ready_) return false;
+    irr_sha256_ctx_t hash;
+    irr_sha256_init(&hash);
+    const uint8_t domain[] = {'I','R','R','-','P','O','L','I','C','Y',1};
+    irr_sha256_update(&hash, domain, sizeof(domain));
+    uint8_t count[4];
+    policyPut(count, count_, sizeof(count));
+    irr_sha256_update(&hash, count, sizeof(count));
+    irr_zone_id_t previous = 0;
+    for (size_t n = 0; n < count_; ++n) {
+        size_t selected = count_;
+        for (size_t i = 0; i < count_; ++i)
+            if (entries_[i].zone_id > previous && (selected == count_ ||
+                entries_[i].zone_id < entries_[selected].zone_id)) selected = i;
+        if (selected == count_ || retained_policy_[selected][0] != 1u) return false;
+        previous = entries_[selected].zone_id;
+        /* Explicit v1 semantic fields, no raw object bytes or journal sequence. */
+        irr_sha256_update(&hash, retained_policy_[selected], kPolicyBytes);
+    }
+    irr_sha256_final(&hash, digest);
+    return true;
+}
+
+bool WateringLoop::flushCleanPolicy(irr_time_us now_us, uint8_t digest[32])
+{
+    trackPending(now_us);
+    if (pendingPolicy()) return false;
+    for (size_t i = 0; i < count_; ++i)
+        if (!persistPolicy(i, states_[i])) return false;
+    return retainedPolicyDigest(digest);
+}
+
+bool WateringLoop::checkpointPolicyValid(const irr_operation_store_t &store,
+                                         const PolicyValidationWorkspace &workspace)
+{
+    irr_operation_store_run_state_t run{};
+    if (!store.ready || !irr_operation_store_run_state(&store, &run) || !run.closed ||
+        run.revoked || workspace.count > kMaxEntries ||
+        run.close.policy_count != workspace.count) return false;
+    irr_sha256_ctx_t hash;
+    irr_sha256_init(&hash);
+    const uint8_t domain[] = {'I','R','R','-','P','O','L','I','C','Y',1};
+    irr_sha256_update(&hash, domain, sizeof(domain));
+    uint8_t count[4];
+    policyPut(count, workspace.count, sizeof(count));
+    irr_sha256_update(&hash, count, sizeof(count));
+    irr_zone_id_t previous = 0;
+    for (uint32_t n = 0; n < workspace.count; ++n) {
+        size_t selected = workspace.count;
+        for (uint32_t i = 0; i < workspace.count; ++i)
+            if (workspace.entries[i].zone_id > previous && (selected == workspace.count ||
+                workspace.entries[i].zone_id < workspace.entries[selected].zone_id)) selected = i;
+        if (selected == workspace.count) return false;
+        previous = workspace.entries[selected].zone_id;
+        uint8_t latest[kPolicyBytes]{};
+        uint32_t offset = 0;
+        uint64_t expected = 1;
+        while (offset < store.journal.head) {
+            uint8_t frame[IRR_JOURNAL_HEADER_SIZE + IRR_JOURNAL_MAX_PAYLOAD + IRR_JOURNAL_CRC_SIZE];
+            if (irr_media_read(store.journal.media, store.journal.base_off + offset,
+                               frame, IRR_JOURNAL_HEADER_SIZE) != IRR_MEDIA_OK) return false;
+            const uint32_t length = IRR_JOURNAL_HEADER_SIZE + frame[11] + IRR_JOURNAL_CRC_SIZE;
+            if (frame[11] > IRR_JOURNAL_MAX_PAYLOAD || length > store.journal.head - offset ||
+                irr_media_read(store.journal.media, store.journal.base_off + offset,
+                               frame, length) != IRR_MEDIA_OK) return false;
+            uint64_t sequence;
+            uint8_t kind, bytes[IRR_JOURNAL_MAX_PAYLOAD], size;
+            if (irr_journal_decode(frame, length, &sequence, &kind, bytes, &size) != length ||
+                sequence != expected++) return false;
+            if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
+                if (!validatePolicy(const_cast<PolicyValidationWorkspace *>(&workspace), bytes, size, false))
+                    return false;
+                if (policyGet(bytes + 2, 8) == previous) std::memcpy(latest, bytes, kPolicyBytes);
+            }
+            offset += length;
+        }
+        if (latest[0] != 1u) return false;
+        irr_sha256_update(&hash, latest, sizeof(latest));
+    }
+    uint8_t digest[32];
+    return irr_sha256_final(&hash, digest) &&
+        std::memcmp(digest, run.close.policy_digest, sizeof(digest)) == 0;
+}
+
+bool WateringLoop::admissionPolicy(void *ctx, const DeliveryRequest &request,
+                                   irr_time_us now_us, uint64_t &reserved_ul)
+{
+    auto &loop = *static_cast<WateringLoop *>(ctx);
+    reserved_ul = 0u;
+    if (!loop.policy_ready_ || loop.clean_frozen_) return false;
+    for (size_t i = 0; i < loop.count_; ++i) {
+        const auto &entry = loop.entries_[i];
+        if (entry.destination != request.destination) continue;
+        EntryState candidate = loop.states_[i];
+        if (entry.moisture_enabled) {
+            if (candidate.moisture_pending != IRR_OPERATION_ID_NONE ||
+                !irr_moisture_record_dose(&candidate.moisture, request.volume_ul, now_us))
+                return false;
+            candidate.evaluated = true;
+        } else if (request.trigger == IRR_OP_TRIGGER_SCHEDULED) {
+            if (!irr_scheduler_claim(&candidate.scheduler, request.civil_open_epoch_s)) return false;
+            candidate.evaluated = true;
+        } else return true;
+        if (!loop.persistPolicy(i, candidate)) return false;
+        loop.states_[i] = candidate;
+        /* This is the real moisture bucket debit above, not requested volume
+         * relabelled as a shared-tank reservation. Other policies have no debit. */
+        if (entry.moisture_enabled) reserved_ul = request.volume_ul;
+        return true;
+    }
+    return !loop.configuration_managed_;
 }
 
 /**
@@ -59,7 +334,7 @@ WateringLoop::WateringLoop(CommissioningCoordinator &cc, DeviceSupervisor &sup,
  */
 bool WateringLoop::addEntry(const WateringEntry &e)
 {
-    if (count_ >= kMaxEntries ||
+    if (clean_frozen_ || configuration_managed_ || count_ >= kMaxEntries ||
         (e.schedule_enabled && !irr_recurrence_valid(&e.schedule)) ||
         (e.moisture_enabled && (e.moisture_sensor_serial == 0u ||
                               !irr_moisture_config_valid(&e.moisture)))) {
@@ -71,6 +346,10 @@ bool WateringLoop::addEntry(const WateringEntry &e)
         }
     }
     entries_[count_] = e;
+    if (e.zone_id == IRR_ZONE_ID_NONE) {
+        const auto *binding = cc_.zoneForDestination(e.destination);
+        if (binding != nullptr) entries_[count_].zone_id = binding->zone_id;
+    }
     if (e.schedule_enabled && !e.moisture_enabled) {
         irr_scheduler_init(&states_[count_].scheduler, &entries_[count_].schedule);
     }
@@ -79,6 +358,94 @@ bool WateringLoop::addEntry(const WateringEntry &e)
     }
     count_++;
     return true;
+}
+
+bool WateringLoop::prepareConfiguration(irr_zone_id_t id, const WateringEntry *e,
+                                         irr_time_us now_us)
+{
+    prepared_ = false;
+    if (clean_frozen_ || !irr_zone_id_valid(id) || now_us < 0 || now_us == IRR_TIME_NEVER ||
+        wc_.active() || wc_.hasQueuedWork()) return false;
+    size_t index = count_;
+    for (size_t i = 0; i < count_; ++i) {
+        if (entries_[i].zone_id == id) index = i;
+        else if (e != nullptr && entries_[i].destination == e->destination) return false;
+    }
+    if ((index == count_ && (e == nullptr || count_ == kMaxEntries)) ||
+        (index < count_ && states_[index].moisture_pending != IRR_OPERATION_ID_NONE))
+        return false;
+    EntryState next{};
+    if (index < count_) next = states_[index];
+    if (e == nullptr) {
+        /* A removed moisture context must not erase outstanding budgets/soak. */
+        if (entries_[index].moisture_enabled &&
+            (next.evaluated || next.moisture.reserved_ul != 0u ||
+             next.moisture.campaign_ul != 0u)) return false;
+    } else {
+        if (e->zone_id != id || e->destination < 0 || e->destination >= kMaxDestinations ||
+            e->volume_ul > e->volume_limit_ul ||
+            (e->schedule_enabled && !irr_recurrence_valid(&e->schedule)) ||
+            (e->moisture_enabled && (e->moisture_sensor_serial == 0u ||
+                                    !irr_moisture_config_valid(&e->moisture)))) return false;
+        bool structural = index == count_;
+        if (index < count_) {
+            const WateringEntry &old = entries_[index];
+            const irr_recurrence_t &a = old.schedule, &b = e->schedule;
+            structural = old.destination != e->destination || old.pc_serial != e->pc_serial ||
+                old.vc_serial != e->vc_serial || old.valve_index != e->valve_index ||
+                old.network != e->network || old.schedule_enabled != e->schedule_enabled ||
+                old.moisture_enabled != e->moisture_enabled ||
+                old.moisture_sensor_serial != e->moisture_sensor_serial ||
+                a.kind != b.kind || a.weekday_mask != b.weekday_mask || a.n_days != b.n_days ||
+                a.day_of_month != b.day_of_month || a.anchor_epoch != b.anchor_epoch ||
+                a.hour != b.hour || a.minute != b.minute || a.window_minutes != b.window_minutes;
+            if (structural && next.evaluated) return false;
+            if (configuration_managed_ && old.moisture_enabled && e->moisture_enabled &&
+                (next.evaluated || next.moisture.reserved_ul != 0u ||
+                 next.moisture.campaign_ul != 0u || next.moisture.state != IRR_MOISTURE_IDLE)) {
+                const auto &a_cfg = old.moisture, &b_cfg = e->moisture;
+                /* Config and policy have separate durable records. Until their
+                 * transaction is qualified, never acknowledge edits that can
+                 * create RAM-only longer timing bounds or sticky limit evidence. */
+                if (a_cfg.daily_cap_ul != b_cfg.daily_cap_ul ||
+                    a_cfg.campaign_cap_ul != b_cfg.campaign_cap_ul ||
+                    a_cfg.max_campaign_doses != b_cfg.max_campaign_doses ||
+                    a_cfg.soak_minutes != b_cfg.soak_minutes ||
+                    a_cfg.sensor_warmup_us != b_cfg.sensor_warmup_us ||
+                    a_cfg.max_sample_age_us != b_cfg.max_sample_age_us ||
+                    a_cfg.dry_threshold_permille != b_cfg.dry_threshold_permille ||
+                    a_cfg.wet_threshold_permille != b_cfg.wet_threshold_permille) return false;
+            }
+        }
+        if (structural) {
+            next = EntryState{};
+            if (e->schedule_enabled && !e->moisture_enabled)
+                irr_scheduler_init(&next.scheduler, &e->schedule);
+            if (e->moisture_enabled) irr_moisture_init(&next.moisture, &e->moisture);
+        } else if (e->moisture_enabled &&
+                   !irr_moisture_reconfigure(&next.moisture, &e->moisture, now_us)) return false;
+        prepared_entry_ = *e;
+    }
+    prepared_index_ = index;
+    prepared_state_ = next;
+    prepared_delete_ = e == nullptr;
+    prepared_ = true;
+    return true;
+}
+
+void WateringLoop::applyPreparedConfiguration()
+{
+    if (!prepared_) return;
+    if (prepared_delete_) {
+        --count_;
+        entries_[prepared_index_] = entries_[count_];
+        states_[prepared_index_] = states_[count_];
+    } else {
+        entries_[prepared_index_] = prepared_entry_;
+        states_[prepared_index_] = prepared_state_;
+        if (prepared_index_ == count_) ++count_;
+    }
+    prepared_ = false;
 }
 
 /**
@@ -100,7 +467,7 @@ bool WateringLoop::nextScheduledOccurrence(size_t index, int64_t from_epoch,
 bool WateringLoop::reconfigureMoisture(size_t index, const irr_moisture_config_t &cfg,
                                        irr_time_us now_us)
 {
-    if (index >= count_ || !entries_[index].moisture_enabled ||
+    if (clean_frozen_ || configuration_managed_ || index >= count_ || !entries_[index].moisture_enabled ||
         states_[index].moisture_pending != IRR_OPERATION_ID_NONE) return false;
     irr_moisture_t candidate = states_[index].moisture;
     if (!irr_moisture_reconfigure(&candidate, &cfg, now_us)) return false;
@@ -114,10 +481,14 @@ bool WateringLoop::reconfigureMoisture(size_t index, const irr_moisture_config_t
  */
 bool WateringLoop::rearmMoisture(size_t index, irr_time_us now_us)
 {
-    return index < count_ && entries_[index].moisture_enabled &&
-        states_[index].moisture_pending == IRR_OPERATION_ID_NONE &&
-        !wc_.active() && !wc_.hasQueuedWork() &&
-        irr_moisture_rearm(&states_[index].moisture, now_us);
+    if (clean_frozen_ || index >= count_ || !entries_[index].moisture_enabled ||
+        states_[index].moisture_pending != IRR_OPERATION_ID_NONE ||
+        wc_.active() || wc_.hasQueuedWork()) return false;
+    EntryState candidate = states_[index];
+    if (!irr_moisture_rearm(&candidate.moisture, now_us) || !persistPolicy(index, candidate))
+        return false;
+    states_[index] = candidate;
+    return true;
 }
 
 /**
@@ -139,6 +510,21 @@ bool WateringLoop::manualDeliver(int destination, uint32_t vc_serial,
                                  irr_time_us permit_us, irr_time_us now_us)
 {
     DeliveryRequest r;
+    if (configuration_managed_) {
+        if (!configuration_authority_ready_ || now_us < 0 || now_us == IRR_TIME_NEVER)
+            return false;
+        const WateringEntry *entry = nullptr;
+        for (size_t i = 0; i < count_; ++i)
+            if (entries_[i].destination == destination) entry = &entries_[i];
+        if (entry == nullptr || entry->pc_serial != pc_serial || entry->vc_serial != vc_serial ||
+            entry->valve_index != valve_index || entry->deadline_us <= 0 ||
+            volume_ul == 0 || volume_ul > entry->volume_limit_ul ||
+            deadline_us <= now_us || deadline_us - now_us > entry->deadline_us)
+            return false;
+        r.zone_id = entry->zone_id;
+        r.expected_config_revision = entry->config_revision;
+        r.permit_until_deadline = true;
+    }
     r.destination = destination;
     r.vc_serial = vc_serial;
     r.pc_serial = pc_serial;
@@ -147,7 +533,12 @@ bool WateringLoop::manualDeliver(int destination, uint32_t vc_serial,
     r.deadline = deadline_us;
     r.pc_permit_us = permit_us;
     r.trigger = IRR_OP_TRIGGER_MANUAL;
-    return wc_.enqueue(r, now_us);
+    irr_operation_id_t id = IRR_OPERATION_ID_NONE;
+    if (!wc_.enqueue(r, now_us, &id)) return false;
+    for (size_t i = 0; i < count_; ++i)
+        if (entries_[i].destination == destination && entries_[i].moisture_enabled)
+            states_[i].moisture_pending = id;
+    return true;
 }
 
 /**
@@ -159,14 +550,18 @@ bool WateringLoop::enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
                                 irr_time_us window_close_us, int64_t civil_open_epoch_s,
                                 int64_t civil_close_epoch_s)
 {
+    if (volume_ul == 0u || volume_ul > e.volume_limit_ul) return false;
     DeliveryRequest r;
     r.destination = e.destination;
+    r.zone_id = e.zone_id;
+    r.expected_config_revision = e.config_revision;
     r.vc_serial = e.vc_serial;
     r.pc_serial = e.pc_serial;
     r.valve_index = e.valve_index;
     r.volume_ul = volume_ul;
     r.deadline = irr_time_add_us(now_us, e.deadline_us);
     r.pc_permit_us = e.permit_us;
+    r.permit_until_deadline = configuration_managed_;
     r.trigger = trigger;
     r.window_start_us = window_close_us == IRR_TIME_NEVER ? IRR_TIME_NEVER : now_us;
     r.window_close_us = window_close_us;
@@ -182,10 +577,22 @@ void WateringLoop::trackPending(irr_time_us now_us)
 {
     for (size_t i = 0; i < count_; ++i) {
         EntryState &st = states_[i];
+
         if (st.moisture_pending == IRR_OPERATION_ID_NONE) continue;
-        if (wc_.phase() == DeliveryPhase::Done &&
-            wc_.current().operation_id == st.moisture_pending)
+        auto *store = wc_.operationStore();
+        if (store != nullptr) {
+            irr_operation_store_entry_t terminal{};
+            const bool found = store->ready &&
+                (irr_operation_store_get(store, st.moisture_pending, &terminal) ||
+                 irr_operation_store_find_id(store, st.moisture_pending, &terminal) ==
+                     IRR_OPERATION_STORE_OK);
+            if (found && terminal.terminal_committed &&
+                terminal.view.phase == IRR_OP_PHASE_TERMINAL)
+                st.moisture_terminal_observed = true;
+        } else if (wc_.phase() == DeliveryPhase::Done &&
+                   wc_.current().operation_id == st.moisture_pending) {
             st.moisture_terminal_observed = true;
+        }
         if (!irr_moisture_hold(&st.moisture, now_us)) continue;
         if (st.moisture_terminal_observed) {
             st.moisture_pending = IRR_OPERATION_ID_NONE;
@@ -202,7 +609,9 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
                              MoistureSampleFn moisture_fn, void *moisture_ctx)
 {
     trackPending(now_us);
-    if (!automatic_admission_enabled_) return wc_.step(now_us, fb, epoch_s);
+    if (!policy_ready_ || !automatic_admission_enabled_ ||
+        (configuration_managed_ && !configuration_authority_ready_))
+        return wc_.step(now_us, fb, epoch_s);
     for (size_t i = 0; i < count_; i++) {
         WateringEntry &e = entries_[i];
         EntryState &st = states_[i];
@@ -210,14 +619,20 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
         /* Schedule-driven: claim only once the delivery is actually enqueued,
          * so a full queue never loses an occurrence. */
         if (e.schedule_enabled && !e.moisture_enabled) {
+            st.evaluated = true;
+            const auto before = st.scheduler;
             irr_scheduler_advance(&st.scheduler, epoch_s);
+            if ((before.scanned_through_epoch != st.scheduler.scanned_through_epoch ||
+                 before.pending_claim_epoch != st.scheduler.pending_claim_epoch ||
+                 before.missed_count != st.scheduler.missed_count ||
+                 before.scan_incomplete != st.scheduler.scan_incomplete) &&
+                !persistPolicy(i, st)) break;
             int64_t occ = 0;
             int64_t close = 0;
             if (irr_scheduler_due(&st.scheduler, epoch_s, &occ, &close) &&
                  enqueueEntry(e, e.volume_ul, IRR_OP_TRIGGER_SCHEDULED,
                               now_us, nullptr, window_close_at(close, epoch_s, now_us),
                               occ, close)) {
-                irr_scheduler_claim(&st.scheduler, occ);
                 schedules_claimed_++;
             }
         }
@@ -227,6 +642,7 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
          * schedule (or always open for a moisture-only entry). */
         if (e.moisture_enabled && st.moisture_pending == IRR_OPERATION_ID_NONE &&
             moisture_fn != nullptr) {
+            st.evaluated = true;
             irr_telemetry_t m{};
             m.quality = IRR_QUALITY_UNSUPPORTED;
             moisture_fn(moisture_ctx, e.moisture_sensor_serial, now_us, &m);
@@ -242,18 +658,28 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
                 in.window_open = close_us > now_us;
             }
             irr_moisture_outputs_t out;
+            const auto before = st.moisture;
             irr_moisture_update(&st.moisture, &in, &out);
+            if ((before.state != st.moisture.state ||
+                 before.reserved_ul != st.moisture.reserved_ul ||
+                 before.doses_reserved != st.moisture.doses_reserved ||
+                 before.campaign_ul != st.moisture.campaign_ul ||
+                 before.campaign_doses != st.moisture.campaign_doses ||
+                 before.soak_duration_us != st.moisture.soak_duration_us ||
+                 before.warmup_duration_us != st.moisture.warmup_duration_us ||
+                 before.limit_pending != st.moisture.limit_pending) &&
+                !persistPolicy(i, st)) break;
             irr_operation_id_t id = IRR_OPERATION_ID_NONE;
             if (out.dose_now &&
                 enqueueEntry(e, out.dose_ul, IRR_OP_TRIGGER_MOISTURE,
                               now_us, &id, close_us, open_epoch, close_epoch)) {
-                (void)irr_moisture_record_dose(&st.moisture, out.dose_ul, now_us);
                 st.moisture_pending = id;
                 doses_released_++;
             }
         }
     }
 
+    if (!policy_ready_) wc_.abortAll(now_us);
     return wc_.step(now_us, fb, epoch_s);
 }
 

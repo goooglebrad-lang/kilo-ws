@@ -23,9 +23,10 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 | --- | --- | --- |
 | `irr_shared_c` | C11 | `shared/comm`, `shared/data`, `shared/control`, `shared/net` |
 | `irr_pc`, `irr_vc` | C11 | `controllers/pc`, `controllers/vc` |
-| `irr_wc_ccu` | C++17 | `wc_coordinator`, `check_coordinator`, `check_run_c_api`, `watering_loop` |
+| `irr_wc_ccu` | C++17 with C11 adapter | `wc_coordinator`, `check_coordinator`, `check_run_c_api`, `watering_loop`, `ccu_runtime`, `bus_adapter.c` over the existing bounded bus service |
 | `irr_wc_psu` | C++17 | `psu_controller` |
-| `irr_wc_api` | C11 | `wc/api/wc_api.c` (links `irr_wc_ccu` for the C bridge) |
+| `irr_wc_api` | C11 | `wc/api/wc_api.c`, `configuration_api.c`, `operation_api.c`, `control_run_api.c` (borrow owner callbacks; link `irr_wc_ccu` for the C bridge) |
+| `irr_host_control` | C++17 | `apps/control_owner.cpp`, host paged-media/profile lifecycle over one borrowed `CcuRuntime` |
 | `irr_host` | C | `sim/core/engine.c` |
 | `irr_sim` | C++17 | `sim/world/*` (incl. `wc_projection.cpp`), `sim/scenario/*` (links yaml-cpp) |
 | `irr_sim_api` | C++17 | `sim/api/sim_api.cpp` |
@@ -39,6 +40,107 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 | `sim_wc_server` | host | merged WC (8080) + simulator (8081) server, single-threaded `select()` loop |
 | `irrigation-sim` | host | headless YAML scenario runner |
 | `pc`, `vc`, `wc_psu`, `wc_ccu` | cross | target ELFs (see below) |
+
+### Host Storage and Explicit Control
+
+Normal direct launch uses `.run/wc_state.json`, matching `start.sh`.
+`--state-dir DIR` isolates compatibility and control state; `--persist FILE`
+retains the existing compatibility snapshot format. `--ephemeral` is explicit,
+mutually exclusive with persistent options, and creates no persistence artifacts.
+Invalid existing snapshots are refused, not replaced with default state. Locks
+prevent concurrent use; compatibility snapshots, SD/lock paths, profile and control
+media cannot alias. Periodic compatibility snapshots are **not** per-response
+durability and are never the typed configuration authority.
+
+Without `--control-profile`, product watering is inhibited while inspection and
+the physical test UI remain available. The shared runtime never invents a plan,
+arms discovered nodes automatically, or treats simulator epoch zero as valid UTC.
+
+The explicit synthetic example below matches `configs/simui_topology.json`:
+
+```sh
+build/host/bin/sim_wc_server --state-dir /tmp/kilo/owner-demo \
+  --fixture configs/simui_topology.json \
+  --control-profile configs/host-control.example.json --provision-control
+```
+
+The `host-fram` profile is **test commissioning only**, not installed-hardware
+calibration or a representation of WC NOR/SD geometry. Its discovered PC address
+is 5 and VC-0001 address is 1; fixture input addresses are not assumed to equal
+discovered bus addresses. Changed physical fixtures require matching explicit
+bindings and qualification. The example contains a synthetic operation identity;
+it is not an identity-generation/provisioning procedure for real installations.
+
+The current profile schema is `2`. Its required `budget` object contains decimal-string
+`profile_id`, `capacity_ul`, `reserve_ul` and `initial_inventory_ul`; every zone
+binding also declares `rolling_cap_ul` and `minimum_interval_us`. These are explicit
+caller inputs, not production defaults. Initial inventory is provisioned only once
+under the all-absent explicit provisioning path. Editing the profile's initial
+inventory on normal restart does not refill the ledger. Committed budget profiles
+are frozen until a coordinated migration is supported. Older unbudgeted journals
+remain diagnostic input, not automatic water-budget authority.
+
+`flow_observation` is optional and absent in the ordinary example. Absence leaves
+the meter unqualified; electrical close acknowledgements alone cannot settle
+unknown post-dispatch water. Explicit synthetic observation qualification has this
+shape (the durations below are test inputs, not physical safety values):
+
+```json
+{"flow_observation":{"meter_qualified":true,"quiet_us":"100000","max_age_us":"50000"}}
+```
+
+Both durations and their combined finite bound validate before any control media
+is provisioned. Hydraulic observation additionally requires distinct, fresh,
+post-stop/post-close samples of the existing common Hall counter. Missing, stale,
+replayed, future or changing/wrapped counters do not produce hydraulic proof.
+The host sensor generator remains synthetic and partly command-coupled; this is
+algorithm verification, not model fidelity or installed-hardware qualification.
+
+Provisioning requires explicit intent and every required media file absent. After
+first provisioning, omit `--provision-control` on restart. Missing, blank-existing,
+partial, wrong-identity or incompatible control files are not reformatted. Merely
+loading a profile/configuration does not arm anything. HTTP explicit revision-CAS
+arming (or `--enable-control` for qualified first-run intent) still requires actual
+host-model identity/bus evidence and a valid clock. Interrupted/open/revoked runs
+remain inhibited; audited cold re-enable/checkpoint is separate unfinished work.
+
+Typed HTTP status/zone mutation endpoints are documented in `docs/API.md`.
+Attached-owner mode refuses overlapping legacy configuration and raw actuation
+bypasses. STOP/abort and safe close paths remain available through the owner.
+The old product UI is not yet a complete client for typed commissioning; an
+unsupported legacy write is an explicit error, not a successful ineffective save.
+
+### Offline Control Journal Maintenance
+
+The host publisher requires an existing persistent namespace, matching profile and
+exclusive directory/media ownership. It refuses a running owner; it does not stop
+or shut down that owner on the operator's behalf.
+
+```sh
+build/host/bin/sim_wc_server --state-dir /tmp/kilo/owner-demo \
+  --control-profile configs/host-control.example.json --compact-control
+```
+
+Maintenance rejects provisioning/enable/ephemeral and explicit execution-only
+options such as fixture, speed, ports or bind address. It validates before simulator,
+HTTP, compatibility-snapshot or runtime recovery initialization. Current config,
+clock, profile and source-journal evidence are read without startup checkpoint,
+inventory, REBASE, guard or interrupted-terminal appends.
+
+Only superseded approved complete policy snapshots can be pruned. Retained keys,
+IDs, outcomes, budget events and hazards are preserved; successful publication
+does not arm anything, clear unknown water or permit an interrupted run to resume.
+The tool independently reopens and verifies its fixed sibling temp before atomic
+publication and required directory barriers. A pre-existing
+`.control-operations.compact.tmp` is preserved/refused, never guessed stale and
+deleted. The reserved name also cannot be used as a compatibility snapshot/profile.
+
+Exit `0` means verified publication and all required barriers/closes succeeded. Exit `1`
+means not published. Exit `2` means the verified image was renamed but a later required
+barrier/close failed: publication durability is uncertain, and rollback is not
+attempted. The process exits instead of continuing on the original now-unlinked FD.
+This is a Linux/cooperating-process host contract, not resistance to hostile
+filesystem writers or a claim about installed MCU storage.
 
 ## 4. Target (firmware) build
 

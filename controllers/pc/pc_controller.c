@@ -181,7 +181,7 @@ bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
 {
     uint64_t pulses_needed;
 
-    if (order == NULL) {
+    if (order == NULL || pc->cfg.ul_per_pulse == 0u) {
         return false;
     }
 
@@ -285,7 +285,7 @@ bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
     irr_time_us bounded_expiry;
 
     /* Rejected at or after expiry: expiry wins, no output reactivation (SC63). */
-    if (!pc->order_active) {
+    if (!pc->order_active || pc->cfg.ul_per_pulse == 0u) {
         return false;
     }
     if (pc->state == IRR_PC_STATE_STOPPED || pc->state == IRR_PC_STATE_FAULT) {

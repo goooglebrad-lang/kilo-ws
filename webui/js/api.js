@@ -3,12 +3,21 @@
  * API, so a phone/tablet reaching the host calls the host, not itself. */
 const API = "/api/v1";
 
+async function apiResult(r) {
+  const body = await r.json().catch(() => null);
+  if (!r.ok) {
+    const error = new Error("HTTP " + r.status + (body && body.error ? ": " + body.error : " " + (r.statusText || "")));
+    error.status = r.status;
+    error.body = body;
+    throw error;
+  }
+  if (body === null) throw new Error("Invalid JSON response");
+  return body;
+}
+
 async function getJson(path) {
   const r = await fetch(API + path);
-  if (!r.ok) {
-    throw new Error("HTTP " + r.status + " " + (r.statusText || ""));
-  }
-  return r.json();
+  return apiResult(r);
 }
 
 async function postJson(path, body) {
@@ -17,10 +26,7 @@ async function postJson(path, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!r.ok) {
-    throw new Error("HTTP " + r.status + " " + (r.statusText || ""));
-  }
-  return r.json();
+  return apiResult(r);
 }
 
 /* Return text (for CSV export and non-JSON bodies). */

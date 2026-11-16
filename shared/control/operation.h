@@ -35,6 +35,16 @@ typedef uint64_t irr_operation_id_t;
 /** @brief Sentinel operation ID meaning "no operation". */
 #define IRR_OPERATION_ID_NONE 0ull
 
+/** @brief Opaque client retry identity; all zero means legacy/internal unkeyed. */
+typedef struct {
+    uint8_t bytes[16];
+} irr_operation_client_key_t;
+/** @brief Public owner-facing spelling of a client operation key. */
+typedef irr_operation_client_key_t irr_operation_key_t;
+
+/** @brief True for a nonzero 128-bit client key. */
+bool irr_operation_client_key_valid(const irr_operation_client_key_t *key);
+
 /**
  * @brief Sentinel for a volume that was not observed or cannot be bounded.
  *
@@ -99,8 +109,8 @@ typedef enum {
 /**
  * @brief A request to admit an operation.
  *
- * `window_start/close` bound eligibility; `expiry_us` bounds the
- * request-idempotency retry window. No raw actuator addresses: the arbiter
+ * `window_start/close` bound eligibility; `expiry_us` bounds new admission and
+ * dispatch, not retained-key identity. No raw actuator addresses: the arbiter
  * resolves the zone binding from `zone_id`.
  */
 typedef struct {
@@ -110,10 +120,27 @@ typedef struct {
     uint64_t requested_volume_ul;         /**< Total dose, microlitres. */
     irr_time_us window_start_us;          /**< IRR_TIME_NEVER = no start bound. */
     irr_time_us window_close_us;          /**< IRR_TIME_NEVER = no close bound. */
-    irr_time_us expiry_us;                /**< Request retry/idempotency window. */
+    irr_time_us expiry_us;                /**< Owner-derived admission/dispatch deadline. */
     int64_t civil_open_epoch_s;           /**< Optional civil open, epoch seconds. */
     int64_t civil_close_epoch_s;          /**< Optional civil close, epoch seconds. */
+    irr_operation_client_key_t client_key; /**< Durable client retry key. */
+    bool derived_window;                  /**< Owner-derived manual monotonic window. */
 } irr_operation_request_t;
+
+/**
+ * @brief Compare logical intent, not freshly derived admission timing.
+ *
+ * Scope is the trusted owner's external identity plus client_key. The owner
+ * authenticates/namespaces keys; this is not a caller authentication token.
+ * Compare trigger, zone, revision, volume, civil bounds, derived_window and
+ * explicit monotonic windows. Only keyed manual requests may mark windows as
+ * derived. expiry_us is an owner-derived admission deadline, never user intent;
+ * user-specified eligibility must use explicit window/civil fields. Binding and
+ * reservation are owner-derived evidence, not retry inputs. Keys never expire
+ * into new admissions while this journal is retained.
+ */
+bool irr_operation_request_same_intent(const irr_operation_request_t *a,
+                                     const irr_operation_request_t *b);
 
 /**
  * @brief The observed view of an operation.
@@ -140,6 +167,7 @@ typedef struct {
     uint8_t isolation_quality;             /**< @ref irr_isolation_quality_t value. */
     uint16_t queue_position;               /**< Position while queued. */
     uint32_t effective_revision;           /**< Configuration revision used. */
+    irr_operation_client_key_t client_key; /**< Original durable retry key. */
 } irr_operation_view_t;
 
 /** @brief Advertised queue capacity (shared contract; not admission authority). */

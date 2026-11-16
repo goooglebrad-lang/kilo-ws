@@ -133,6 +133,9 @@ struct Harness {
                        po.fault != IRR_PC_FAULT_NONE);
         fb.pc_dose_complete = po.dose_complete;
         fb.pc_dose_validity = irr_pc_measured_dose(&pc, &fb.pc_dose_ul);
+        fb.common_flow_pulses = pi.flow_pulses;
+        fb.common_flow_validity = IRR_VALIDITY_VALID;
+        fb.common_flow_sampled_us = now;
         return fb;
     }
 };
@@ -180,11 +183,27 @@ static DeliveryRequest request(int dest, uint32_t vc, uint32_t pc,
     return r;
 }
 
+static void flow_sample(Feedback &fb, irr_time_us now, uint64_t pulses)
+{
+    fb.common_flow_pulses = pulses;
+    fb.common_flow_validity = IRR_VALIDITY_VALID;
+    fb.common_flow_sampled_us = now;
+}
+
+static void finish_quiet(WateringCoordinator &w, Feedback &fb, irr_time_us now)
+{
+    flow_sample(fb, now, 100u);
+    (void)w.step(now, fb);
+    flow_sample(fb, now + 1, 100u);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)w.step(now + 1, fb).kind);
+}
+
 static void test_full_delivery_uses_real_cores(void)
 {
     CommissioningCoordinator c;
     DeviceSupervisor s(c);
     WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.configureFlowObservation(1000, 10000, true));
     commission(c, 1, 2);
     s.noteLink(1, true, 0);
     s.noteLink(2, true, 0);
@@ -691,6 +710,7 @@ static void test_success_terminal_is_durable(void)
     CommissioningCoordinator c;
     DeviceSupervisor s(c);
     WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.configureFlowObservation(1000, 10000, true));
     w.attachOperationStore(&store);
     commission(c, 1, 2);
     s.noteLink(1, true, 0);
@@ -856,6 +876,7 @@ static void test_stop_active_preserves_unrelated_queue(void)
     CommissioningCoordinator c;
     DeviceSupervisor s(c);
     WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.configureFlowObservation(1, 10000, true));
     w.attachOperationStore(&store);
     commission_three(c);
     s.noteLink(1, true, 0);
@@ -881,7 +902,7 @@ static void test_stop_active_preserves_unrelated_queue(void)
     fb.pc_terminal = true;
     TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcClose, (int)w.step(4, fb).kind);
     fb.vc_closed_ack = true;
-    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)w.step(5, fb).kind);
+    finish_quiet(w, fb, 5);
     TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Idle, (int)w.phase());
 
     irr_operation_store_entry_t entry;
@@ -905,6 +926,7 @@ static void test_stop_queued_preserves_active_and_other_queue(void)
     CommissioningCoordinator c;
     DeviceSupervisor s(c);
     WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.configureFlowObservation(1, 10000, true));
     w.attachOperationStore(&store);
     commission_three(c);
     s.noteLink(1, true, 0);
@@ -945,7 +967,7 @@ static void test_stop_queued_preserves_active_and_other_queue(void)
     fb.pc_terminal = true;
     TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcClose, (int)w.step(5, fb).kind);
     fb.vc_closed_ack = true;
-    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)w.step(6, fb).kind);
+    finish_quiet(w, fb, 6);
     TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Done, (int)w.phase());
     TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)w.step(7, fb).kind);
     TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Idle, (int)w.phase());
@@ -1173,7 +1195,7 @@ static void test_ambiguous_pc_terminal_is_not_success(void)
     TEST_ASSERT_EQUAL_UINT64(2500u, entry.view.common_meter_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN,
                              entry.view.estimated_destination_ul);
-    TEST_ASSERT_EQUAL_UINT64(0u, entry.view.uncertain_ul);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, entry.view.uncertain_ul);
 }
 
 static void test_terminal_commit_full_fences_admission_and_queue(void)
@@ -1352,8 +1374,7 @@ static void test_abort_pc_terminal_timeout_still_closes_vc(void)
         (int)WcCmdKind::None,
         (int)w.step(3 + WateringCoordinator::kPcTerminalTimeoutUs + 1, fb).kind);
     TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Idle, (int)w.phase());
-    /* The timeout means the pump stop is unknown; keep the shared PC scope
-     * inhibited. A confirmed valve close still records hydraulic isolation. */
+    /* ACK proves electrical closure only; pump stop and residual draw remain unknown. */
     TEST_ASSERT_TRUE(w.isInhibited(0));
 
     irr_operation_store_t recovered;
@@ -1369,7 +1390,7 @@ static void test_abort_pc_terminal_timeout_still_closes_vc(void)
                              entry.view.estimated_destination_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN,
                              entry.view.uncertain_ul);
-    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_HYDRAULIC,
+    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_ELECTRICAL,
                           entry.view.isolation_quality);
 }
 
@@ -1437,9 +1458,8 @@ static void test_stop_requested_terminal_timeout_is_uncertain_not_success(void)
                              entry.view.estimated_destination_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN,
                              entry.view.uncertain_ul);
-    /* The VC did confirm closed, so isolation is hydraulically established even
-     * though the unconfirmed pump stop keeps the overall outcome uncertain. */
-    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_HYDRAULIC,
+    /* The VC ACK is electrical evidence, not mechanical or hydraulic proof. */
+    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_ELECTRICAL,
                           entry.view.isolation_quality);
 }
 
@@ -1636,7 +1656,7 @@ static void test_pc_loss_abort_waits_for_vc_close_before_terminal(void)
                              entry.view.estimated_destination_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN,
                              entry.view.uncertain_ul);
-    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_HYDRAULIC,
+    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_ELECTRICAL,
                           entry.view.isolation_quality);
 }
 
@@ -1796,7 +1816,7 @@ static void test_abort_stale_closed_ack_still_issues_vc_close(void)
     TEST_ASSERT_TRUE(irr_operation_store_get(&recovered, 1u, &entry));
     TEST_ASSERT_TRUE(entry.terminal_committed);
     TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_UNCERTAIN, entry.view.outcome);
-    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_HYDRAULIC,
+    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_ELECTRICAL,
                           entry.view.isolation_quality);
 }
 
@@ -1840,7 +1860,7 @@ static void test_await_vc_ack_deadline_aborts_and_closes(void)
     TEST_ASSERT_TRUE(irr_operation_store_get(&recovered, 1u, &entry));
     TEST_ASSERT_TRUE(entry.terminal_committed);
     TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_UNCERTAIN, entry.view.outcome);
-    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_HYDRAULIC,
+    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_ELECTRICAL,
                           entry.view.isolation_quality);
 }
 
@@ -1895,8 +1915,8 @@ static void test_abort_preserves_measured_dose(void)
     TEST_ASSERT_EQUAL_UINT64(1234u, entry.view.common_meter_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN,
                              entry.view.estimated_destination_ul);
-    TEST_ASSERT_EQUAL_UINT64(0u, entry.view.uncertain_ul);
-    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_HYDRAULIC,
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, entry.view.uncertain_ul);
+    TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_ELECTRICAL,
                           entry.view.isolation_quality);
 }
 
@@ -2497,6 +2517,7 @@ static void test_known_vcless_success_does_not_latch_recovery(void)
     CommissioningCoordinator c;
     DeviceSupervisor s(c);
     WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.configureFlowObservation(1, 10000, true));
     w.attachOperationStore(&store);
     TEST_ASSERT_TRUE(c.addDevice(2, DeviceRole::Pc, 2));
     TEST_ASSERT_TRUE(c.bindZone(73u, 4, 2, 0, 1));
@@ -2515,11 +2536,11 @@ static void test_known_vcless_success_does_not_latch_recovery(void)
         fb.pc_dose_validity = IRR_VALIDITY_VALID;
         TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)w.step(now + 2, fb).kind);
         fb.pc_terminal = true;
-        (void)w.step(now + 3, fb);
+        finish_quiet(w, fb, now + 3);
         irr_operation_store_entry_t entry;
         TEST_ASSERT_TRUE(irr_operation_store_get(&store, (uint64_t)i + 1u, &entry));
         TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_SUCCESS, entry.view.outcome);
-        TEST_ASSERT_EQUAL_UINT8(IRR_ISOLATION_ELECTRICAL, entry.view.isolation_quality);
+        TEST_ASSERT_EQUAL_UINT8(IRR_ISOLATION_HYDRAULIC, entry.view.isolation_quality);
         TEST_ASSERT_EQUAL_UINT64(5000u, entry.view.common_meter_ul);
         TEST_ASSERT_FALSE(irr_operation_store_recovery_required(&store));
         (void)w.step(now + 4, fb);
@@ -2539,6 +2560,7 @@ static void test_terminal_evidence_is_not_rewritten_by_a_late_stop(void)
         CommissioningCoordinator c;
         DeviceSupervisor s(c);
         WateringCoordinator w(c, s);
+        TEST_ASSERT_TRUE(w.configureFlowObservation(1, 10000, true));
         w.attachOperationStore(&store);
         const bool vcless = variant == 2u;
         if (vcless) {
@@ -2566,7 +2588,7 @@ static void test_terminal_evidence_is_not_rewritten_by_a_late_stop(void)
             TEST_ASSERT_TRUE(w.stopOperation(1u, 4));
             TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)w.phase());
             fb.vc_closed_ack = true;
-            (void)w.step(5, fb);
+            finish_quiet(w, fb, 5);
         } else {
             if (variant == 3u) {
                 fb.pc_dose_complete = true;
@@ -2578,11 +2600,12 @@ static void test_terminal_evidence_is_not_rewritten_by_a_late_stop(void)
             fb.pc_terminal = true;
             if (variant == 1u) fb.pc_dose_validity = IRR_VALIDITY_INVALID;
             (void)w.step(5, fb);
+            if (vcless) finish_quiet(w, fb, 6);
             if (!vcless) {
                 fb.vc_closed_ack = true;
                 /* A previously verified final total must survive later missing fields. */
                 if (variant == 3u) fb.pc_dose_validity = IRR_VALIDITY_UNKNOWN;
-                (void)w.step(6, fb);
+                finish_quiet(w, fb, 6);
             }
         }
         irr_operation_store_entry_t entry;
@@ -2595,7 +2618,7 @@ static void test_terminal_evidence_is_not_rewritten_by_a_late_stop(void)
                                  entry.view.uncertain_ul);
         TEST_ASSERT_EQUAL_INT(variant < 2u, irr_operation_store_recovery_required(&store));
         if (vcless)
-            TEST_ASSERT_EQUAL_UINT8(IRR_ISOLATION_ELECTRICAL, entry.view.isolation_quality);
+            TEST_ASSERT_EQUAL_UINT8(IRR_ISOLATION_HYDRAULIC, entry.view.isolation_quality);
     }
 }
 
@@ -2622,9 +2645,459 @@ static void test_first_store_attachment_is_rejected_while_volatile_work_is_busy(
     }
 }
 
+static void test_deadline_permit_clamps_queue_delay_not_dispatched_grant(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(c.addDevice(2, DeviceRole::Pc, 200));
+    TEST_ASSERT_TRUE(c.arm(2)); s.noteLink(2, true, 0);
+    auto first = request(0, 0, 2, 1000, 1000000, 1000000);
+    first.permit_until_deadline = true;
+    first.window_start_us = 0; first.window_close_us = 60000000;
+    irr_operation_id_t first_id;
+    TEST_ASSERT_TRUE(w.enqueue(first, 0, &first_id));
+    auto next = request(1, 0, 2, 2000, 20000000, 20000000);
+    next.permit_until_deadline = true;
+    next.window_start_us = 0; next.window_close_us = 60000000;
+    /* The complete original cap need not fit after its queued predecessor;
+     * only the remaining positive cap is granted when it actually dispatches. */
+    TEST_ASSERT_TRUE(w.enqueue(next, 0));
+    TEST_ASSERT_TRUE(w.stopOperation(first_id, 1000));
+    Feedback fb;
+    s.noteLink(2, true, 5000000);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)w.step(5000000, fb).kind);
+    TEST_ASSERT_EQUAL_INT64(15000000, w.current().pc_permit_us);
+    s.noteLink(2, true, 6000000);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStart, (int)w.step(6000000, fb).kind);
+    TEST_ASSERT_EQUAL_INT64(14000000, w.current().pc_permit_us);
+    TEST_ASSERT_EQUAL_INT64(20000000, w.current().deadline);
+    TEST_ASSERT_EQUAL_INT64(60000000, w.current().window_close_us);
+    s.noteLink(2, true, 7000000);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)w.step(7000000, fb).kind);
+    TEST_ASSERT_EQUAL_INT64(14000000, w.current().pc_permit_us);
+    /* A later request carries its own default-false flag, not the old mode. */
+    auto legacy = request(2, 0, 2, 1000, 40000000, 3000000);
+    TEST_ASSERT_FALSE(legacy.permit_until_deadline);
+    fb.pc_dose_complete = true;
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)w.step(7000001, fb).kind);
+    fb.pc_terminal = true;
+    (void)w.step(7000002, fb);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Done, (int)w.phase());
+    (void)w.step(7000003, Feedback{});
+    TEST_ASSERT_TRUE(w.enqueue(legacy, 7000004));
+    (void)w.step(7000005, Feedback{});
+    TEST_ASSERT_FALSE(w.current().permit_until_deadline);
+    TEST_ASSERT_EQUAL_INT64(3000000, w.current().pc_permit_us);
+}
+
+static void test_deadline_permit_invalid_and_expired_instants_never_start_pc(void)
+{
+    const irr_time_us invalid[] = {-1, IRR_TIME_NEVER, 10000000, 10000001};
+    for (int stage = 0; stage < 3; ++stage) {
+        for (const irr_time_us now : invalid) {
+            CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+            commission(c, 1, 2); s.noteLink(1, true, 0); s.noteLink(2, true, 0);
+            auto r = request(0, 1, 2, 5000, 10000000, 10000000);
+            r.permit_until_deadline = true;
+            TEST_ASSERT_TRUE(w.enqueue(r, 0));
+            Feedback fb;
+            if (stage >= 1) {
+                TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)w.step(0, fb).kind);
+            }
+            if (stage >= 2) {
+                fb.vc_open_ack = true;
+                (void)w.step(1, fb);
+                TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::StartPc, (int)w.phase());
+            }
+            const auto cmd = w.step(now, fb);
+            TEST_ASSERT_NOT_EQUAL((int)WcCmdKind::PcStart, (int)cmd.kind);
+            TEST_ASSERT_EQUAL_INT64(0, w.current().pc_permit_us);
+            TEST_ASSERT_EQUAL_INT64(10000000, w.current().deadline);
+        }
+    }
+}
+
+static void test_fixed_permit_keeps_legacy_feasibility_and_duration(void)
+{
+    for (int full = 0; full < 2; ++full) {
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        commission(c, 1, 2); s.noteLink(1, true, 0); s.noteLink(2, true, 0);
+        auto r = request(0, 1, 2, 5000, 10000000, full ? 10000000 : 3000000);
+        r.window_start_us = 0; r.window_close_us = 60000000;
+        TEST_ASSERT_FALSE(r.permit_until_deadline);
+        TEST_ASSERT_TRUE(w.enqueue(r, 0));
+        Feedback fb;
+        auto cmd = w.step(10000, fb);
+        if (full) {
+            TEST_ASSERT_NOT_EQUAL((int)WcCmdKind::VcOpen, (int)cmd.kind);
+            TEST_ASSERT_EQUAL_INT64(10000000, w.current().pc_permit_us);
+        } else {
+            TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)cmd.kind);
+            fb.vc_open_ack = true;
+            (void)w.step(20000, fb);
+            TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStart, (int)w.step(30000, fb).kind);
+            TEST_ASSERT_EQUAL_INT64(3000000, w.current().pc_permit_us);
+        }
+    }
+}
+
+struct FlowObserverFixture {
+    CommissioningCoordinator c;
+    DeviceSupervisor s{c};
+    WateringCoordinator w{c, s};
+    irr_operation_store_t store;
+    Feedback fb;
+
+    void init(bool qualified = true, bool configured = true)
+    {
+        reset_operation_media();
+        recover_operation_store(store);
+        if (configured) TEST_ASSERT_TRUE(w.configureFlowObservation(10, 20, qualified));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        commission(c, 1, 2);
+        s.noteLink(1, true, 0);
+        s.noteLink(2, true, 0);
+    }
+
+    void stop(irr_time_us base = 0, uint64_t pulses = 100)
+    {
+        fb = Feedback{};
+        TEST_ASSERT_TRUE(w.enqueue(request(0, 1, 2, 5000, 10000000, 3000000), base));
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)w.step(base, fb).kind);
+        fb.vc_open_ack = true;
+        (void)w.step(base + 1, fb);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStart, (int)w.step(base + 2, fb).kind);
+        fb.pc_dose_complete = true;
+        fb.pc_dose_ul = 5000;
+        fb.pc_dose_validity = IRR_VALIDITY_VALID;
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)w.step(base + 3, fb).kind);
+        fb.pc_terminal = true;
+        flow_sample(fb, base + 4, pulses);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcClose, (int)w.step(base + 4, fb).kind);
+        fb.vc_closed_ack = true;
+    }
+
+    void terminal(irr_operation_id_t id, bool hydraulic)
+    {
+        irr_operation_store_entry_t entry;
+        TEST_ASSERT_TRUE(irr_operation_store_get(&store, id, &entry));
+        TEST_ASSERT_TRUE(entry.terminal_committed);
+        TEST_ASSERT_EQUAL_INT(hydraulic ? IRR_ISOLATION_HYDRAULIC : IRR_ISOLATION_ELECTRICAL,
+                              entry.view.isolation_quality);
+        TEST_ASSERT_EQUAL_INT(hydraulic ? IRR_OP_OUTCOME_SUCCESS : IRR_OP_OUTCOME_UNCERTAIN,
+                              entry.view.outcome);
+        TEST_ASSERT_EQUAL_UINT64(hydraulic ? 0u : IRR_OPERATION_VOLUME_UNKNOWN,
+                                 entry.view.uncertain_ul);
+        TEST_ASSERT_EQUAL_INT(!hydraulic, irr_operation_store_recovery_required(&store));
+        irr_operation_store_t recovered;
+        recover_operation_store(recovered);
+        irr_operation_store_entry_t durable;
+        TEST_ASSERT_TRUE(irr_operation_store_get(&recovered, id, &durable));
+        TEST_ASSERT_TRUE(durable.terminal_committed);
+        TEST_ASSERT_EQUAL_INT(entry.view.outcome, durable.view.outcome);
+        TEST_ASSERT_EQUAL_INT(entry.view.isolation_quality, durable.view.isolation_quality);
+        TEST_ASSERT_EQUAL_UINT64(entry.view.uncertain_ul, durable.view.uncertain_ul);
+    }
+};
+
+static void test_flow_ack_alone_or_unqualified_is_not_hydraulic(void)
+{
+    for (unsigned configured = 0; configured < 2; ++configured) {
+        FlowObserverFixture f;
+        f.init(false, configured != 0);
+        f.stop();
+        flow_sample(f.fb, 5, 100);
+        (void)f.w.step(5, f.fb);
+        f.terminal(1, false);
+    }
+}
+
+static void test_flow_quiet_requires_distinct_postclose_samples(void)
+{
+    FlowObserverFixture f;
+    f.init();
+    f.stop();
+    flow_sample(f.fb, 5, 100);
+    (void)f.w.step(5, f.fb);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)f.w.phase());
+    (void)f.w.step(15, f.fb); /* Wall time alone cannot advance a repeated sample. */
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)f.w.phase());
+    flow_sample(f.fb, 14, 100);
+    (void)f.w.step(15, f.fb);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)f.w.phase());
+    flow_sample(f.fb, 15, 100);
+    (void)f.w.step(15, f.fb);
+    f.terminal(1, true);
+}
+
+static void test_flow_stale_replayed_future_and_prestop_samples(void)
+{
+    for (unsigned variant = 0; variant < 4; ++variant) {
+        FlowObserverFixture f;
+        f.init();
+        f.stop();
+        flow_sample(f.fb, variant == 2 ? 6 : variant == 3 ? 3 : 5, 100);
+        (void)f.w.step(5, f.fb);
+        if (variant == 0) {
+            flow_sample(f.fb, 5, 100);
+            (void)f.w.step(26, f.fb); /* Older than max age, not quiet proof. */
+        } else if (variant == 1) {
+            flow_sample(f.fb, 4, 100); /* Reordered post-stop observation. */
+            (void)f.w.step(6, f.fb);
+        }
+        if (variant == 0 || variant == 3) {
+            TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)f.w.phase());
+            (void)f.w.step(35, f.fb);
+        }
+        f.terminal(1, false);
+        TEST_ASSERT_TRUE(f.w.isInhibited(0));
+    }
+}
+
+static void test_flow_poststop_pulse_wrap_or_conflicting_repeat_is_unknown(void)
+{
+    for (unsigned variant = 0; variant < 3; ++variant) {
+        FlowObserverFixture f;
+        f.init();
+        f.stop(0, variant == 1 ? UINT64_MAX : 100);
+        flow_sample(f.fb, variant == 2 ? 4 : 5, variant == 1 ? 0 : 101);
+        (void)f.w.step(5, f.fb);
+        f.terminal(1, false);
+        TEST_ASSERT_TRUE(f.w.isInhibited(0));
+    }
+}
+
+static void test_flow_new_operation_resets_counter_and_quiet_baseline(void)
+{
+    FlowObserverFixture f;
+    f.init();
+    for (unsigned op = 0; op < 2; ++op) {
+        const irr_time_us base = op * 20;
+        const uint64_t pulses = op == 0 ? 100 : 200;
+        f.stop(base, pulses);
+        flow_sample(f.fb, base + 5, pulses);
+        (void)f.w.step(base + 5, f.fb);
+        TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)f.w.phase());
+        flow_sample(f.fb, base + 15, pulses);
+        (void)f.w.step(base + 15, f.fb);
+        f.terminal(op + 1, true);
+        (void)f.w.step(base + 16, f.fb);
+    }
+    TEST_ASSERT_EQUAL_UINT64(10000u, f.w.volumeAccounted(0));
+}
+
+static void test_flow_missing_samples_timeout_is_bounded(void)
+{
+    FlowObserverFixture f;
+    f.init();
+    f.stop();
+    f.fb.common_flow_validity = IRR_VALIDITY_UNKNOWN;
+    (void)f.w.step(5, f.fb);
+    (void)f.w.step(34, f.fb);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Isolating, (int)f.w.phase());
+    (void)f.w.step(35, f.fb);
+    f.terminal(1, false);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Done, (int)f.w.phase());
+    TEST_ASSERT_TRUE(f.w.isInhibited(0));
+}
+
+static void test_flow_configuration_rejects_late_or_invalid_changes(void)
+{
+    FlowObserverFixture f;
+    TEST_ASSERT_FALSE(f.w.configureFlowObservation(0, 20, true));
+    TEST_ASSERT_FALSE(f.w.configureFlowObservation(10, 0, true));
+    TEST_ASSERT_FALSE(f.w.configureFlowObservation(IRR_TIME_NEVER, 20, true));
+    TEST_ASSERT_FALSE(f.w.configureFlowObservation(INT64_MAX - 10, 20, true));
+    f.init();
+    TEST_ASSERT_FALSE(f.w.configureFlowObservation(10, 20, true)); /* Attached store. */
+    CommissioningCoordinator c;
+    DeviceSupervisor s(c);
+    WateringCoordinator w(c, s);
+    TEST_ASSERT_TRUE(w.configureFlowObservation(10, 20, true));
+    TEST_ASSERT_TRUE(w.configureFlowObservation(10, 20, true));
+    TEST_ASSERT_FALSE(w.configureFlowObservation(11, 20, true));
+    TEST_ASSERT_TRUE(w.enqueue(request(0, 1, 2, 5000, 10000000, 3000000), 0));
+    TEST_ASSERT_FALSE(w.configureFlowObservation(10, 20, true)); /* Queued work. */
+    f.stop();
+    TEST_ASSERT_FALSE(f.w.configureFlowObservation(10, 20, true)); /* Active work. */
+}
+
+static void test_flow_observer_without_electrical_close_cannot_stall_abort(void)
+{
+    for (unsigned unreachable = 0; unreachable < 2; ++unreachable) {
+        FlowObserverFixture f;
+        f.init();
+        f.stop();
+        f.w.abort(5);
+        f.fb.vc_closed_ack = false;
+        if (unreachable) f.s.noteLink(1, false, 5);
+        (void)f.w.step(5, f.fb);
+        const irr_time_us bound = 4 + WateringCoordinator::kVcCloseTimeoutUs;
+        (void)f.w.step(bound, f.fb);
+        (void)f.w.step(bound + 1, f.fb);
+        irr_operation_store_entry_t entry;
+        TEST_ASSERT_TRUE(irr_operation_store_get(&f.store, 1u, &entry));
+        TEST_ASSERT_TRUE(entry.terminal_committed);
+        TEST_ASSERT_EQUAL_INT(IRR_ISOLATION_NONE, entry.view.isolation_quality);
+        TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_UNCERTAIN, entry.view.outcome);
+        TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, entry.view.uncertain_ul);
+        TEST_ASSERT_TRUE(f.w.isInhibited(0));
+        TEST_ASSERT_FALSE(f.w.active());
+    }
+}
+
+static WateringCoordinator::FreshSessionEvidence session_sample(irr_time_us now,
+    uint64_t generation = 1, bool bootstrap = false)
+{
+    WateringCoordinator::FreshSessionEvidence e{};
+    e.pc_serial = 2;
+    e.domain = 7;
+    e.generation = generation;
+    e.sampled_us = now;
+    e.qualified = true;
+    e.bootstrap_zero = bootstrap;
+    e.flow_pulses = 100;
+    return e;
+}
+
+static void test_session_change_discards_active_quiet_and_old_stop(void)
+{
+    for (unsigned variant = 0; variant < 3; ++variant) {
+        FlowObserverFixture f; f.init();
+        if (variant != 1) TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(0, 1, true)));
+        f.stop();
+        f.fb.vc_open_ack = false;
+        if (variant != 1) TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(5)));
+        flow_sample(f.fb, 5, 100);
+        (void)f.w.step(5, f.fb);
+        auto changed = session_sample(15, 2);
+        if (variant == 2) { changed.domain = 8; changed.generation = 1; }
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(changed));
+        flow_sample(f.fb, 15, 100);
+        (void)f.w.step(15, f.fb);
+        WateringCoordinator::QuiescenceCertificate certificate;
+        TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 15, certificate));
+        f.terminal(1, false);
+    }
+}
+
+static void test_session_bootstrap_cannot_override_known_dispatch(void)
+{
+    FlowObserverFixture f; f.init();
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(0, 1, true)));
+    f.stop();
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(5, 1, true)));
+    WateringCoordinator::QuiescenceCertificate certificate;
+    TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 5, certificate));
+    auto untrusted = session_sample(6, 2, true); untrusted.qualified = false;
+    TEST_ASSERT_FALSE(f.w.noteFreshSession(untrusted));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(7, 1, true)));
+    TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 7, certificate));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(8, 2, true)));
+    TEST_ASSERT_TRUE(f.w.quiescenceCertificate(2, 8, certificate));
+    auto other_domain = session_sample(9, 1, true); other_domain.domain = 8;
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(other_domain));
+    TEST_ASSERT_TRUE(f.w.quiescenceCertificate(2, 9, certificate));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(10, 1, true)));
+    TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 10, certificate));
+}
+
+static void test_stop_flow_certificate_continuous_renewal_and_gap(void)
+{
+    FlowObserverFixture f; f.init();
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(0, 1, true)));
+    f.stop(); f.fb.vc_open_ack = false;
+    for (irr_time_us now = 5; now <= 15; now += 10) {
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(now)));
+        flow_sample(f.fb, now, 100);
+        (void)f.w.step(now, f.fb);
+    }
+    WateringCoordinator::QuiescenceCertificate certificate;
+    TEST_ASSERT_TRUE(f.w.quiescenceCertificate(2, 15, certificate));
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_STORE_QUIESCENCE_STOP_FLOW, certificate.basis);
+    (void)f.w.step(16, Feedback{});
+    for (irr_time_us now = 25; now <= 205; now += 10) {
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(now)));
+        TEST_ASSERT_TRUE(f.w.quiescenceCertificate(2, now, certificate));
+        TEST_ASSERT_EQUAL_INT64(now, certificate.observed_us);
+    }
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(226)));
+    TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 226, certificate));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(227, 1, true)));
+    TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 227, certificate));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(228, 2, true)));
+    TEST_ASSERT_TRUE(f.w.quiescenceCertificate(2, 228, certificate));
+}
+
+static void test_session_counter_contradiction_is_synchronous_and_sticky(void)
+{
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        FlowObserverFixture f; f.init();
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(10, 1, true)));
+        auto changed = session_sample(fault == 1 ? 10 : fault == 2 ? 9 : 11);
+        changed.flow_pulses = fault == 3 ? 99 : 101;
+        TEST_ASSERT_FALSE(f.w.noteFreshSession(changed));
+        WateringCoordinator::QuiescenceCertificate certificate;
+        TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 11, certificate));
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(12, 2, true)));
+        TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 12, certificate));
+        TEST_ASSERT_FALSE(f.w.enqueue(request(0, 1, 2, 5000, 10000000, 3000000), 12));
+    }
+}
+
+static void test_session_future_or_expired_lookup_discards_proof_and_output(void)
+{
+    for (unsigned future = 0; future < 2; ++future) {
+        FlowObserverFixture f; f.init();
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(10, 1, true)));
+        WateringCoordinator::QuiescenceCertificate certificate;
+        certificate.valid = true;
+        TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, future ? 9 : 31, certificate));
+        TEST_ASSERT_FALSE(certificate.valid);
+        TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(future ? 11 : 32, 1, true)));
+        TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, future ? 11 : 32, certificate));
+    }
+}
+
+static void test_unrelated_pc_session_does_not_rebind_active_observer(void)
+{
+    FlowObserverFixture f; f.init();
+    TEST_ASSERT_TRUE(f.c.addDevice(3, DeviceRole::Pc, 3));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(0, 1, true)));
+    auto unrelated = session_sample(0, 1, true); unrelated.pc_serial = 3;
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(unrelated));
+    f.stop(); f.fb.vc_open_ack = false;
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(5)));
+    flow_sample(f.fb, 5, 100); (void)f.w.step(5, f.fb);
+    unrelated.sampled_us = 15; unrelated.generation = 2;
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(unrelated));
+    WateringCoordinator::QuiescenceCertificate certificate;
+    TEST_ASSERT_FALSE(f.w.quiescenceCertificate(2, 15, certificate));
+    TEST_ASSERT_TRUE(f.w.noteFreshSession(session_sample(15)));
+    flow_sample(f.fb, 15, 100); (void)f.w.step(15, f.fb);
+    TEST_ASSERT_TRUE(f.w.quiescenceCertificate(2, 15, certificate));
+    TEST_ASSERT_EQUAL_UINT64(1, certificate.session.generation);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_session_change_discards_active_quiet_and_old_stop);
+    RUN_TEST(test_session_bootstrap_cannot_override_known_dispatch);
+    RUN_TEST(test_stop_flow_certificate_continuous_renewal_and_gap);
+    RUN_TEST(test_session_counter_contradiction_is_synchronous_and_sticky);
+    RUN_TEST(test_session_future_or_expired_lookup_discards_proof_and_output);
+    RUN_TEST(test_unrelated_pc_session_does_not_rebind_active_observer);
+    RUN_TEST(test_flow_ack_alone_or_unqualified_is_not_hydraulic);
+    RUN_TEST(test_flow_quiet_requires_distinct_postclose_samples);
+    RUN_TEST(test_flow_stale_replayed_future_and_prestop_samples);
+    RUN_TEST(test_flow_poststop_pulse_wrap_or_conflicting_repeat_is_unknown);
+    RUN_TEST(test_flow_new_operation_resets_counter_and_quiet_baseline);
+    RUN_TEST(test_flow_missing_samples_timeout_is_bounded);
+    RUN_TEST(test_flow_configuration_rejects_late_or_invalid_changes);
+    RUN_TEST(test_flow_observer_without_electrical_close_cannot_stall_abort);
+    RUN_TEST(test_deadline_permit_clamps_queue_delay_not_dispatched_grant);
+    RUN_TEST(test_deadline_permit_invalid_and_expired_instants_never_start_pc);
+    RUN_TEST(test_fixed_permit_keeps_legacy_feasibility_and_duration);
     RUN_TEST(test_full_delivery_uses_real_cores);
     RUN_TEST(test_lost_vc_ack_waits);
     RUN_TEST(test_serialized_deliveries_separate_accounting);

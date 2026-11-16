@@ -109,3 +109,51 @@ The host CCU harness shall substitute hardware through the HAL clock seam and fi
 - **Task:** —
 - **Evidence:** test_file_media · test_sim_speed
 - **Deprecated by:** —
+
+### SIM-T-010 — Closed-loop controller/world separation  [priority: M · status: planned] {NEW:2026-11-14}
+
+The simulator shall compose real WC CCU, WC PSU, PC and VC application cores with explicit clock, serial, GPIO/ADC/pulse and media adapters. Controller outputs shall drive the world; hardware-observable adapters shall feed controller inputs; a separate observer shall inspect truth for assertions. Test UI, HTTP projection and scenario assertions shall not directly set controller faults, successful completion or actuator feedback. Shortcuts/mocks shall be declared in the run manifest and shall not qualify as full closed-loop evidence.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/system.md §8 items 1,5-9; input_documents/sim.md §§1,5-7; SIM-T-001; SIM-T-008; plans/host-ccu-harness-plan.md; sim/design-context.md decomposition
+- **Verify:** Planned acceptance SIM-A05: trace browser/manual/scheduled/moisture commands through shared controller, wire, actuator and sensor paths; disconnect each adapter and verify natural failure instead of projection-created success.
+- **Task:** GP-19 / GP-23
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SIM-T-011 — Deterministic scheduling and mutation boundary  [priority: M · status: planned] {NEW:2026-11-14}
+
+One virtual-time owner shall totally order external actions, wire delivery, controller service, world integration, sensor sampling and observations using a documented stable tie-break rule. Step size, integration tolerances and zero-time event limits shall be explicit bounded parameters. Paused reads shall not advance time; simultaneous browser writes shall be serialized with generation/revision checks. Reset shall invalidate queued old-generation actions. Speed shall change pacing only; civil-time jumps shall not move monotonic deadlines.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/sim.md §8; SIM-T-003; SIM-T-005; plans/host-ccu-harness-plan.md phases 3,5
+- **Verify:** Planned acceptance SIM-A06: same seed/input at x1/x2/x10 and with different polling clients yields identical canonical virtual trace; test same-instant stop/renewal, civil clock jump, reset with pending action and stale browser mutation.
+- **Task:** GP-23
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SIM-T-012 — Hardware-observability and fidelity contract  [priority: M · status: planned] {NEW:2026-11-14}
+
+Each modeled sensor, actuator, rail and medium shall declare its fixed-hardware counterpart, units, quality, delay, range, simplifications and qualification level. Model-only quantities such as per-VC hydraulic pressure shall not enter target-equivalent telemetry without a supported sensor. World models shall account for tank/pipe/outlet/soil volume and loss with declared conservation tolerance. Virtual bus contention and delays shall not be serialized away. Host evidence shall explicitly exclude electrical, RF, real-time scheduling, calibration, filesystem power-loss and mechanical guarantees not independently measured.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/system.md §8 items 1,5; input_documents/simui.md items 7,12-13; input_documents/vc.md hardware; input_documents/pc.md hardware; docs/SYSTEM-DESIGN.md §1.6; sim/design-context.md S-03
+- **Verify:** Planned acceptance SIM-A07: adapter inventory review, model-only pressure isolation, conservation residual over repeat cycles, sensor lag/invalidity and simultaneous replies; report the hardware evidence still required for every unqualified limit.
+- **Task:** GP-22
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SIM-T-013 — CI campaign isolation and independent oracles  [priority: M · status: planned] {NEW:2026-11-14}
+
+CI shall run strict schema/unit/component/scenario tests and the test-UI browser acceptance separately from target build/size and hardware gates. Every scenario shall use a private media/action namespace, bounded virtual execution and bounded wall watchdog, with cleanup and retained failure artifacts. Oracles shall independently check physical output, allowed state transitions, timing and negative actuation, rather than echoing control flags. Missing tools, unsupported features, hangs, assertion failures and insufficient qualified scenario count shall not be reported as pass.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/system.md §8 item 3; SIM-T-004; docs/TESTING.md; .github/workflows/ci.yml; sim/design-context.md CI acceptance
+- **Verify:** Planned acceptance SIM-A08: clean host-only build/campaign, two concurrent isolated runs, deliberate assertion failure, hang, stale-media contamination and missing-browser dependency; verify bounded non-success plus replay artifacts, with no claim that host pass proves target operation.
+- **Task:** GP-36
+- **Evidence:** —
+- **Deprecated by:** —

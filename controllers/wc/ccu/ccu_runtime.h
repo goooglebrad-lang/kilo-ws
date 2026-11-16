@@ -31,6 +31,7 @@
 
 #include "shared/control/clock_authority.h"
 #include "shared/data/media.h"
+#include "shared/data/config_service.h"
 
 /* Boot-integrity check ids (S14). The durable operation journal is a separate
  * blocking check: identity/config/bus can pass while admission storage is
@@ -48,6 +49,70 @@
 /** @brief Boot check: control-run guard state. */
 #define IRR_CCU_BOOT_CHECK_RUN_GUARD 6u
 
+/* Stable diagnostic reason bits. These describe known inhibits, never permits. */
+enum {
+    IRR_CCU_READINESS_STORE = 1u << 0,
+    IRR_CCU_READINESS_CONFIGURATION = 1u << 1,
+    IRR_CCU_READINESS_BOOT = 1u << 2,
+    IRR_CCU_READINESS_NOT_OWNED = 1u << 3,
+    IRR_CCU_READINESS_FROZEN = 1u << 4,
+    IRR_CCU_READINESS_REVOKED = 1u << 5,
+    IRR_CCU_READINESS_SUSPENDED = 1u << 6,
+    IRR_CCU_READINESS_BUDGET = 1u << 7,
+    IRR_CCU_READINESS_CLOCK = 1u << 8,
+    IRR_CCU_READINESS_RECOVERY = 1u << 9,
+    IRR_CCU_READINESS_RECOVERY_PENDING = 1u << 10,
+    IRR_CCU_READINESS_HAZARD = 1u << 11,
+    IRR_CCU_READINESS_BUSY = 1u << 12,
+    IRR_CCU_READINESS_ZONE_MISSING = 1u << 13,
+    IRR_CCU_READINESS_ZONE_UNCOMMISSIONED = 1u << 14,
+    IRR_CCU_READINESS_ZONE_DISABLED = 1u << 15,
+    IRR_CCU_READINESS_ZONE_UNCONFIGURED = 1u << 16,
+    IRR_CCU_READINESS_ZONE_DISARMED = 1u << 17,
+    IRR_CCU_READINESS_ZONE_UNREACHABLE = 1u << 18
+};
+
+typedef struct {
+    uint64_t zone_id; /* Zero means no selected zone. */
+    bool exists, commissioned, enabled, configured, armed, reachable;
+    uint32_t reasons;
+} irr_ccu_zone_readiness_t;
+
+typedef struct {
+    bool readable, store_ready, configuration_ready, boot_checks_passed;
+    irr_time_us observed_at_us;
+    uint64_t effective_revision;
+    int store_status;
+    bool run_owned, run_frozen, run_revoked, control_suspended;
+    bool budget_configured, budget_known, budget_uncertain, budget_ready;
+    bool inventory_seen;
+    uint64_t inventory_ul; /* Retained ledger inventory, not live hydraulic evidence. */
+    bool clock_valid, recovery_required, recovery_commands_pending;
+    bool pending_hazards, busy, global_ready;
+    bool eligibility_complete, admission_eligible;
+    uint32_t reasons;
+    irr_ccu_zone_readiness_t selected_zone;
+} irr_ccu_readiness_t;
+
+typedef enum {
+    IRR_CCU_PREVIEW_OCCURRENCE = 0,
+    IRR_CCU_PREVIEW_INVALID_CLOCK,
+    IRR_CCU_PREVIEW_OFF,
+    IRR_CCU_PREVIEW_MOISTURE,
+    IRR_CCU_PREVIEW_PENDING_SCAN,
+    IRR_CCU_PREVIEW_NO_OCCURRENCE
+} irr_ccu_preview_reason_t;
+
+/* Owner-thread diagnostic only, never admission or sensor eligibility evidence.
+ * Epoch fields are UTC seconds and meaningful only when has_occurrence is true. */
+typedef struct {
+    uint64_t zone_id, revision, effective_revision;
+    irr_config_policy_t policy;
+    irr_ccu_preview_reason_t reason;
+    bool has_occurrence;
+    int64_t occurrence_utc_epoch_s, window_close_utc_epoch_s;
+} irr_ccu_policy_preview_t;
+
 #ifdef __cplusplus
 
 #include "controllers/wc/ccu/check_coordinator.h"
@@ -56,6 +121,7 @@
 #include "shared/control/quality.h"
 #include "shared/data/operation_store.h"
 #include "shared/data/clock_store.h"
+#include "shared/data/config_service.h"
 
 namespace irr {
 namespace wc {
@@ -107,6 +173,16 @@ public:
      *                  invalid identity or while work is live.
      */
     bool configureStorageIdentity(const irr_operation_store_identity_t &identity);
+    /* Explicit externally qualified profile, installed before journal recovery.
+     * Provisioning permission never implies inventory or cold run authority. */
+    bool configureBudgetProfile(const irr_operation_budget_profile_t &profile, bool explicit_provision);
+    irr_operation_store_status_t reconcileBudgetInventory(uint64_t water_ul,
+        irr_time_us now_us, bool explicit_provision);
+    bool budgetSnapshot(irr_budget_t &out) const;
+    bool budgetProfile(irr_operation_budget_profile_t &out) const;
+    bool budgetReady() const;
+    bool configureCommonMeter(bool qualified);
+    bool configureFlowObservation(irr_time_us quiet_us, irr_time_us max_age_us);
     /* Explicit first-run enable intent on a newly provisioned identity-only
      * journal, not automatic startup. Does not bypass hardware/boot checks.
      * Re-enable of an older open run needs a future audited state checkpoint. */
@@ -120,6 +196,22 @@ public:
      * @return        true when the run is enabled or already running.
      */
     bool beginControlRun(irr_time_us now_us);
+    enum class CleanRunResult : uint8_t {
+        Ok, Busy, NotOwned, Revoked, Storage, Configuration, Qualification,
+        Clock, Budget, Recovery, Hazard, MissingSession, StaleSession,
+        Quiescence, DesiredDisabled, Readiness
+    };
+    using FreshSessionEvidence = WateringCoordinator::FreshSessionEvidence;
+    bool configureCleanQualification(const uint8_t digest[32]);
+    bool noteFreshSession(const FreshSessionEvidence &evidence);
+    /* Busy rejection does not cancel work. Once close starts, freeze is sticky
+     * even on storage ambiguity. Success relinquishes ownership and disarms.
+     * open(false) is automatic eligibility only, honoring persisted intent;
+     * open(true) is explicit enable. Both require new qualified session facts. */
+    CleanRunResult closeCleanRun(bool desired_enable_on_restart, irr_time_us now_us);
+    CleanRunResult openCleanRun(bool explicit_enable, irr_time_us now_us);
+    bool cleanRunFrozen() const { return clean_frozen_; }
+    bool cleanCheckpointDigest(uint8_t digest[32]) const;
     /**
      * @brief True when control is suspended by revocation or run guard.
      * @return true when control run is suspended.
@@ -195,6 +287,43 @@ public:
      * @return             true when attached and recovered.
      */
     bool configureClockStore(irr_media_t *media, uint32_t base_off, uint32_t region_size);
+
+    /** Attach once, before installing any loop entries. Caller supplies scratch
+     * recovery storage and commissioning/capability qualification (including
+     * soil calibration, supported shape and physical split uncertainty).
+     * Stable IDs must already have explicit CommissioningCoordinator bindings.
+     * Attachment is sticky; failed recovery/commit requires reconciliation on
+     * a fresh owner, never a volatile fallback. No call arms any device.
+     * Media/callback context must outlive the owner; callbacks cannot reenter.
+     * Use one stable media identity for each physical medium (unrelated backend
+     * wrappers cannot prove disjointness). Admission revisions remain uint32_t;
+     * unrepresentable revisions are rejected rather than narrowed. */
+    irr_config_status_t configureConfigurationStore(irr_media_t *media,
+        uint32_t base_off, uint32_t region_size, irr_config_snapshot_t &staging,
+        irr_config_validate_fn validate, void *ctx, irr_time_us now_us);
+    irr_config_status_t upsertZoneConfiguration(const irr_config_zone_t &zone,
+        uint64_t expected_revision, uint64_t &id, uint64_t &revision,
+        irr_time_us now_us);
+    irr_config_status_t deleteZoneConfiguration(uint64_t id,
+        uint64_t expected_revision, uint64_t &revision, irr_time_us now_us);
+    bool configurationSnapshot(irr_config_snapshot_t &out) const;
+    /* Pure persisted-zone preview. Caller supplies actual monotonic owner time,
+     * not a client timestamp; no draft, clock synchronization or policy advance. */
+    irr_config_status_t previewZoneConfiguration(uint64_t zone_id,
+        uint64_t expected_revision, irr_time_us now_us,
+        irr_ccu_policy_preview_t &out) const;
+    bool configurationReady() const {
+        return config_attached_ && config_service_.snapshot.ready && config_effective_;
+    }
+    uint64_t effectiveConfigurationRevision() const { return config_effective_revision_; }
+    /* Pure projection of a normalized, recovered configuration document over
+     * supplied commissioning bindings. Does not arm or publish any state. */
+    static bool projectConfiguration(const irr_config_zone_t &zone, uint64_t revision,
+        const CommissioningCoordinator &commissioning, WateringEntry &entry);
+    irr_operation_store_status_t startClientOperation(irr_zone_id_t zone_id,
+        uint64_t expected_revision, const irr_operation_key_t &key,
+        irr_time_us now_us, irr_operation_view_t &out, bool &duplicate);
+    bool operationView(irr_operation_id_t id, irr_operation_view_t &out);
     /**
      * @brief True when the clock store is attached and ready.
      * @return true when the clock store is usable.
@@ -207,6 +336,10 @@ public:
      * @return        true when a snapshot was produced.
      */
     bool clockSnapshot(irr_time_us now_us, irr_clock_snapshot_t &out) const;
+    /* Pure owner-thread diagnostics. No admission/policy dry-run is implied;
+     * every mutation must independently recheck its own actual predicates. */
+    bool readinessSnapshot(irr_time_us now_us, uint64_t zone_id,
+                           irr_ccu_readiness_t &out) const;
 
     /*
      * Attach the durable operation journal and reconcile interrupted work.
@@ -251,7 +384,8 @@ public:
      * @return true when recovery is required.
      */
     bool recoveryRequired() const {
-        return irr_operation_store_recovery_required(&operation_store_);
+        return irr_operation_store_recovery_required(&operation_store_) ||
+            (budget_workspace_.live.configured && budget_workspace_.live.ledger.uncertain);
     }
     /* Pending safety attempts, not proof of physical recovery or a clear gate. */
     /**
@@ -382,6 +516,15 @@ public:
     }
 
 private:
+    CleanRunResult cleanPredicates(irr_time_us now, bool opening,
+                                  uint64_t &generation, uint8_t &basis);
+    void freezeCleanRun();
+    static bool validateConfiguration(void *ctx, const irr_config_zone_t *zone);
+    static bool prepareConfiguration(void *ctx, const irr_config_zone_t *old_zone,
+                                     const irr_config_zone_t *new_zone);
+    bool projectConfiguration(const irr_config_zone_t &zone, uint64_t revision,
+                              WateringEntry &entry) const;
+    void finishConfiguration(irr_config_status_t status);
     /**
      * @brief Recovery sequencing phase for one retained target.
      */
@@ -430,11 +573,28 @@ private:
     irr_clock_authority_t clock_; /**< clock authority context */
     irr_clock_store_t clock_store_{}; /**< optional clock checkpoint store */
     bool clock_store_attached_ = false; /**< clock store attachment is sticky */
+    irr_config_service_t config_service_{};
+    irr_config_validate_fn config_validate_ = nullptr;
+    void *config_validate_ctx_ = nullptr;
+    irr_time_us config_now_us_ = 0;
+    uint64_t config_effective_revision_ = 0;
+    bool config_attached_ = false;
+    bool config_effective_ = false;
     irr_operation_store_t operation_store_; /**< durable operation journal */
+    irr_operation_budget_t budget_workspace_{}; /**< store-owned projection workspace */
+    irr_operation_budget_profile_t budget_profile_{}; /**< qualified expected profile */
+    bool budget_profile_configured_ = false;
+    bool budget_profile_verified_ = false;
+    bool budget_explicit_provision_ = false;
+    bool common_meter_configured_ = false;
+    bool common_meter_qualified_ = false;
     irr_operation_store_identity_t storage_identity_{}; /**< provisioned identity */
     bool storage_identity_configured_ = false; /**< identity publication flag */
     bool run_revoked_ = false; /**< run guard revoked */
-    RecoveryTarget recovery_targets_[IRR_OPERATION_STORE_SLOTS]{}; /**< recovery targets */
+    bool clean_frozen_ = false;
+    bool clean_qualification_configured_ = false;
+    uint8_t clean_qualification_digest_[32]{};
+    RecoveryTarget recovery_targets_[IRR_OPERATION_STORE_SLOTS + IRR_BUDGET_SLOTS]{}; /**< recovery targets */
     uint32_t recovery_count_ = 0; /**< number of recovery targets */
     uint32_t recovery_context_index_ = 0; /**< active recovery context index */
     irr_time_us recovery_last_us_ = 0; /**< last recovery instant */
@@ -610,6 +770,8 @@ void irr_ccu_runtime_note_reset(uint32_t boot_id, int reason);
  * @return        true when produced.
  */
 bool irr_ccu_runtime_clock_snapshot(uint64_t now_us, irr_clock_snapshot_t *out);
+bool irr_ccu_runtime_readiness_snapshot(uint64_t now_us, uint64_t zone_id,
+                                       irr_ccu_readiness_t *out);
 /**
  * @brief Attach the optional clock checkpoint region.
  * @param media        Media object.

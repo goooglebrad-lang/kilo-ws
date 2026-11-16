@@ -14,6 +14,14 @@
 #define IRR_OP_STORE_V1_ADMIT_SIZE 62u
 /** @brief Current ADMIT payload size. */
 #define IRR_OP_STORE_ADMIT_SIZE 95u
+#define IRR_OP_STORE_KEYED_ADMIT_SIZE 112u
+#define IRR_OP_STORE_BUDGET_ADMIT_SIZE 121u
+/* OP_BUDGET v1: version,type,profile_id then exact per-type fields (LE).
+ * TANK: capacity,reserve,count (27); ZONE: index,zone,cap,interval (35);
+ * COMMIT: count (11); INVENTORY: amount,now (26); REBASE: now (18).
+ * CONFIG batches are contiguous and ordered, and publish only at COMMIT. */
+enum { BUDGET_CONFIG_TANK = 1, BUDGET_CONFIG_ZONE = 2,
+       BUDGET_CONFIG_COMMIT = 3, BUDGET_INVENTORY = 4, BUDGET_REBASE = 5 };
 /** @brief DISPATCH_INTENT payload size. */
 #define IRR_OP_STORE_DISPATCH_SIZE 18u
 /** @brief Legacy terminal payload size. */
@@ -24,6 +32,9 @@
 #define IRR_OP_STORE_IDENTITY_SIZE (1u + IRR_OPERATION_STORE_IDENTITY_BYTES)
 /** @brief BOOT_RUN_GUARD payload size. */
 #define IRR_OP_STORE_RUN_GUARD_SIZE 17u
+#define IRR_OP_STORE_OPEN_SIZE 76u
+#define IRR_OP_STORE_CLOSE_SIZE 120u
+#define IRR_OP_STORE_REVOKE_SIZE 17u
 
 /** @brief Validate a provisioned store identity. */
 bool irr_operation_store_identity_valid(const irr_operation_store_identity_t *identity)
@@ -39,12 +50,18 @@ bool irr_operation_store_identity_valid(const irr_operation_store_identity_t *id
 
 _Static_assert(IRR_OP_STORE_ADMIT_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
                "ADMIT payload exceeds journal capacity");
+_Static_assert(IRR_OP_STORE_KEYED_ADMIT_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
+               "keyed ADMIT payload exceeds journal capacity");
+_Static_assert(IRR_OP_STORE_BUDGET_ADMIT_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
+               "budget ADMIT payload exceeds journal capacity");
 _Static_assert(IRR_OP_STORE_DISPATCH_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
                "DISPATCH_INTENT payload exceeds journal capacity");
 _Static_assert(IRR_OP_STORE_TERMINAL_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
                "TERMINAL payload exceeds journal capacity");
 _Static_assert(IRR_OPERATION_STORE_ACTIVE_CAPACITY <= IRR_OPERATION_STORE_SLOTS,
                "active capacity exceeds store slots");
+_Static_assert(sizeof(irr_operation_budget_t) <= IRR_OPERATION_BUDGET_WORKSPACE_MAX_BYTES,
+               "budget workspace exceeds the explicit 4.5 KiB bound");
 
 /** @brief Store a little-endian 32-bit value. */
 static void put_u32(uint8_t *p, uint32_t v)
@@ -96,6 +113,238 @@ static irr_time_us get_time(const uint8_t *p)
 static bool time_is_valid(irr_time_us t)
 {
     return t >= 0 && t != IRR_TIME_NEVER;
+}
+
+static bool digest_valid(const uint8_t *digest)
+{
+    bool nonzero = false, nonerased = false;
+    for (unsigned i = 0; i < IRR_OPERATION_STORE_DIGEST_BYTES; ++i) {
+        nonzero |= digest[i] != 0u;
+        nonerased |= digest[i] != 0xffu;
+    }
+    return nonzero && nonerased;
+}
+
+/* Do not confuse a cold clock rebase requirement with unknown water. */
+static bool run_clean(const irr_operation_store_t *store)
+{
+    if (store->active_count != 0u || store->recovery_latched) return false;
+    const irr_operation_budget_projection_t *b = store->budget;
+    if (b == NULL || !b->configured) return !store->budget_required;
+    if (b->batch_open || b->legacy_seen || !b->inventory_seen ||
+        !b->ledger.tank_known || b->ledger.uncertain) return false;
+    for (unsigned i = 0; i < IRR_BUDGET_SLOTS; ++i)
+        if (b->ledger.entries[i].id != 0u && !b->ledger.entries[i].terminal) return false;
+    return true;
+}
+
+static uint64_t run_profile(const irr_operation_store_t *store)
+{
+    return store->budget != NULL && store->budget->configured ? store->budget->profile.id : 0u;
+}
+
+static void encode_close(uint8_t *p, const irr_operation_store_close_t *c)
+{
+    memset(p, 0, IRR_OP_STORE_CLOSE_SIZE);
+    p[0] = 1u;
+    p[1] = c->desired_enable_on_restart ? 1u : 0u;
+    p[2] = c->quiescence_basis;
+    put_u64(p + 4, c->run_token);
+    put_u64(p + 12, c->operation_id_highwater);
+    put_u64(p + 20, c->config_revision);
+    put_u64(p + 28, c->budget_profile_id);
+    put_time(p + 36, c->now_us);
+    put_u64(p + 44, c->quiescence_generation);
+    memcpy(p + 52, c->config_digest, 32u);
+    memcpy(p + 84, c->policy_digest, 32u);
+    put_u32(p + 116, c->policy_count);
+}
+
+static bool apply_close(irr_operation_store_t *store, const uint8_t *p,
+    uint8_t len, uint64_t max_id, bool publish)
+{
+    if (len != IRR_OP_STORE_CLOSE_SIZE || p[0] != 1u || (p[1] & ~1u) != 0u ||
+        (p[2] != IRR_OPERATION_STORE_QUIESCENCE_STOP_FLOW &&
+         p[2] != IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP) || p[3] != 0u ||
+        store->run_guard_id == 0u || store->run_state.closed || store->run_state.revoked ||
+        !run_clean(store) || get_u64(p + 4) != store->run_guard_id ||
+        get_u64(p + 12) != max_id || get_u64(p + 20) == 0u ||
+        get_u64(p + 20) == UINT64_MAX || get_u64(p + 28) != run_profile(store) ||
+        !time_is_valid(get_time(p + 36)) || get_time(p + 36) < store->run_state.opened_us ||
+        (store->budget != NULL && store->budget->configured &&
+         get_time(p + 36) < store->budget->ledger.now_us) || get_u64(p + 44) == 0u ||
+        get_u64(p + 44) == UINT64_MAX || !digest_valid(p + 52) || !digest_valid(p + 84) ||
+        (store->run_state.guard_version == 2u &&
+         (store->run_state.config_revision != get_u64(p + 20) ||
+          memcmp(store->run_state.bound_config_digest, p + 52, 32u) != 0))) return false;
+    if (!publish) return true;
+    irr_operation_store_close_t *c = &store->run_state.close;
+    c->desired_enable_on_restart = p[1] != 0u;
+    c->quiescence_basis = p[2];
+    c->run_token = get_u64(p + 4);
+    c->operation_id_highwater = get_u64(p + 12);
+    c->config_revision = get_u64(p + 20);
+    c->budget_profile_id = get_u64(p + 28);
+    c->now_us = get_time(p + 36);
+    c->quiescence_generation = get_u64(p + 44);
+    memcpy(c->config_digest, p + 52, 32u);
+    memcpy(c->policy_digest, p + 84, 32u);
+    c->policy_count = get_u32(p + 116);
+    store->run_state.closed = true;
+    store->run_state.previous_closed_token = c->run_token;
+    store->run_guard_owned = false;
+    store->bootstrap_only = false;
+    return true;
+}
+
+static bool apply_open(irr_operation_store_t *store, const uint8_t *p, uint8_t len, bool publish)
+{
+    bool first = store->run_guard_id == 0u;
+    if (len != IRR_OP_STORE_OPEN_SIZE || p[0] != 2u || p[1] != 1u ||
+        p[2] != (first ? 0u : 1u) || p[3] != 0u || !store->identity_seen ||
+        store->run_state.revoked || !run_clean(store) ||
+        (first ? !store->bootstrap_only : !store->run_state.closed) ||
+        store->run_state.run_token_highwater >= UINT64_MAX - 1u ||
+        get_u64(p + 4) != store->run_state.run_token_highwater + 1u ||
+        get_u64(p + 12) != store->run_state.previous_closed_token ||
+        !time_is_valid(get_time(p + 20)) || get_u64(p + 28) == 0u ||
+        get_u64(p + 28) == UINT64_MAX || get_u64(p + 36) != run_profile(store) ||
+        !digest_valid(p + 44)) return false;
+    if (!first && (get_u64(p + 28) != store->run_state.close.config_revision ||
+        memcmp(p + 44, store->run_state.close.config_digest, 32u) != 0)) return false;
+    if (!publish) return true;
+    if (store->budget != NULL && store->budget->configured) {
+        if (irr_budget_rebase(&store->budget->ledger, get_time(p + 20)) != IRR_BUDGET_OK)
+            return false;
+        store->budget->rebase_required = false;
+    }
+    store->run_guard_id = get_u64(p + 4);
+    store->run_state.run_token_highwater = store->run_guard_id;
+    store->run_state.config_revision = get_u64(p + 28);
+    store->run_state.opened_us = get_time(p + 20);
+    memcpy(store->run_state.bound_config_digest, p + 44, 32u);
+    store->run_state.guard_version = 2u;
+    store->run_state.closed = false;
+    store->bootstrap_only = false;
+    return true;
+}
+
+bool irr_operation_budget_profile_valid(const irr_operation_budget_profile_t *p)
+{
+    if (p == NULL || p->id == 0u || p->id == UINT64_MAX ||
+        p->capacity_ul == 0u || p->capacity_ul == UINT64_MAX ||
+        p->reserve_ul > p->capacity_ul || p->count == 0u ||
+        p->count > IRR_OPERATION_BUDGET_MAX_ZONES) return false;
+    for (unsigned i = 0; i < p->count; ++i) {
+        const irr_operation_budget_zone_t *z = &p->zones[i];
+        if (!irr_zone_id_valid(z->zone_id) || z->rolling_cap_ul == 0u ||
+            z->rolling_cap_ul == UINT64_MAX || z->minimum_interval_us < 0 ||
+            z->minimum_interval_us > IRR_BUDGET_DAY_US) return false;
+        for (unsigned j = 0; j < i; ++j)
+            if (p->zones[j].zone_id == z->zone_id) return false;
+    }
+    return true;
+}
+
+static bool profiles_equal(const irr_operation_budget_profile_t *a,
+                           const irr_operation_budget_profile_t *b)
+{
+    if (a->id != b->id || a->capacity_ul != b->capacity_ul ||
+        a->reserve_ul != b->reserve_ul || a->count != b->count) return false;
+    for (unsigned i = 0; i < a->count; ++i)
+        if (a->zones[i].zone_id != b->zones[i].zone_id ||
+            a->zones[i].rolling_cap_ul != b->zones[i].rolling_cap_ul ||
+            a->zones[i].minimum_interval_us != b->zones[i].minimum_interval_us) return false;
+    return true;
+}
+
+static const irr_operation_budget_zone_t *budget_zone(
+    const irr_operation_budget_profile_t *p, irr_zone_id_t zone)
+{
+    for (unsigned i = 0; i < p->count; ++i)
+        if (p->zones[i].zone_id == zone) return &p->zones[i];
+    return NULL;
+}
+
+static irr_operation_store_status_t budget_status(irr_budget_status_t status)
+{
+    switch (status) {
+    case IRR_BUDGET_OK: return IRR_OPERATION_STORE_OK;
+    case IRR_BUDGET_UNKNOWN: return IRR_OPERATION_STORE_ERR_BUDGET_UNKNOWN;
+    case IRR_BUDGET_WATER: return IRR_OPERATION_STORE_ERR_BUDGET_WATER;
+    case IRR_BUDGET_CAP: return IRR_OPERATION_STORE_ERR_BUDGET_CAP;
+    case IRR_BUDGET_INTERVAL: return IRR_OPERATION_STORE_ERR_BUDGET_INTERVAL;
+    case IRR_BUDGET_FULL: return IRR_OPERATION_STORE_ERR_FULL;
+    case IRR_BUDGET_ARGUMENT: return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    case IRR_BUDGET_TIME:
+    case IRR_BUDGET_STATE:
+    default: return IRR_OPERATION_STORE_ERR_STATE;
+    }
+}
+
+static bool apply_budget_record(irr_operation_store_t *store, const uint8_t *p, uint8_t len)
+{
+    irr_operation_budget_projection_t *b = store->budget;
+    if (b == NULL || len < 10u || p[0] != 1u) return false;
+    uint64_t profile_id = get_u64(p + 2);
+    if (p[1] == BUDGET_CONFIG_TANK) {
+        if (len != 27u || b->configured || b->batch_open || !store->identity_seen ||
+            !store->bootstrap_only || store->run_guard_id != 0u || b->legacy_seen) return false;
+        memset(&b->profile, 0, sizeof(b->profile));
+        b->profile.id = profile_id;
+        b->profile.capacity_ul = get_u64(p + 10);
+        b->profile.reserve_ul = get_u64(p + 18);
+        b->profile.count = p[26];
+        if (profile_id == 0u || profile_id == UINT64_MAX || p[26] == 0u ||
+            p[26] > IRR_OPERATION_BUDGET_MAX_ZONES ||
+            !irr_budget_init(&b->ledger, b->profile.capacity_ul, b->profile.reserve_ul)) return false;
+        b->batch_open = true;
+        b->batch_received = 0u;
+        return true;
+    }
+    if (profile_id != b->profile.id) return false;
+    if (p[1] == BUDGET_CONFIG_ZONE) {
+        if (len != 35u || !b->batch_open || p[10] != b->batch_received ||
+            b->batch_received >= b->profile.count) return false;
+        irr_operation_budget_zone_t *z = &b->profile.zones[b->batch_received++];
+        z->zone_id = get_u64(p + 11);
+        z->rolling_cap_ul = get_u64(p + 19);
+        z->minimum_interval_us = get_time(p + 27);
+        return true;
+    }
+    if (p[1] == BUDGET_CONFIG_COMMIT) {
+        if (len != 11u || !b->batch_open || p[10] != b->profile.count ||
+            b->batch_received != b->profile.count || !irr_operation_budget_profile_valid(&b->profile))
+            return false;
+        b->batch_open = false;
+        b->configured = true;
+        return true;
+    }
+    if (!b->configured || b->batch_open) return false;
+    if (p[1] == BUDGET_INVENTORY) {
+        if (len != 26u || b->inventory_seen || b->legacy_seen || !store->bootstrap_only ||
+            store->run_guard_id != 0u || !time_is_valid(get_time(p + 18)) ||
+            irr_budget_advance(&b->ledger, get_time(p + 18)) != IRR_BUDGET_OK ||
+            irr_budget_reconcile_tank(&b->ledger, get_u64(p + 10)) != IRR_BUDGET_OK) return false;
+        b->inventory_seen = true;
+        return true;
+    }
+    if (p[1] == BUDGET_REBASE) {
+        return len == 18u && irr_budget_rebase(&b->ledger, get_time(p + 10)) == IRR_BUDGET_OK;
+    }
+    return false;
+}
+
+static bool budget_reserve(irr_operation_budget_projection_t *b, irr_budget_t *candidate,
+    const irr_operation_admission_t *a, irr_operation_id_t id, irr_time_us now)
+{
+    const irr_operation_budget_zone_t *z = budget_zone(&b->profile, a->request.zone_id);
+    return b->configured && !b->legacy_seen && b->inventory_seen &&
+        a->budget_profile_id == b->profile.id && a->accounting_class == 0u &&
+        a->reserved_ul == a->request.requested_volume_ul && z != NULL &&
+        irr_budget_advance(candidate, now) == IRR_BUDGET_OK &&
+        irr_budget_reserve(candidate, id, a->request.zone_id, a->reserved_ul,
+            z->rolling_cap_ul, z->minimum_interval_us) == IRR_BUDGET_OK;
 }
 
 /** @brief Validate a complete admission envelope. */
@@ -236,6 +485,18 @@ static uint32_t encode_admit(uint8_t *out, const irr_operation_admission_t *admi
     put_u64(out + 71, admission->reserved_ul);
     put_time(out + 79, request->civil_open_epoch_s);
     put_time(out + 87, request->civil_close_epoch_s);
+    if (admission->budget_profile_id != 0u || irr_operation_client_key_valid(&request->client_key)) {
+        out[0] = IRR_OPERATION_STORE_ADMIT_VERSION;
+        memcpy(out + 95, request->client_key.bytes, 16u);
+        out[111] = request->derived_window ? 1u : 0u;
+        if (admission->budget_profile_id != 0u) {
+            out[0] = IRR_OPERATION_STORE_BUDGET_ADMIT_VERSION;
+            put_u64(out + 112, admission->budget_profile_id);
+            out[120] = admission->accounting_class;
+            return IRR_OP_STORE_BUDGET_ADMIT_SIZE;
+        }
+        return IRR_OP_STORE_KEYED_ADMIT_SIZE;
+    }
     return IRR_OP_STORE_ADMIT_SIZE;
 }
 
@@ -249,11 +510,27 @@ static bool decode_admit(const uint8_t *payload, uint8_t len,
         return false;
     }
     bool legacy = payload[0] == 1u && len == IRR_OP_STORE_V1_ADMIT_SIZE;
-    if (!legacy && (payload[0] != IRR_OPERATION_STORE_SCHEMA_VERSION ||
+    bool keyed = payload[0] == IRR_OPERATION_STORE_ADMIT_VERSION &&
+        len == IRR_OP_STORE_KEYED_ADMIT_SIZE;
+    bool budgeted = payload[0] == IRR_OPERATION_STORE_BUDGET_ADMIT_VERSION &&
+        len == IRR_OP_STORE_BUDGET_ADMIT_SIZE;
+    if (!legacy && !keyed && !budgeted && (payload[0] != IRR_OPERATION_STORE_SCHEMA_VERSION ||
                     len != IRR_OP_STORE_ADMIT_SIZE)) return false;
     memset(admission, 0, sizeof(*admission));
     irr_operation_request_t *request = &admission->request;
     request->trigger = (irr_operation_trigger_t)payload[1];
+    if (keyed || budgeted) {
+        if ((payload[111] & ~1u) != 0u) return false;
+        memcpy(request->client_key.bytes, payload + 95, 16u);
+        request->derived_window = payload[111] != 0u;
+        if (keyed && !irr_operation_client_key_valid(&request->client_key)) return false;
+    }
+    if (budgeted) {
+        admission->budget_profile_id = get_u64(payload + 112);
+        admission->accounting_class = payload[120];
+        if (admission->budget_profile_id == 0u || admission->budget_profile_id == UINT64_MAX ||
+            admission->accounting_class != 0u) return false;
+    }
     *id = get_u64(payload + 2);
     request->zone_id = get_u64(payload + 10);
     request->expected_config_revision = get_u32(payload + 18);
@@ -357,6 +634,7 @@ static bool decode_terminal(const uint8_t *payload, uint8_t len,
     if (!legacy && (len != IRR_OP_STORE_TERMINAL_SIZE ||
         payload[0] != IRR_OPERATION_STORE_TERMINAL_VERSION || payload[44] > 1u)) return false;
     *recovered_terminal = !legacy && payload[44] != 0u;
+    memset(result, 0, sizeof(*result));
     result->id = get_u64(payload + 1);
     result->outcome = (irr_operation_outcome_t)payload[9];
     result->rejection = (irr_operation_rejection_t)payload[10];
@@ -365,6 +643,7 @@ static bool decode_terminal(const uint8_t *payload, uint8_t len,
     result->estimated_destination_ul = get_u64(payload + 20);
     result->uncertain_ul = get_u64(payload + 28);
     result->finished_us = get_time(payload + 36);
+    result->meter_qualified = true; /* v5 writers persist already-normalized evidence */
     return irr_operation_id_valid(result->id) &&
            terminal_outcome_valid(result->outcome) &&
            irr_operation_rejection_valid(result->rejection) &&
@@ -386,6 +665,14 @@ static bool apply_admit(irr_operation_store_t *store, const uint8_t *payload,
     if (id <= *max_id) {
         return false;
     }
+    if (admission.budget_profile_id != 0u) {
+        if (store->budget == NULL ||
+            !budget_reserve(store->budget, &store->budget->ledger, &admission, id, accepted_us))
+            return false;
+    } else if (store->budget != NULL) {
+        store->budget->legacy_seen = true;
+        if (store->budget->configured) return false; /* no downgrade after authority */
+    }
     if (store->active_count >= IRR_OPERATION_STORE_ACTIVE_CAPACITY) {
         return false;
     }
@@ -404,7 +691,9 @@ static bool apply_admit(irr_operation_store_t *store, const uint8_t *payload,
     entry->request = request;
     entry->binding = admission.binding;
     entry->binding_known = binding_known;
+    entry->budget_profile_id = admission.budget_profile_id;
     entry->view.id = id;
+    entry->view.client_key = request.client_key;
     entry->view.zone_id = request.zone_id;
     entry->view.trigger = request.trigger;
     entry->view.phase = IRR_OP_PHASE_QUEUED;
@@ -447,11 +736,14 @@ static bool apply_dispatch(irr_operation_store_t *store, const uint8_t *payload,
         return false;
     }
     if (entry->dispatch_intent) {
-        return true;
+        return entry->budget_profile_id == 0u;
     }
     if (payload[0] == 1u && entry->binding_known) return false;
     if (payload[0] != 1u && (now_us < entry->view.accepted_us ||
         now_us >= entry->request.expiry_us || !inside_window(&entry->request, now_us))) return false;
+    if (entry->budget_profile_id != 0u && (store->budget == NULL ||
+        irr_budget_advance(&store->budget->ledger, now_us) != IRR_BUDGET_OK ||
+        irr_budget_dispatch(&store->budget->ledger, id) != IRR_BUDGET_OK)) return false;
     entry->dispatch_intent = true;
     entry->dispatch_intent_us = now_us;
     entry->view.phase = phase;
@@ -491,6 +783,25 @@ static bool apply_terminal(irr_operation_store_t *store, const uint8_t *payload,
          * recovery. Preserve their facts, but do not invent recovery proof. */
         recovered_terminal = true;
     }
+    if (entry->budget_profile_id != 0u) {
+        if (payload[0] != IRR_OPERATION_STORE_TERMINAL_VERSION || store->budget == NULL ||
+            irr_budget_advance(&store->budget->ledger, result.finished_us) != IRR_BUDGET_OK)
+            return false;
+        if (!entry->dispatch_intent) {
+            if (result.outcome != IRR_OP_OUTCOME_CANCELLED ||
+                result.common_meter_ul != 0u || result.uncertain_ul != 0u ||
+                irr_budget_cancel(&store->budget->ledger, result.id) != IRR_BUDGET_OK) return false;
+        } else {
+            if (result.isolation_quality < IRR_ISOLATION_HYDRAULIC &&
+                result.common_meter_ul != IRR_OPERATION_VOLUME_UNKNOWN &&
+                result.uncertain_ul != IRR_OPERATION_VOLUME_UNKNOWN) return false;
+            if ((result.common_meter_ul == IRR_OPERATION_VOLUME_UNKNOWN ||
+                 result.uncertain_ul == IRR_OPERATION_VOLUME_UNKNOWN) &&
+                result.outcome != IRR_OP_OUTCOME_UNCERTAIN) return false;
+            if (irr_budget_settle(&store->budget->ledger, result.id, result.common_meter_ul,
+                                  result.uncertain_ul) != IRR_BUDGET_OK) return false;
+        }
+    }
     entry->view.phase = IRR_OP_PHASE_TERMINAL;
     entry->recovery_required = terminal_requires_recovery(entry, &result, recovered_terminal);
     if (entry->recovery_required) store->recovery_latched = true;
@@ -510,7 +821,10 @@ static bool apply_terminal(irr_operation_store_t *store, const uint8_t *payload,
 }
 
 /** @brief Scan and strictly validate every journal record in order. */
-static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
+static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
+    const irr_operation_client_key_t *key, irr_operation_id_t id,
+    irr_operation_store_entry_t *found,
+    bool apply_policy)
 {
     uint8_t buf[IRR_JOURNAL_HEADER_SIZE + IRR_JOURNAL_MAX_PAYLOAD +
                 IRR_JOURNAL_CRC_SIZE];
@@ -539,8 +853,13 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
         }
 
         bool ok = false;
+        if (store->budget != NULL && store->budget->batch_open &&
+            kind != IRR_JOURNAL_KIND_OP_BUDGET) return IRR_OPERATION_STORE_ERR_CORRUPT;
         if (store->identity_required && !store->identity_seen &&
             kind != IRR_JOURNAL_KIND_OP_IDENTITY) return IRR_OPERATION_STORE_ERR_IDENTITY;
+        if (store->run_state.closed && kind != IRR_JOURNAL_KIND_BOOT_RUN_GUARD &&
+            kind != IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE)
+            return IRR_OPERATION_STORE_ERR_CORRUPT;
         switch (kind) {
         case IRR_JOURNAL_KIND_OP_IDENTITY: {
             if (off != 0u || store->identity_seen || payload_len != IRR_OP_STORE_IDENTITY_SIZE ||
@@ -556,16 +875,36 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
             break;
         }
         case IRR_JOURNAL_KIND_OP_ADMIT:
+            store->bootstrap_only = false;
             ok = apply_admit(store, payload, payload_len, &max_id);
             break;
         case IRR_JOURNAL_KIND_BOOT_RUN_GUARD:
-            if (!store->identity_seen || store->run_guard_id != 0u ||
-                off != IRR_JOURNAL_HEADER_SIZE + IRR_OP_STORE_IDENTITY_SIZE + IRR_JOURNAL_CRC_SIZE ||
+            if (payload_len != 0u && payload[0] == 2u) {
+                ok = apply_open(store, payload, payload_len, true);
+                break;
+            }
+            if (!store->identity_seen || store->run_guard_id != 0u || store->run_state.revoked ||
+                !store->bootstrap_only ||
+                (store->budget != NULL && store->budget->configured &&
+                 (!store->budget->inventory_seen || !store->budget->ledger.tank_known ||
+                  store->budget->ledger.uncertain)) ||
                 payload_len != IRR_OP_STORE_RUN_GUARD_SIZE || payload[0] != 1u ||
                 get_u64(payload + 1) != sequence || !time_is_valid(get_time(payload + 9)))
                 return IRR_OPERATION_STORE_ERR_CORRUPT;
             store->run_guard_id = sequence;
+            store->run_state.guard_version = 1u;
+            store->run_state.opened_us = get_time(payload + 9);
+            store->run_state.run_token_highwater = sequence;
             ok = true;
+            break;
+        case IRR_JOURNAL_KIND_CLEAN_CLOSE:
+            ok = apply_close(store, payload, payload_len, max_id, true);
+            break;
+        case IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE:
+            ok = payload_len == IRR_OP_STORE_REVOKE_SIZE && payload[0] == 1u &&
+                store->identity_seen && get_u64(payload + 1) == store->run_guard_id &&
+                time_is_valid(get_time(payload + 9));
+            if (ok) store->run_state.revoked = true;
             break;
         case IRR_JOURNAL_KIND_OP_DISPATCH_INTENT:
             ok = apply_dispatch(store, payload, payload_len);
@@ -573,11 +912,33 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
         case IRR_JOURNAL_KIND_OP_TERMINAL:
             ok = apply_terminal(store, payload, payload_len);
             break;
+        case IRR_JOURNAL_KIND_OP_POLICY:
+            store->bootstrap_only = false;
+            ok = payload_len != 0u && store->policy_callback != NULL &&
+                store->policy_callback(store->policy_ctx, payload, payload_len, false);
+            if (ok && apply_policy)
+                ok = store->policy_callback(store->policy_ctx, payload, payload_len, true);
+            break;
+        case IRR_JOURNAL_KIND_OP_BUDGET:
+            ok = apply_budget_record(store, payload, payload_len);
+            break;
         default:
             return IRR_OPERATION_STORE_ERR_CORRUPT;
         }
         if (!ok) {
             return IRR_OPERATION_STORE_ERR_CORRUPT;
+        }
+        if (key != NULL || id != IRR_OPERATION_ID_NONE) {
+            for (uint32_t i = 0; i < IRR_OPERATION_STORE_SLOTS; ++i) {
+                const irr_operation_store_entry_t *entry = &store->entries[i];
+                if (entry->view.id != IRR_OPERATION_ID_NONE &&
+                    ((key != NULL && memcmp(entry->request.client_key.bytes, key->bytes, 16u) == 0) ||
+                     (key == NULL && entry->view.id == id))) {
+                    if (found->view.id != IRR_OPERATION_ID_NONE &&
+                        found->view.id != entry->view.id) return IRR_OPERATION_STORE_ERR_CORRUPT;
+                    *found = *entry;
+                }
+            }
         }
         off += record_size;
     }
@@ -585,6 +946,7 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store)
     if (off != store->journal.head) {
         return IRR_OPERATION_STORE_ERR_CORRUPT;
     }
+    if (store->budget != NULL && store->budget->batch_open) return IRR_OPERATION_STORE_ERR_CORRUPT;
     if (store->identity_required && !store->identity_seen) return IRR_OPERATION_STORE_ERR_IDENTITY;
     if (max_id >= UINT64_MAX - 1u) {
         store->next_id = UINT64_MAX;
@@ -605,6 +967,176 @@ static irr_operation_store_status_t append_failure(
     store->ready = false;
     store->status = IRR_OPERATION_STORE_ERR_STORAGE;
     return store->status;
+}
+
+static irr_operation_store_status_t append_budget(irr_operation_store_t *store,
+    const uint8_t *payload, uint8_t len)
+{
+    if (store->run_state.closed) return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    if (store->journal.next_seq == 0u || store->journal.next_seq == UINT64_MAX) {
+        store->ready = false;
+        store->status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
+        return store->status;
+    }
+    if (irr_journal_append(&store->journal, IRR_JOURNAL_KIND_OP_BUDGET, payload, len) == 0u) {
+        irr_operation_store_status_t status = append_failure(store);
+        store->ready = false;
+        return status;
+    }
+    return IRR_OPERATION_STORE_OK;
+}
+
+bool irr_operation_store_budget_snapshot(const irr_operation_store_t *store, irr_budget_t *out)
+{
+    if (store == NULL || out == NULL || !store->ready || store->budget == NULL ||
+        !store->budget->configured || store->budget->legacy_seen) return false;
+    *out = store->budget->ledger;
+    return true;
+}
+
+bool irr_operation_store_budget_profile(const irr_operation_store_t *store,
+    irr_operation_budget_profile_t *out)
+{
+    if (store == NULL || out == NULL || !store->ready || store->budget == NULL ||
+        !store->budget->configured || store->budget->legacy_seen) return false;
+    *out = store->budget->profile;
+    return true;
+}
+
+irr_operation_store_status_t irr_operation_store_configure_budget(
+    irr_operation_store_t *store, const irr_operation_budget_profile_t *profile,
+    bool explicit_provision)
+{
+    if (store == NULL || !irr_operation_budget_profile_valid(profile))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (store->budget == NULL) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (store->budget->configured)
+        return profiles_equal(&store->budget->profile, profile) ? IRR_OPERATION_STORE_OK :
+                                                               IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (!explicit_provision || !store->identity_required || !store->identity_seen ||
+        !store->bootstrap_only || store->journal.count != 1u || store->run_guard_id != 0u ||
+        store->budget->legacy_seen) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    /* Refuse a knowingly incomplete batch before emitting its first record. */
+    uint32_t bytes = (27u + 11u + 2u * (IRR_JOURNAL_HEADER_SIZE + IRR_JOURNAL_CRC_SIZE)) +
+        profile->count * (35u + IRR_JOURNAL_HEADER_SIZE + IRR_JOURNAL_CRC_SIZE);
+    if (bytes > store->journal.region_size - store->journal.head) {
+        store->ready = false;
+        store->status = IRR_OPERATION_STORE_ERR_FULL;
+        return store->status;
+    }
+    uint8_t p[35] = {1u, BUDGET_CONFIG_TANK};
+    put_u64(p + 2, profile->id);
+    put_u64(p + 10, profile->capacity_ul);
+    put_u64(p + 18, profile->reserve_ul);
+    p[26] = profile->count;
+    irr_operation_store_status_t status = append_budget(store, p, 27u);
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    for (unsigned i = 0; i < profile->count; ++i) {
+        p[1] = BUDGET_CONFIG_ZONE;
+        p[10] = (uint8_t)i;
+        put_u64(p + 11, profile->zones[i].zone_id);
+        put_u64(p + 19, profile->zones[i].rolling_cap_ul);
+        put_time(p + 27, profile->zones[i].minimum_interval_us);
+        status = append_budget(store, p, 35u);
+        if (status != IRR_OPERATION_STORE_OK) return status;
+    }
+    p[1] = BUDGET_CONFIG_COMMIT;
+    p[10] = profile->count;
+    status = append_budget(store, p, 11u);
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    store->budget->profile = *profile;
+    (void)irr_budget_init(&store->budget->ledger, profile->capacity_ul, profile->reserve_ul);
+    store->budget->configured = true;
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_reconcile_tank(
+    irr_operation_store_t *store, uint64_t water_ul, irr_time_us now_us, bool explicit_provision)
+{
+    if (store == NULL || !time_is_valid(now_us)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    irr_operation_budget_projection_t *b = store->budget;
+    if (b == NULL || !b->configured || b->legacy_seen) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (b->rebase_required) return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
+    if (!explicit_provision || !store->identity_required || !store->identity_seen ||
+        !store->bootstrap_only || store->run_guard_id != 0u || b->inventory_seen)
+        return IRR_OPERATION_STORE_ERR_STATE;
+    irr_budget_t *candidate = &store->budget_workspace->candidate;
+    *candidate = b->ledger;
+    irr_budget_status_t prepared = irr_budget_advance(candidate, now_us);
+    if (prepared == IRR_BUDGET_OK) prepared = irr_budget_reconcile_tank(candidate, water_ul);
+    if (prepared != IRR_BUDGET_OK) return budget_status(prepared);
+    uint8_t p[26] = {1u, BUDGET_INVENTORY};
+    put_u64(p + 2, b->profile.id);
+    put_u64(p + 10, water_ul);
+    put_time(p + 18, now_us);
+    irr_operation_store_status_t status = append_budget(store, p, sizeof(p));
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    b->ledger = *candidate;
+    b->inventory_seen = true;
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_rebase_budget(
+    irr_operation_store_t *store, irr_time_us now_us)
+{
+    if (store == NULL || !time_is_valid(now_us)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    irr_operation_budget_projection_t *b = store->budget;
+    if (b == NULL || !b->configured || b->legacy_seen) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (!b->rebase_required) return IRR_OPERATION_STORE_OK;
+    uint8_t p[18] = {1u, BUDGET_REBASE};
+    put_u64(p + 2, b->profile.id);
+    put_time(p + 10, now_us);
+    irr_operation_store_status_t status = append_budget(store, p, sizeof(p));
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    (void)irr_budget_rebase(&b->ledger, now_us);
+    b->rebase_required = false;
+    return IRR_OPERATION_STORE_OK;
+}
+
+static irr_operation_store_status_t prepare_budget(irr_operation_store_t *store,
+    const irr_operation_admission_t *a, irr_time_us now)
+{
+    irr_operation_budget_projection_t *b = store->budget;
+    if (b == NULL || !b->configured || b->legacy_seen) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (b->rebase_required) return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
+    if (a->accounting_class != 0u || (a->budget_profile_id != 0u &&
+        a->budget_profile_id != b->profile.id)) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    const irr_operation_budget_zone_t *z = budget_zone(&b->profile, a->request.zone_id);
+    if (z == NULL) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (store->next_id == 0u || store->next_id == UINT64_MAX) return IRR_OPERATION_STORE_ERR_EXHAUSTED;
+    irr_budget_t *candidate = &store->budget_workspace->candidate;
+    *candidate = b->ledger;
+    irr_budget_status_t status = irr_budget_advance(candidate, now);
+    if (status == IRR_BUDGET_OK)
+        status = irr_budget_reserve(candidate, store->next_id, a->request.zone_id,
+            a->request.requested_volume_ul, z->rolling_cap_ul, z->minimum_interval_us);
+    return budget_status(status);
+}
+
+irr_operation_store_status_t irr_operation_store_check_budget(
+    irr_operation_store_t *store, const irr_operation_admission_t *a, irr_time_us now)
+{
+    if (store == NULL || a == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (irr_operation_client_key_valid(&a->request.client_key)) {
+        irr_operation_store_entry_t original;
+        irr_operation_store_status_t status = irr_operation_store_lookup_key(store, &a->request, &original);
+        if (status == IRR_OPERATION_STORE_OK) return IRR_OPERATION_STORE_DUPLICATE;
+        if (status != IRR_OPERATION_STORE_ERR_KEY_NOT_RETAINED) return status;
+    }
+    if (!admission_valid(a) || !time_is_valid(now)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (irr_operation_store_control_suspended(store)) return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    if (irr_operation_store_recovery_required(store)) return IRR_OPERATION_STORE_ERR_STATE;
+    if (a->request.expiry_us <= now) return IRR_OPERATION_STORE_ERR_EXPIRED;
+    if (!inside_window(&a->request, now)) return IRR_OPERATION_STORE_ERR_WINDOW;
+    if (store->active_count >= IRR_OPERATION_STORE_ACTIVE_CAPACITY)
+        return IRR_OPERATION_STORE_ERR_FULL;
+    if (!store->budget_required && (store->budget == NULL || !store->budget->configured))
+        return IRR_OPERATION_STORE_OK;
+    return prepare_budget(store, a, now);
 }
 
 /** @brief Map a journal status to the operation-store status space. */
@@ -641,9 +1173,42 @@ void irr_operation_store_init(irr_operation_store_t *store, irr_media_t *media,
     store->run_guard_owned = false;
     store->run_guard_revoked = false;
     store->run_guard_id = 0u;
+    memset(&store->run_state, 0, sizeof(store->run_state));
     memset(&store->expected_identity, 0, sizeof(store->expected_identity));
     store->ready = false;
     store->status = IRR_OPERATION_STORE_ERR_NOT_RECOVERED;
+    store->policy_callback = NULL;
+    store->policy_ctx = NULL;
+    store->budget_required = false;
+    store->bootstrap_only = true;
+    store->budget_workspace = NULL;
+    store->budget = NULL;
+}
+
+bool irr_operation_store_set_budget_workspace(irr_operation_store_t *store,
+    irr_operation_budget_t *workspace)
+{
+    if (store == NULL || workspace == NULL || store->journal.ready || store->ready) return false;
+    memset(workspace, 0, sizeof(*workspace));
+    store->budget_workspace = workspace;
+    store->budget = &workspace->live;
+    return true;
+}
+
+bool irr_operation_store_require_budget(irr_operation_store_t *store, bool required)
+{
+    if (store == NULL || store->journal.ready || store->ready) return false;
+    store->budget_required = required;
+    return true;
+}
+
+bool irr_operation_store_set_policy_callback(irr_operation_store_t *store,
+    irr_operation_store_policy_fn callback, void *ctx)
+{
+    if (store == NULL || store->journal.ready || store->ready || callback == NULL) return false;
+    store->policy_callback = callback;
+    store->policy_ctx = ctx;
+    return true;
 }
 
 /** @brief Require a provisioned identity before recovery. */
@@ -703,6 +1268,7 @@ bool irr_operation_store_require_run_guard(irr_operation_store_t *store)
 bool irr_operation_store_control_suspended(const irr_operation_store_t *store)
 {
     return store == NULL || !store->ready ||
+        store->run_state.closed || store->run_state.revoked ||
         (store->run_guard_required && (!store->run_guard_owned || store->run_guard_revoked));
 }
 
@@ -715,6 +1281,112 @@ void irr_operation_store_suspend_run(irr_operation_store_t *store)
     }
 }
 
+bool irr_operation_store_run_state(const irr_operation_store_t *store,
+    irr_operation_store_run_state_t *out)
+{
+    if (store == NULL || out == NULL || !store->ready) return false;
+    *out = store->run_state;
+    out->owned = store->run_guard_owned && !store->run_guard_revoked &&
+        !out->revoked && !out->closed;
+    out->revoked |= store->run_guard_revoked;
+    return true;
+}
+
+/* A failed state transition never retains an optimistic owner claim. */
+static irr_operation_store_status_t append_run(irr_operation_store_t *store,
+    uint8_t kind, const uint8_t *p, uint8_t len)
+{
+    irr_operation_store_status_t status;
+    if (store->journal.next_seq == 0u || store->journal.next_seq == UINT64_MAX)
+        status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
+    else if (irr_journal_append(&store->journal, kind, p, len) != 0u)
+        return IRR_OPERATION_STORE_OK;
+    else status = append_failure(store);
+    store->run_guard_owned = false;
+    store->run_guard_revoked = true;
+    store->ready = false;
+    store->status = status;
+    return status;
+}
+
+irr_operation_store_status_t irr_operation_store_suspend_run_durable(
+    irr_operation_store_t *store, irr_time_us now_us)
+{
+    if (store == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    irr_operation_store_suspend_run(store);
+    if (!time_is_valid(now_us)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (!store->identity_seen) return IRR_OPERATION_STORE_ERR_IDENTITY;
+    if (store->run_state.revoked) return IRR_OPERATION_STORE_OK;
+    uint8_t p[IRR_OP_STORE_REVOKE_SIZE] = {1u};
+    put_u64(p + 1, store->run_guard_id);
+    put_time(p + 9, now_us);
+    irr_operation_store_status_t status = append_run(store,
+        IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE, p, sizeof(p));
+    if (status == IRR_OPERATION_STORE_OK) store->run_state.revoked = true;
+    return status;
+}
+
+irr_operation_store_status_t irr_operation_store_close_run(
+    irr_operation_store_t *store, const irr_operation_store_close_t *evidence)
+{
+    if (store == NULL || evidence == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (!store->run_guard_required || !store->run_guard_owned || store->run_guard_revoked ||
+        store->run_state.revoked || store->run_state.closed)
+        return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    if (store->budget != NULL && store->budget->rebase_required)
+        return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
+    uint8_t p[IRR_OP_STORE_CLOSE_SIZE];
+    encode_close(p, evidence);
+    if (!apply_close(store, p, sizeof(p), store->next_id - 1u, false))
+        return IRR_OPERATION_STORE_ERR_STATE;
+    irr_operation_store_status_t status = append_run(store, IRR_JOURNAL_KIND_CLEAN_CLOSE,
+        p, sizeof(p));
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    (void)apply_close(store, p, sizeof(p), store->next_id - 1u, true);
+    store->status = IRR_OPERATION_STORE_OK;
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_open_next_run(
+    irr_operation_store_t *store, const irr_operation_store_open_t *request,
+    uint64_t *out_run_id)
+{
+    if (store == NULL || request == NULL || !time_is_valid(request->now_us) ||
+        !request->explicit_enable_intent) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (!store->identity_required || !store->run_guard_required || store->run_guard_revoked)
+        return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    if (store->run_state.run_token_highwater >= UINT64_MAX - 1u ||
+        store->next_id == 0u || store->next_id == UINT64_MAX)
+        return IRR_OPERATION_STORE_ERR_EXHAUSTED;
+    uint8_t p[IRR_OP_STORE_OPEN_SIZE] = {2u, 1u};
+    p[2] = (uint8_t)(store->run_guard_id == 0u ? 0u : 1u);
+    put_u64(p + 4, store->run_state.run_token_highwater + 1u);
+    put_u64(p + 12, store->run_state.previous_closed_token);
+    put_time(p + 20, request->now_us);
+    put_u64(p + 28, request->config_revision);
+    put_u64(p + 36, request->budget_profile_id);
+    memcpy(p + 44, request->config_digest, 32u);
+    if (!apply_open(store, p, sizeof(p), false)) return IRR_OPERATION_STORE_ERR_STATE;
+    bool rebase = store->budget != NULL && store->budget->configured;
+    if (rebase) {
+        store->budget_workspace->candidate = store->budget->ledger;
+        if (irr_budget_rebase(&store->budget_workspace->candidate, request->now_us) != IRR_BUDGET_OK)
+            return IRR_OPERATION_STORE_ERR_STATE;
+    }
+    irr_operation_store_status_t status = append_run(store, IRR_JOURNAL_KIND_BOOT_RUN_GUARD,
+        p, sizeof(p));
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    (void)apply_open(store, p, sizeof(p), true);
+    if (rebase) store->budget->ledger = store->budget_workspace->candidate;
+    store->run_guard_owned = true;
+    if (out_run_id != NULL) *out_run_id = store->run_guard_id;
+    store->status = IRR_OPERATION_STORE_OK;
+    return IRR_OPERATION_STORE_OK;
+}
+
 /** @brief Make an explicit first-run claim on an identity-only journal. */
 irr_operation_store_status_t irr_operation_store_open_run_guard(
     irr_operation_store_t *store, irr_time_us now_us, uint64_t *out_run_id)
@@ -722,8 +1394,14 @@ irr_operation_store_status_t irr_operation_store_open_run_guard(
     if (store == NULL || !time_is_valid(now_us)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
     if (!store->ready) return store->status;
     if (!store->run_guard_required || !store->identity_required || !store->identity_seen ||
-        store->run_guard_id != 0u || store->run_guard_revoked || store->journal.count != 1u ||
+        store->run_guard_id != 0u || store->run_guard_revoked || store->run_state.revoked ||
+        !store->bootstrap_only ||
         irr_operation_store_recovery_required(store)) return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    if ((store->budget_required || (store->budget != NULL && store->budget->configured)) &&
+        (store->budget == NULL || !store->budget->configured ||
+        !store->budget->inventory_seen || store->budget->legacy_seen || store->budget->rebase_required ||
+        !store->budget->ledger.tank_known || store->budget->ledger.uncertain))
+        return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
     uint64_t run_id = store->journal.next_seq;
     if (run_id == 0u || run_id == UINT64_MAX) return IRR_OPERATION_STORE_ERR_EXHAUSTED;
     uint8_t payload[IRR_OP_STORE_RUN_GUARD_SIZE];
@@ -733,6 +1411,9 @@ irr_operation_store_status_t irr_operation_store_open_run_guard(
     if (irr_journal_append(&store->journal, IRR_JOURNAL_KIND_BOOT_RUN_GUARD,
                             payload, sizeof(payload)) == 0u) return append_failure(store);
     store->run_guard_id = run_id;
+    store->run_state.guard_version = 1u;
+    store->run_state.opened_us = now_us;
+    store->run_state.run_token_highwater = run_id;
     store->run_guard_owned = true;
     if (out_run_id != NULL) *out_run_id = run_id;
     store->status = IRR_OPERATION_STORE_OK;
@@ -751,6 +1432,9 @@ uint32_t irr_operation_store_recover(irr_operation_store_t *store)
     store->identity_seen = false;
     store->run_guard_owned = false;
     store->run_guard_id = 0u;
+    memset(&store->run_state, 0, sizeof(store->run_state));
+    store->bootstrap_only = true;
+    if (store->budget != NULL) memset(store->budget, 0, sizeof(*store->budget));
     if (store->identity_required && !irr_operation_store_identity_valid(&store->expected_identity)) {
         store->status = IRR_OPERATION_STORE_ERR_IDENTITY;
         return 0u;
@@ -762,7 +1446,7 @@ uint32_t irr_operation_store_recover(irr_operation_store_t *store)
         return 0u;
     }
 
-    irr_operation_store_status_t scan = scan_records(store);
+    irr_operation_store_status_t scan = scan_records(store, NULL, IRR_OPERATION_ID_NONE, NULL, false);
     if (scan != IRR_OPERATION_STORE_OK) {
         reset_entries(store);
         store->status = scan;
@@ -781,6 +1465,7 @@ uint32_t irr_operation_store_recover(irr_operation_store_t *store)
     }
 
     store->ready = true;
+    if (store->budget != NULL && store->budget->configured) store->budget->rebase_required = true;
     store->status = IRR_OPERATION_STORE_OK;
     return store->active_count;
 }
@@ -824,6 +1509,17 @@ irr_operation_store_status_t irr_operation_store_admit(
     if (!store->ready) {
         return store->status;
     }
+    if (irr_operation_client_key_valid(&admission->request.client_key)) {
+        irr_operation_store_entry_t original;
+        irr_operation_store_status_t lookup = irr_operation_store_lookup_key(
+            store, &admission->request, &original);
+        if (lookup == IRR_OPERATION_STORE_OK) {
+            if (out_id != NULL) *out_id = original.view.id;
+            if (out_view != NULL) *out_view = original.view;
+            return IRR_OPERATION_STORE_DUPLICATE;
+        }
+        if (lookup != IRR_OPERATION_STORE_ERR_KEY_NOT_RETAINED) return lookup;
+    }
     if (irr_operation_store_control_suspended(store)) return IRR_OPERATION_STORE_ERR_SUSPENDED;
     /* Terminal classification is not proof that physical state or unknown
      * water was reconciled. History-derived recovery survives result eviction. */
@@ -831,6 +1527,14 @@ irr_operation_store_status_t irr_operation_store_admit(
         store->status = IRR_OPERATION_STORE_ERR_STATE;
         return store->status;
     }
+    bool budgeted = store->budget_required || (store->budget != NULL && store->budget->configured);
+    irr_operation_admission_t effective = *admission;
+    if (budgeted) {
+        effective.reserved_ul = admission->request.requested_volume_ul;
+    } else if (admission->budget_profile_id != 0u || admission->accounting_class != 0u) {
+        return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    }
+    admission = &effective;
     if (!admission_valid(admission) || !time_is_valid(now_us)) {
         return IRR_OPERATION_STORE_ERR_ARGUMENT;
     }
@@ -852,6 +1556,11 @@ irr_operation_store_status_t irr_operation_store_admit(
         store->status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
         return store->status;
     }
+    if (budgeted) {
+        irr_operation_store_status_t prepared = prepare_budget(store, admission, now_us);
+        if (prepared != IRR_OPERATION_STORE_OK) return prepared;
+        effective.budget_profile_id = store->budget->profile.id;
+    }
 
     uint32_t slot = find_free_slot(store);
     uint32_t evict = IRR_OPERATION_STORE_SLOTS;
@@ -863,15 +1572,22 @@ irr_operation_store_status_t irr_operation_store_admit(
         }
     }
 
-    uint8_t payload[IRR_OP_STORE_ADMIT_SIZE];
-    if (encode_admit(payload, admission, id, now_us) != IRR_OP_STORE_ADMIT_SIZE) {
+    if (store->journal.next_seq == 0u || store->journal.next_seq == UINT64_MAX)
+        return IRR_OPERATION_STORE_ERR_EXHAUSTED;
+    uint8_t payload[IRR_OP_STORE_BUDGET_ADMIT_SIZE];
+    uint32_t payload_len = encode_admit(payload, admission, id, now_us);
+    if (payload_len == 0u) {
         store->status = IRR_OPERATION_STORE_ERR_ARGUMENT;
         return store->status;
     }
     if (irr_journal_append(&store->journal, IRR_JOURNAL_KIND_OP_ADMIT, payload,
-                           (uint8_t)IRR_OP_STORE_ADMIT_SIZE) == 0u) {
-        return append_failure(store);
+                           (uint8_t)payload_len) == 0u) {
+        irr_operation_store_status_t failure = append_failure(store);
+        if (budgeted) store->ready = false;
+        return failure;
     }
+    if (budgeted) store->budget->ledger = store->budget_workspace->candidate;
+    store->bootstrap_only = false;
 
     if (slot == IRR_OPERATION_STORE_SLOTS) {
         slot = evict;
@@ -881,7 +1597,9 @@ irr_operation_store_status_t irr_operation_store_admit(
     entry->request = *request;
     entry->binding = admission->binding;
     entry->binding_known = true;
+    entry->budget_profile_id = admission->budget_profile_id;
     entry->view.id = id;
+    entry->view.client_key = request->client_key;
     entry->view.zone_id = request->zone_id;
     entry->view.trigger = request->trigger;
     entry->view.phase = IRR_OP_PHASE_QUEUED;
@@ -948,6 +1666,16 @@ irr_operation_store_status_t irr_operation_store_dispatch_intent(
         store->status = IRR_OPERATION_STORE_ERR_STATE;
         return store->status;
     }
+    bool budgeted = entry->budget_profile_id != 0u;
+    if (store->budget_required && !budgeted) return IRR_OPERATION_STORE_ERR_BUDGET_PROFILE;
+    if (budgeted) {
+        if (store->budget == NULL || store->budget->rebase_required)
+            return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
+        store->budget_workspace->candidate = store->budget->ledger;
+        if (irr_budget_advance(&store->budget_workspace->candidate, now_us) != IRR_BUDGET_OK ||
+            irr_budget_dispatch(&store->budget_workspace->candidate, id) != IRR_BUDGET_OK)
+            return IRR_OPERATION_STORE_ERR_STATE;
+    }
     if (entry->dispatch_intent) {
         if (out_view != NULL) {
             *out_view = entry->view;
@@ -975,10 +1703,13 @@ irr_operation_store_status_t irr_operation_store_dispatch_intent(
     if (irr_journal_append(&store->journal,
                            IRR_JOURNAL_KIND_OP_DISPATCH_INTENT, payload,
                            (uint8_t)IRR_OP_STORE_DISPATCH_SIZE) == 0u) {
-        return append_failure(store);
+        irr_operation_store_status_t failure = append_failure(store);
+        if (budgeted) store->ready = false;
+        return failure;
     }
 
     entry->dispatch_intent = true;
+    if (budgeted) store->budget->ledger = store->budget_workspace->candidate;
     entry->dispatch_intent_us = now_us;
     entry->view.phase = phase;
     store->status = IRR_OPERATION_STORE_OK;
@@ -1035,6 +1766,39 @@ irr_operation_store_status_t irr_operation_store_finish(
         return store->status;
     }
 
+    irr_operation_result_t normalized = *result;
+    bool budgeted = entry->budget_profile_id != 0u;
+    if (budgeted) {
+        if (store->budget == NULL || store->budget->rebase_required)
+            return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
+        irr_budget_t *candidate = &store->budget_workspace->candidate;
+        *candidate = store->budget->ledger;
+        if (irr_budget_advance(candidate, result->finished_us) != IRR_BUDGET_OK)
+            return IRR_OPERATION_STORE_ERR_STATE;
+        if (!entry->dispatch_intent) {
+            if (result->outcome != IRR_OP_OUTCOME_CANCELLED ||
+                result->common_meter_ul != 0u || result->uncertain_ul != 0u ||
+                irr_budget_cancel(candidate, result->id) != IRR_BUDGET_OK)
+                return IRR_OPERATION_STORE_ERR_STATE;
+        } else {
+            if (!result->meter_qualified || result->isolation_quality < IRR_ISOLATION_HYDRAULIC ||
+                result->common_meter_ul == IRR_OPERATION_VOLUME_UNKNOWN ||
+                result->uncertain_ul == IRR_OPERATION_VOLUME_UNKNOWN) {
+                normalized.outcome = IRR_OP_OUTCOME_UNCERTAIN;
+                if (normalized.common_meter_ul != IRR_OPERATION_VOLUME_UNKNOWN)
+                    normalized.uncertain_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+            }
+            if (normalized.common_meter_ul != IRR_OPERATION_VOLUME_UNKNOWN &&
+                normalized.uncertain_ul != IRR_OPERATION_VOLUME_UNKNOWN &&
+                normalized.common_meter_ul >= UINT64_MAX - normalized.uncertain_ul)
+                normalized.outcome = IRR_OP_OUTCOME_UNCERTAIN;
+            if (irr_budget_settle(candidate, result->id, normalized.common_meter_ul,
+                                  normalized.uncertain_ul) != IRR_BUDGET_OK)
+                return IRR_OPERATION_STORE_ERR_STATE;
+        }
+    }
+    result = &normalized;
+
     uint8_t payload[IRR_OP_STORE_TERMINAL_SIZE];
     bool recovered_terminal = entry->recovery == IRR_OPERATION_STORE_RECOVERY_UNCERTAIN_AFTER_DISPATCH;
     if (encode_terminal(payload, result, recovered_terminal) != IRR_OP_STORE_TERMINAL_SIZE) {
@@ -1055,6 +1819,7 @@ irr_operation_store_status_t irr_operation_store_finish(
     }
 
     entry->view.phase = IRR_OP_PHASE_TERMINAL;
+    if (budgeted) store->budget->ledger = store->budget_workspace->candidate;
     entry->recovery_required = terminal_requires_recovery(entry, result, recovered_terminal);
     if (entry->recovery_required) store->recovery_latched = true;
     entry->view.outcome = result->outcome;
@@ -1090,6 +1855,128 @@ bool irr_operation_store_get(const irr_operation_store_t *store,
     }
     *out_entry = *entry;
     return true;
+}
+
+/** @brief Find one result with bounded scratch space, validating all history. */
+static void init_replay(irr_operation_store_t *scratch, irr_operation_store_t *store)
+{
+    irr_operation_store_init(scratch, store->journal.media,
+        store->journal.base_off, store->journal.region_size);
+    scratch->journal = store->journal;
+    scratch->identity_required = store->identity_required;
+    scratch->expected_identity = store->expected_identity;
+    scratch->policy_callback = store->policy_callback;
+    scratch->policy_ctx = store->policy_ctx;
+    scratch->budget_required = store->budget_required;
+    scratch->budget_workspace = store->budget_workspace;
+    if (store->budget_workspace != NULL) {
+        scratch->budget = &store->budget_workspace->replay;
+        memset(scratch->budget, 0, sizeof(*scratch->budget));
+    }
+}
+
+/** @brief Find one result with bounded scratch space, validating all history. */
+static irr_operation_store_status_t find_retained(
+    irr_operation_store_t *store, const irr_operation_key_t *key, irr_operation_id_t id,
+    irr_operation_store_entry_t *out_entry)
+{
+    if (!store->ready) return store->status;
+    /* Replay a bounded scratch projection, retaining the requested result even
+     * when later admissions evict it. Never mutate the live owner or media. */
+    irr_operation_store_t scratch;
+    init_replay(&scratch, store);
+    irr_operation_store_entry_t found;
+    memset(&found, 0, sizeof(found));
+    irr_operation_store_status_t status = scan_records(&scratch, key, id, &found, false);
+    if (status != IRR_OPERATION_STORE_OK) {
+        store->ready = false;
+        store->status = status;
+        return status;
+    }
+    if (found.view.id == IRR_OPERATION_ID_NONE)
+        return key != NULL ? IRR_OPERATION_STORE_ERR_KEY_NOT_RETAINED : IRR_OPERATION_STORE_ERR_NOT_FOUND;
+    const irr_operation_store_entry_t *live = find_entry_const(store, found.view.id);
+    if (live != NULL) found = *live;
+    *out_entry = found;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Find a keyed result across the complete retained journal. */
+irr_operation_store_status_t irr_operation_store_find_key(
+    irr_operation_store_t *store, const irr_operation_key_t *key,
+    irr_operation_store_entry_t *out_entry)
+{
+    if (store == NULL || out_entry == NULL || !irr_operation_client_key_valid(key))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    return find_retained(store, key, IRR_OPERATION_ID_NONE, out_entry);
+}
+
+/** @brief Find keyed or unkeyed evidence by ID across the retained journal. */
+irr_operation_store_status_t irr_operation_store_find_id(
+    irr_operation_store_t *store, irr_operation_id_t id,
+    irr_operation_store_entry_t *out_entry)
+{
+    if (store == NULL || out_entry == NULL || !irr_operation_id_valid(id))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    return find_retained(store, NULL, id, out_entry);
+}
+
+/** @brief Find original evidence and compare canonical logical intent. */
+irr_operation_store_status_t irr_operation_store_lookup_key(
+    irr_operation_store_t *store, const irr_operation_request_t *request,
+    irr_operation_store_entry_t *out_entry)
+{
+    if (request == NULL || out_entry == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    irr_operation_store_entry_t found;
+    irr_operation_store_status_t status = irr_operation_store_find_key(
+        store, &request->client_key, &found);
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    if (!irr_operation_request_same_intent(&found.request, request))
+        return IRR_OPERATION_STORE_ERR_CONFLICT;
+    *out_entry = found;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Append validated owner policy evidence through the sole journal writer. */
+irr_operation_store_status_t irr_operation_store_append_policy(
+    irr_operation_store_t *store, const uint8_t *payload, uint8_t len)
+{
+    if (store == NULL || payload == NULL || len == 0u || len > IRR_JOURNAL_MAX_PAYLOAD)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (store->budget != NULL && store->budget->rebase_required)
+        return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
+    if (irr_operation_store_control_suspended(store)) return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    if (irr_operation_store_recovery_required(store)) return IRR_OPERATION_STORE_ERR_STATE;
+    if (store->policy_callback == NULL ||
+        !store->policy_callback(store->policy_ctx, payload, len, false))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (store->journal.next_seq == 0u || store->journal.next_seq == UINT64_MAX)
+        return IRR_OPERATION_STORE_ERR_EXHAUSTED;
+    if (irr_journal_append(&store->journal, IRR_JOURNAL_KIND_OP_POLICY, payload, len) == 0u)
+        return append_failure(store);
+    store->bootstrap_only = false;
+    store->status = IRR_OPERATION_STORE_OK;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Replay policy evidence without mutating the live operation projection. */
+irr_operation_store_status_t irr_operation_store_visit_policy(irr_operation_store_t *store)
+{
+    if (store == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    irr_operation_store_t scratch;
+    init_replay(&scratch, store);
+    irr_operation_store_status_t status = scan_records(&scratch, NULL, IRR_OPERATION_ID_NONE, NULL, false);
+    if (status == IRR_OPERATION_STORE_OK) {
+        init_replay(&scratch, store);
+        status = scan_records(&scratch, NULL, IRR_OPERATION_ID_NONE, NULL, true);
+    }
+    if (status != IRR_OPERATION_STORE_OK) {
+        store->ready = false;
+        store->status = status;
+    }
+    return status;
 }
 
 /** @brief Number of active operations. */

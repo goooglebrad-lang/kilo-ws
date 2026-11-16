@@ -1,0 +1,885 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const { webcrypto } = require("node:crypto");
+
+// Small DOM test double: exercise the shipped classic scripts without a browser dependency.
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.value = ""; this.style = {}; }
+  appendChild(child) { this.children.push(child); return child; }
+  setAttribute(name, value) { this[name] = value; }
+  addEventListener(name, fn) { this.listeners[name] = fn; }
+  set innerHTML(value) { this.children = []; }
+  get innerHTML() { return ""; }
+}
+
+const key = "watering.owner.intent.v1";
+const authorityId = "a".repeat(32);
+const recurrence = { kind: 1, weekday_mask: 0, n_days: 0, day_of_month: 0, anchor_epoch: "0",
+  hour: 8, minute: 30, window_minutes: 60 };
+const moisture = { daily_cap_ul: "1000000", campaign_cap_ul: "500000", dry_threshold_permille: 300,
+  wet_threshold_permille: 600, soak_minutes: 30, max_sample_age_us: "60000000", sensor_warmup_us: "1000000", max_campaign_doses: 3 };
+const zone = { id: "1", pc_serial: 2147483649, vc_serial: 1, soil_serial: 1, outlet: 0,
+  plant_count: 4, network: 2, policy: 1, basis: 1, dose_ul: "50000", volume_limit_ul: "1000000",
+  max_runtime_us: "60000000", recurrence };
+const operation = (patch = {}) => ({ id: "19", zone_id: "1", phase: 2, outcome: 0,
+  authority: authorityId, client_key: "1".repeat(32), effective_revision: "7",
+  requested_ul: "200000", common_meter_ul: null, uncertain_ul: null, ...patch });
+const readinessView = (selected = "", patch = {}) => ({ readable: true, observed_at_us: "1000000",
+  effective_revision: "7", eligibility_complete: false, admission_eligible: false, global_ready: false,
+  reasons: [], selected_zone: selected ? { zone_id: selected, reasons: [] } : null, ...patch });
+const flush = async () => { for (let i = 0; i < 30; ++i) await Promise.resolve(); };
+
+async function harness({ storage = new Map(), handler, blockedStorage = false, liveBase } = {}) {
+  const root = new Element("div"), calls = [], responses = [], timers = [];
+  let now = 1000, readinessSample = 1000000;
+  const context = vm.createContext({
+    console, Uint8Array, crypto: webcrypto, AbortController,
+    performance: liveBase ? performance : { now: () => now },
+    document: { createElement: tag => new Element(tag), getElementById: () => root },
+    localStorage: {
+      getItem: k => storage.get(k) || null,
+      setItem: (k, value) => { if (blockedStorage) throw new Error("storage blocked"); storage.set(k, value); },
+      removeItem: k => storage.delete(k),
+    },
+    setTimeout: (fn, delay) => {
+      if (liveBase) { const timer = setTimeout(fn, delay); timer.unref(); return timer; }
+      const timer = { fn, delay, at: now + delay, active: true }; timers.push(timer); return timer;
+    },
+    clearTimeout: timer => { if (liveBase) clearTimeout(timer); else if (timer) timer.active = false; },
+    fetch: async (url, options = {}) => {
+      const call = { path: url.replace("/api/v1", ""), body: options.body && JSON.parse(options.body) };
+      calls.push(call);
+      if (liveBase) {
+        const response = await fetch(liveBase + url, { ...options, signal: AbortSignal.timeout(5000) });
+        responses.push({ ...call, status: response.status, result: await response.clone().json() });
+        return response;
+      }
+      const custom = handler && await handler(call, storage, options);
+      const retained = storage.get(key);
+      let body = call.body;
+      try { body ||= retained && JSON.parse(retained).body; } catch { /* Corrupt browser storage is not a server failure. */ }
+      const bound = { authority: authorityId, client_key: body?.idempotency_key || "1".repeat(32),
+        zone_id: body?.zone_id || "1", effective_revision: body?.expected_revision || "7" };
+      const result = custom || (call.path === "/config/owner" ? { available: true, ready: true, durable: true, revision: "7" } :
+        call.path === "/operations/authority" ? { identity: authorityId } :
+        call.path.startsWith("/control/readiness") ? readinessView(new URL("http://wc" + call.path).searchParams.get("zone_id"),
+          { observed_at_us: String(++readinessSample) }) :
+        call.path.startsWith("/config/owner/zones?") ? { revision: "7", zones: [zone], next_offset: null } :
+        call.path.startsWith("/operations?id=") ? operation({ ...bound, id: call.path.split("=")[1] }) :
+        call.path === "/operations/start" ? operation(bound) : { completion: "pending", effective_revision: "7" });
+      return { ok: !result.httpStatus, status: result.httpStatus || 200, json: async () => result };
+    },
+    report: e => { throw e; },
+  });
+  for (const file of ["i18n.js", "api.js", "sections/watering.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", file), "utf8"), context, { filename: file });
+  }
+  await vm.runInContext("loadWatering()", context);
+  await flush();
+  const all = () => {
+    const nodes = [];
+    const visit = n => { nodes.push(n); n.children.forEach(visit); };
+    visit(root); return nodes;
+  };
+  const button = name => all().find(n => n.tag === "button" && n.textContent === name);
+  const input = label => all().find(n => n["aria-label"] === label);
+  const click = async name => { await flush(); const b = button(name); assert.ok(b, name); assert.ok(!b.disabled, name + " disabled"); b.listeners.click(); await flush(); };
+  const select = () => { input("Commissioned zone").value = "1"; input("Commissioned zone").listeners.change(); };
+  const advance = async ms => {
+    now += ms;
+    for (const timer of [...timers]) if (timer.active && timer.at <= now) { timer.active = false; timer.fn(); }
+    await flush();
+  };
+  return { context, root, calls, responses, storage, all, button, input, click, select, timers, advance };
+}
+
+test("persists exact START before send and retries it after lost response and reload", async () => {
+  let attempts = 0, storedBefore;
+  const storage = new Map();
+  const handler = (call, map) => {
+    if (call.path === "/operations/start") {
+      storedBefore = JSON.parse(map.get(key)).body;
+      assert.equal(JSON.parse(map.get(key)).authority, authorityId);
+      assert.deepEqual(storedBefore, call.body);
+      if (++attempts === 1) throw new Error("lost response");
+    }
+  };
+  const first = await harness({ storage, handler }); first.select();
+  await first.click("Start now");
+  assert.equal(attempts, 1);
+  assert.match(storedBefore.idempotency_key, /^[a-f0-9]{32}$/);
+  assert.equal(storedBefore.expected_revision, "7");
+  assert.equal(first.button("Start now").disabled, true);
+  const original = storedBefore;
+  const reload = await harness({ storage, handler });
+  assert.equal(attempts, 1, "reload must not automatically start or replay");
+  await reload.click("Retry retained START");
+  assert.deepEqual(storedBefore, original);
+  assert.equal(reload.input("Selected operation ID").value, "19");
+});
+
+test("explicit arm and STOP/ABORT are independent of invalid zone/editor values", async () => {
+  const h = await harness();
+  assert.equal(h.button("Start now").disabled, true);
+  await h.click("Arm this revision");
+  assert.deepEqual(h.calls.find(c => c.path === "/control/arm").body, { expected_revision: "7" });
+  h.input("Selected operation ID").value = "18446744073709551614";
+  await h.click("Stop");
+  assert.deepEqual(h.calls.find(c => c.path === "/operations/stop").body, { id: "18446744073709551614" });
+  h.input("Selected operation ID").value = "invalid";
+  h.input("Owner zone JSON editor (IDs and volumes are decimal strings)").value = "{";
+  await h.click("Abort");
+  assert.deepEqual(h.calls.find(c => c.path === "/operations/abort").body, {});
+  assert.match(h.all().find(n => n.role === "alert").textContent, /Global ABORT requested/);
+  assert.equal(h.calls.filter(c => /arm|resume|revoke|clear/.test(c.path)).length, 1);
+  assert.equal(h.calls.some(c => c.path.startsWith("/watering/")), false);
+});
+
+test("server rejection retains body/key, exposes reason, and requires explicit new request", async () => {
+  const h = await harness({ handler: call => call.path === "/operations/start" ?
+    { httpStatus: 409, error: "invalid_state" } : null });
+  h.select(); await h.click("Start now");
+  assert.match(h.all().find(n => n.role === "alert").textContent, /invalid_state/);
+  const original = h.calls.find(c => c.path === "/operations/start").body;
+  await h.click("Retry retained START");
+  assert.deepEqual(h.calls.filter(c => c.path === "/operations/start")[1].body, original);
+  assert.ok(h.storage.has(key));
+  await h.click("New request after terminal result or rejection");
+  assert.equal(h.storage.has(key), false);
+});
+
+test("failed STOP and incomplete ABORT are never presented as successful acknowledgements", async () => {
+  const h = await harness({ handler: call => {
+    if (call.path === "/operations/stop") return { httpStatus: 404, error: "not_active" };
+    if (call.path === "/operations/abort") return { httpStatus: 503, error: "abort_incomplete", abort_requested: true };
+  } });
+  h.input("Selected operation ID").value = "19";
+  await h.click("Stop"); assert.match(h.all().find(n => n.role === "alert").textContent, /not_active/);
+  await h.click("Abort"); assert.match(h.all().find(n => n.role === "alert").textContent, /abort_incomplete/);
+  assert.doesNotMatch(h.all().find(n => n.role === "alert").textContent, /Global ABORT requested| ok/);
+});
+
+test("network failure on retry removes previous definite rejection permission", async () => {
+  let attempts = 0;
+  const h = await harness({ handler: call => {
+    if (call.path === "/operations/start") {
+      if (++attempts === 1) return { httpStatus: 409, error: "invalid_state" };
+      throw new Error("lost retry response");
+    }
+  } });
+  h.select(); await h.click("Start now"); await h.click("Retry retained START");
+  assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+  assert.equal(JSON.parse(h.storage.get(key)).rejected, false);
+});
+
+test("late operation reads and earlier load generations cannot overwrite newer views", async () => {
+  let release, releaseLoad, delayLoads = false, loadCalls = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const pendingLoad = new Promise(resolve => { releaseLoad = resolve; });
+  const h = await harness({ handler: async call => {
+    if (call.path === "/operations?id=1") { await pending; return operation({ id: "1", phase: 10, outcome: 1 }); }
+    if (call.path === "/operations?id=2") return operation({ id: "2", phase: 10, outcome: 4 });
+    if (delayLoads && call.path === "/config/owner") {
+      if (++loadCalls === 1) { await pendingLoad; return { available: true, ready: true, revision: "8" }; }
+      return { available: true, ready: true, revision: "9" };
+    }
+    if (delayLoads && call.path.startsWith("/config/owner/zones?")) return { revision: "9", zones: [zone], next_offset: null };
+  } });
+  h.input("Selected operation ID").value = "1"; await h.click("Read operation");
+  h.input("Selected operation ID").value = "2"; h.input("Selected operation ID").listeners.input();
+  await h.click("Read operation"); release(); await flush();
+  const status = h.all().find(n => n.role === "status").textContent;
+  assert.match(status, /Terminal: Uncertain/); assert.doesNotMatch(status, /Completed/);
+  delayLoads = true;
+  const earlier = vm.runInContext("loadWatering()", h.context);
+  await flush();
+  const later = vm.runInContext("loadWatering()", h.context);
+  await later; await flush();
+  assert.ok(h.all().some(n => n.textContent === "Configuration revision: 9"));
+  releaseLoad(); await earlier; await flush();
+  assert.ok(h.all().some(n => n.textContent === "Configuration revision: 9"));
+  assert.equal(h.all().some(n => n.textContent === "Configuration revision: 8"), false);
+});
+
+test("terminal failure distinguishes requested and measured common-meter volume", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/operations?id=") ?
+    operation({ phase: 10, outcome: 3, common_meter_ul: "1234", uncertain_ul: "500" }) : null });
+  h.input("Selected operation ID").value = "19"; await h.click("Read operation");
+  const status = h.all().find(n => n.role === "status").textContent;
+  assert.match(status, /Terminal: Failed/);
+  assert.match(status, /Requested \(uL\): 200000/);
+  assert.match(status, /Measured at common meter, not destination \(uL\): 1234/);
+  assert.match(status, /Uncertain volume \(uL\): 500/);
+});
+
+test("CAS zone editor keeps loaded revision despite later refresh", async () => {
+  let revision = "7";
+  const h = await harness({ handler: call => {
+    if (call.path === "/config/owner") return { available: true, ready: true, revision };
+    if (call.path.startsWith("/config/owner/zones?")) return { revision, zones: [zone], next_offset: null };
+  } });
+  h.select(); await h.click("Load selected zone for editing");
+  revision = "8"; await h.click("Refresh owner configuration");
+  await h.click("Save zone at loaded revision");
+  assert.deepEqual(h.calls.find(c => c.path === "/config/owner/zones").body, { expected_revision: "7", zone });
+});
+
+test("revision-pinned zone pagination includes later pages", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/config/owner/zones?") ?
+    { revision: "7", zones: [zone], next_offset: call.path.includes("offset=4") ? null : 4 } : null });
+  assert.deepEqual(h.calls.filter(c => c.path.startsWith("/config/owner/zones?")).map(c => c.path), [
+    "/config/owner/zones?offset=0&expected_revision=7", "/config/owner/zones?offset=4&expected_revision=7",
+  ]);
+});
+
+test("zone editor removes read-only derived moisture dose from owner readback", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/config/owner/zones?") ?
+    { revision: "7", next_offset: null, zones: [{ ...zone, moisture: { dose_ul: "200000", daily_cap_ul: "1000000" } }] } : null });
+  h.select(); await h.click("Load selected zone for editing"); await h.click("Save zone at loaded revision");
+  const body = h.calls.find(c => c.path === "/config/owner/zones").body;
+  assert.deepEqual(body.zone.moisture, { daily_cap_ul: "1000000" });
+});
+
+test("new OFF-zone template uses explicit device bindings and reviewed revision", async () => {
+  const h = await harness();
+  await h.click("New OFF zone template (enter commissioned device bindings)");
+  await h.click("Save zone at loaded revision");
+  const body = h.calls.find(c => c.path === "/config/owner/zones").body;
+  assert.equal(body.expected_revision, "7"); assert.equal(body.zone.id, "0"); assert.equal(body.zone.policy, 0);
+});
+
+test("blocked storage prevents first START send while ABORT remains usable", async () => {
+  const h = await harness({ blockedStorage: true }); h.select(); await h.click("Start now");
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  await h.click("Abort"); assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+});
+
+test("corrupt retained intent blocks START and targeted STOP, not global ABORT", async () => {
+  const h = await harness({ storage: new Map([[key, "invalid json"]]) });
+  h.select(); assert.equal(h.button("Start now").disabled, true);
+  h.input("Selected operation ID").value = "19"; await h.click("Stop"); await h.click("Abort");
+  assert.equal(h.calls.some(c => c.path === "/operations/stop"), false);
+  assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+});
+
+test("owner read failure does not expose legacy mutations or remove emergency controls", async () => {
+  const h = await harness({ handler: call => call.path === "/config/owner" ?
+    { httpStatus: 503, error: "storage_failure" } : null });
+  await h.click("Abort");
+  assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+  assert.equal(h.calls.some(c => c.path === "/config/watering"), false);
+});
+
+for (const lateStatus of [200, 400, 409]) {
+  test("late START " + lateStatus + " cannot overwrite a newer ambiguous intent after remount", async () => {
+    let release, starts = 0;
+    const delayed = new Promise(resolve => { release = resolve; });
+    const h = await harness({ handler: async call => {
+      if (call.path !== "/operations/start") return;
+      const count = ++starts;
+      if (count === 1) {
+        await delayed;
+        return lateStatus === 200 ? operation({ client_key: call.body.idempotency_key }) :
+          { httpStatus: lateStatus, error: "invalid_state" };
+      }
+      if (count === 2) return operation({ client_key: call.body.idempotency_key, phase: 10, outcome: 1 });
+      throw new Error("second request response lost");
+    } });
+    h.select(); await h.click("Start now");
+    const first = JSON.parse(h.storage.get(key));
+    assert.equal(first.authority, authorityId);
+    await vm.runInContext("loadWatering()", h.context); await flush();
+    await h.click("Retry retained START");
+    assert.equal(JSON.parse(h.storage.get(key)).terminal, true);
+    await h.click("New request after terminal result or rejection");
+    h.select(); await h.click("Start now");
+    const secondRaw = h.storage.get(key);
+    assert.notEqual(JSON.parse(secondRaw).body.idempotency_key, first.body.idempotency_key);
+    release(); await flush();
+    assert.equal(h.storage.get(key), secondRaw, "old START success/error must not touch the new request");
+  });
+}
+
+test("same-key stale renderer cannot regress newer terminal metadata or remove a replacement intent", async () => {
+  let release, count = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const storage = new Map();
+  const first = await harness({ storage, handler: async call => {
+    if (call.path === "/operations/start") {
+      await pending; return operation({ client_key: call.body.idempotency_key });
+    }
+  } });
+  first.select(); await first.click("Start now");
+  const newer = await harness({ storage, handler: call => {
+    if (call.path === "/operations/start") {
+      if (++count === 1) return operation({ client_key: call.body.idempotency_key, phase: 10, outcome: 1 });
+      throw new Error("new request response lost");
+    }
+  } });
+  await newer.click("Retry retained START");
+  const terminalRaw = storage.get(key);
+  release(); await flush();
+  assert.equal(storage.get(key), terminalRaw, "even identical key/body must not regress newer metadata");
+  const restored = await harness({ storage, handler: call => call.path.startsWith("/operations?id=") ?
+    operation({ client_key: JSON.parse(storage.get(key)).body.idempotency_key, phase: 10, outcome: 1 }) : null });
+  const staleDelete = restored.button("New request after terminal result or rejection");
+  await newer.click("New request after terminal result or rejection");
+  newer.select(); await newer.click("Start now");
+  const replacement = storage.get(key);
+  staleDelete.listeners.click(); await flush();
+  assert.equal(storage.get(key), replacement, "old discard permission must not delete a new request");
+});
+
+test("first START authority preflight cannot clobber an intent created by another renderer", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const storage = new Map();
+  const first = await harness({ storage, handler: async call => {
+    if (call.path === "/operations/authority") { await pending; return { identity: authorityId }; }
+  } });
+  first.select(); await first.click("Start now");
+  const other = await harness({ storage, handler: call => {
+    if (call.path === "/operations/start") throw new Error("response lost");
+  } });
+  other.select(); await other.click("Start now");
+  const raw = storage.get(key);
+  release(); await flush();
+  assert.equal(storage.get(key), raw);
+  assert.equal(first.calls.some(c => c.path === "/operations/start"), false);
+});
+
+const retainedIntent = (patch = {}) => ({ authority: authorityId, id: "19", terminal: false,
+  body: { zone_id: "1", expected_revision: "7", idempotency_key: "1".repeat(32) }, ...patch });
+
+for (const [name, mismatch] of Object.entries({ zone: { zone_id: "2" }, revision: { effective_revision: "8" },
+  key: { client_key: "2".repeat(32) }, authority: { authority: "b".repeat(32) },
+  nullAuthority: { authority: null }, missingAuthority: { authority: undefined }, missingKey: { client_key: undefined } })) {
+  test("reused operation ID with wrong " + name + " cannot resolve or STOP a retained intent", async () => {
+    const raw = JSON.stringify(retainedIntent());
+    const h = await harness({ storage: new Map([[key, raw]]), handler: call => call.path.startsWith("/operations?id=") ?
+      operation({ phase: 10, outcome: 1, ...mismatch }) : null });
+    assert.equal(h.storage.get(key), raw);
+    assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+    assert.equal(h.button("Retry retained START").disabled, true);
+    assert.match(h.all().find(n => n.role === "status").textContent, /provenance is missing or changed/);
+    await h.click("Stop");
+    assert.equal(h.calls.some(c => c.path === "/operations/stop"), false);
+    await h.click("Abort"); assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+    assert.equal(h.storage.get(key), raw);
+  });
+}
+
+test("legacy retained intent without authority remains ambiguous even with matching terminal readback", async () => {
+  const legacy = retainedIntent({ authority: undefined, terminal: true, rejected: true });
+  const raw = JSON.stringify(legacy);
+  const h = await harness({ storage: new Map([[key, raw]]), handler: call => call.path.startsWith("/operations?id=") ?
+    operation({ phase: 10, outcome: 1 }) : null });
+  assert.equal(h.storage.get(key), raw);
+  assert.equal(h.button("Retry retained START").disabled, true);
+  assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+  h.button("Retry retained START").listeners.click();
+  h.button("New request after terminal result or rejection").listeners.click(); await flush();
+  await h.click("Stop"); await h.click("Abort");
+  assert.equal(h.calls.some(c => c.path === "/operations/start" || c.path === "/operations/stop"), false);
+  assert.equal(h.storage.get(key), raw, "missing authority must never be assigned from the current server");
+});
+
+for (const change of ["authority", "view"]) {
+  test("retained STOP rechecks current " + change + " before sending a mutation", async () => {
+    let changed = false;
+    const raw = JSON.stringify(retainedIntent());
+    const h = await harness({ storage: new Map([[key, raw]]), handler: call => {
+      if (changed && change === "authority" && call.path === "/operations/authority") return { identity: "b".repeat(32) };
+      if (changed && change === "view" && call.path.startsWith("/operations?id=")) return operation({ client_key: "2".repeat(32) });
+    } });
+    const currentRaw = h.storage.get(key);
+    changed = true; await h.click("Stop");
+    assert.equal(h.calls.some(c => c.path === "/operations/stop"), false);
+    assert.equal(h.storage.get(key), currentRaw);
+    assert.equal(h.button("Retry retained START").disabled, true);
+    await h.click("Abort"); assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+  });
+}
+
+test("discard rechecks authority and cannot remove a terminal intent from a replaced ledger", async () => {
+  let changed = false;
+  const h = await harness({ storage: new Map([[key, JSON.stringify(retainedIntent())]]), handler: call => {
+    if (call.path.startsWith("/operations?id=")) return operation({ phase: 10, outcome: 1 });
+    if (changed && call.path === "/operations/authority") return { identity: "b".repeat(32) };
+  } });
+  assert.equal(h.button("New request after terminal result or rejection").disabled, false);
+  const raw = h.storage.get(key);
+  changed = true; await h.click("New request after terminal result or rejection");
+  assert.equal(h.storage.get(key), raw);
+  assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+});
+
+test("START response with an unrelated actual client key cannot bind or resolve the retained request", async () => {
+  const h = await harness({ handler: call => call.path === "/operations/start" ?
+    operation({ client_key: "2".repeat(32), phase: 10, outcome: 1 }) : null });
+  h.select(); await h.click("Start now");
+  const retained = JSON.parse(h.storage.get(key));
+  assert.equal(retained.id, undefined); assert.notEqual(retained.terminal, true);
+  assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+  assert.equal(h.button("Retry retained START").disabled, true);
+});
+
+for (const [name, response] of Object.entries({ replacement: { identity: "b".repeat(32) },
+  missing: { httpStatus: 503, error: "authority_unavailable" }, malformed: { identity: null } })) {
+  test("authority " + name + " blocks retry before POST and removes discard permission", async () => {
+    let changed = false;
+    const h = await harness({ handler: call => {
+      if (call.path === "/operations/start") return { httpStatus: 409, error: "invalid_state" };
+      if (changed && call.path === "/operations/authority") return response;
+    } });
+    h.select(); await h.click("Start now");
+    const raw = h.storage.get(key);
+    assert.equal(h.button("New request after terminal result or rejection").disabled, false);
+    changed = true; await h.click("Retry retained START");
+    assert.equal(h.calls.filter(c => c.path === "/operations/start").length, 1);
+    assert.equal(h.storage.get(key), raw);
+    assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+    assert.equal(h.button("Retry retained START").disabled, true);
+  });
+}
+
+test("missing first-send authority prevents persistence and START; global ABORT remains available", async () => {
+  const h = await harness({ handler: call => call.path === "/operations/authority" ?
+    { httpStatus: 503, error: "authority_unavailable" } : null });
+  h.select(); await h.click("Start now");
+  assert.equal(h.storage.has(key), false);
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  await h.click("Abort"); assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+});
+
+test("late operation poll cannot resolve a newer retained request", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const storage = new Map([[key, JSON.stringify(retainedIntent())]]);
+  const first = await harness({ storage, handler: async call => {
+    if (call.path.startsWith("/operations?id=")) { await pending; return operation({ phase: 10, outcome: 1 }); }
+  } });
+  const newer = retainedIntent({ id: undefined, body: { zone_id: "1", expected_revision: "8", idempotency_key: "3".repeat(32) } });
+  const raw = JSON.stringify(newer); storage.set(key, raw);
+  release(); await flush();
+  assert.equal(storage.get(key), raw);
+  assert.doesNotMatch(first.all().find(n => n.role === "status").textContent, /Completed/);
+});
+
+test("multiple scoped admission blockers disable only new START and remain visible as stable codes", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ? readinessView(
+    new URL("http://wc" + call.path).searchParams.get("zone_id"), {
+      reasons: [{ code: "run_not_owned", scope: "global", impact: "admission" },
+        { code: "budget_not_ready", scope: "global", impact: "admission" }],
+      selected_zone: call.path.includes("zone_id=") ? { zone_id: "1", armed: false,
+        reasons: [{ code: "zone_disarmed", scope: "zone", impact: "admission" }] } : null,
+    }) : null });
+  h.select(); await flush();
+  assert.equal(h.button("Start now").disabled, true);
+  assert.equal(h.button("Arm this revision").disabled, false);
+  const diagnostics = h.input("Known readiness diagnostics").textContent;
+  assert.match(diagnostics, /global: run_not_owned/); assert.match(diagnostics, /global: budget_not_ready/);
+  assert.match(diagnostics, /zone: zone_disarmed/); assert.match(diagnostics, /eligibility_complete=false/);
+  h.button("Start now").listeners.click(); await flush();
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  await h.click("Arm this revision"); assert.ok(h.calls.some(c => c.path === "/control/arm"));
+});
+
+test("incomplete and ineligible diagnostic booleans alone are not a permanent manual START inhibit", async () => {
+  const h = await harness(); h.select(); await flush();
+  assert.equal(h.button("Start now").disabled, false);
+  assert.match(h.input("Known readiness diagnostics").textContent, /Eligibility remains incomplete, not permission/);
+  await h.click("Start now"); assert.ok(h.calls.some(c => c.path === "/operations/start"));
+});
+
+test("global clock-invalid trigger diagnostics do not disable manual monotonic watering", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ? readinessView(
+    new URL("http://wc" + call.path).searchParams.get("zone_id"), { clock_valid: false, global_ready: false,
+      reasons: [{ code: "clock_invalid", scope: "global", impact: "trigger_only" }] }) : null });
+  h.select(); await flush();
+  assert.equal(h.button("Start now").disabled, false);
+  assert.match(h.input("Known readiness diagnostics").textContent, /global: clock_invalid/);
+  await h.click("Start now"); assert.ok(h.calls.some(c => c.path === "/operations/start"));
+});
+
+test("missing readiness blocks new START but lookup, STOP, ABORT and arm remain usable", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ?
+    { httpStatus: 503, reason: "readiness_unavailable" } : null });
+  h.select(); await flush();
+  assert.equal(h.button("Start now").disabled, true);
+  assert.match(h.input("Known readiness diagnostics").textContent, /snapshot missing, stale or mismatched/);
+  await h.click("Arm this revision");
+  h.input("Selected operation ID").value = "19";
+  await h.click("Read operation"); await h.click("Stop"); await h.click("Abort");
+  for (const route of ["/control/arm", "/operations/stop", "/operations/abort"]) assert.ok(h.calls.some(c => c.path === route));
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+});
+
+test("inhibited readiness does not change retained key/body or block retry and protective controls", async () => {
+  const h = await harness({ storage: new Map([[key, JSON.stringify(retainedIntent())]]), handler: call =>
+    call.path.startsWith("/control/readiness") ? readinessView(new URL("http://wc" + call.path).searchParams.get("zone_id"), {
+      reasons: [{ code: "control_suspended", scope: "global", impact: "admission" }],
+    }) : null });
+  h.select(); await flush();
+  const body = JSON.parse(h.storage.get(key)).body;
+  assert.equal(h.button("Start now").disabled, true); assert.equal(h.button("Retry retained START").disabled, false);
+  await h.click("Retry retained START");
+  assert.deepEqual(h.calls.find(c => c.path === "/operations/start").body, body);
+  await h.click("Read operation"); await h.click("Stop"); await h.click("Abort");
+  assert.deepEqual(JSON.parse(h.storage.get(key)).body, body);
+  assert.ok(h.calls.some(c => c.path === "/operations/stop")); assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+});
+
+test("repeated source sample cannot be re-dated fresh by polling after local monotonic expiry", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ?
+    readinessView(new URL("http://wc" + call.path).searchParams.get("zone_id")) : null });
+  h.select(); await flush(); assert.equal(h.button("Start now").disabled, false);
+  await h.advance(5000);
+  assert.equal(h.button("Start now").disabled, true);
+  assert.match(h.input("Known readiness diagnostics").textContent, /snapshot missing, stale or mismatched/);
+  h.button("Start now").listeners.click(); await flush();
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  assert.equal(h.storage.has(key), false);
+});
+
+test("slow readiness response is aged from acquisition, never its eventual arrival", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = await harness({ handler: async call => {
+    if (call.path.startsWith("/control/readiness?")) { await pending; return readinessView("1", { observed_at_us: "2000000" }); }
+  } });
+  h.select(); await flush(); await h.advance(6000); release(); await flush();
+  assert.equal(h.button("Start now").disabled, true);
+  assert.equal(h.storage.has(key), false);
+});
+
+test("late selected-zone readiness cannot replace a newer selection snapshot", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = await harness({ handler: async call => {
+    if (call.path.startsWith("/config/owner/zones?")) return { revision: "7", zones: [zone, { ...zone, id: "2" }], next_offset: null };
+    if (call.path === "/control/readiness?zone_id=1") {
+      await pending; return readinessView("1", { observed_at_us: "3000000", reasons: [{ code: "run_revoked", scope: "global" }] });
+    }
+    if (call.path === "/control/readiness?zone_id=2") return readinessView("2", { observed_at_us: "2000000" });
+  } });
+  h.select(); await flush();
+  h.input("Commissioned zone").value = "2"; h.input("Commissioned zone").listeners.change(); await flush();
+  assert.equal(h.button("Start now").disabled, false);
+  release(); await flush();
+  assert.equal(h.button("Start now").disabled, false);
+  assert.doesNotMatch(h.input("Known readiness diagnostics").textContent, /run_revoked/);
+});
+
+test("readiness revision mismatch cannot enable a new START", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ? readinessView(
+    new URL("http://wc" + call.path).searchParams.get("zone_id"), { effective_revision: "8" }) : null });
+  h.select(); await flush(); assert.equal(h.button("Start now").disabled, true);
+  assert.equal(h.button("Arm this revision").disabled, false);
+  assert.equal(h.storage.has(key), false);
+});
+
+test("new START rechecks freshness after an asynchronous authority preflight", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = await harness({ handler: async call => {
+    if (call.path.startsWith("/control/readiness")) return readinessView(new URL("http://wc" + call.path).searchParams.get("zone_id"));
+    if (call.path === "/operations/authority") { await pending; return { identity: authorityId }; }
+  } });
+  h.select(); await h.click("Start now"); await h.advance(6000); release(); await flush();
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  assert.equal(h.storage.has(key), false);
+});
+
+test("readiness polling has one bounded request, retries slowly and aborts on remount", async () => {
+  const signals = [];
+  const h = await harness({ handler: (call, storage, options) => {
+    if (call.path.startsWith("/control/readiness?")) return new Promise((resolve, reject) => {
+      signals.push(options.signal);
+      options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  } });
+  h.select(); await flush(); assert.equal(signals.length, 1);
+  await h.advance(2000); assert.equal(signals.length, 1);
+  await h.advance(1000); assert.equal(signals[0].aborted, true);
+  await h.advance(2000); assert.equal(signals.length, 2);
+  await vm.runInContext("loadWatering()", h.context); await flush();
+  assert.equal(signals[1].aborted, true);
+  assert.equal(h.calls.some(c => c.body !== undefined), false, "background readiness must have no POST side effects");
+});
+
+const policyField = (h, name) => h.input(vm.runInContext('t("watering_policy_field_' + name + '")', h.context));
+const setPolicyField = (h, name, value) => {
+  const input = policyField(h, name); input.value = value;
+  (input.listeners.input || input.listeners.change)();
+};
+const previewView = (patch = {}) => ({ zone_id: "1", revision: "7", effective_revision: "7", policy: 1,
+  eligibility_only: true, permission: false, reason: "occurrence_available",
+  occurrence_utc_epoch_s: "1794809700", window_close_utc_epoch_s: "1794813300", ...patch });
+
+for (const policy of [0, 1, 2]) for (const kind of [0, 1, 2, 3, 4]) {
+  test("structured exact roundtrip policy=" + policy + " recurrence=" + kind, async () => {
+    const saved = { ...zone, policy, recurrence: { ...recurrence, kind,
+      weekday_mask: kind === 2 ? 42 : 0, n_days: kind === 3 ? 3 : 0,
+      anchor_epoch: kind === 3 ? "1794787200" : "0", day_of_month: kind === 4 ? 31 : 0 },
+      moisture: { ...moisture } };
+    const h = await harness({ handler: call => call.path.startsWith("/config/owner/zones?") ?
+      { revision: "7", zones: [{ ...saved, moisture: { ...moisture, dose_ul: "200000" } }], next_offset: null } : null });
+    h.select(); await h.click("Load selected zone for editing");
+    await h.click("Save zone at loaded revision");
+    assert.deepEqual(h.calls.find(c => c.path === "/config/owner/zones").body, { expected_revision: "7", zone: saved });
+    assert.equal(h.calls.some(c => /\/control\/arm|\/operations\/start/.test(c.path)), false);
+    assert.equal(h.storage.has(key), false);
+  });
+}
+
+test("all modes can be authored with structured controls and no JSON", async () => {
+  const h = await harness();
+  await h.click("New OFF zone template (enter commissioned device bindings)");
+  for (const [name, value] of Object.entries({ pc_serial: "2147483649", vc_serial: "1", soil_serial: "1",
+    plant_count: "8", policy: "2", basis: "1", dose_ul: "50000", volume_limit_ul: "1000000",
+    max_runtime_us: "60000000", kind: "3", n_days: "2", anchor_epoch: "1794787200",
+    hour: "9", minute: "15", window_minutes: "60", ...Object.fromEntries(Object.entries(moisture).map(([k, v]) => [k, String(v)])) })) {
+    setPolicyField(h, name, value);
+  }
+  await h.click("Save zone at loaded revision");
+  const saved = h.calls.find(c => c.path === "/config/owner/zones").body;
+  assert.equal(saved.zone.id, "0"); assert.equal(saved.zone.policy, 2); assert.equal(saved.zone.plant_count, 8);
+  assert.deepEqual(saved.zone.moisture, moisture); assert.equal(saved.zone.recurrence.anchor_epoch, "1794787200");
+  assert.equal(h.calls.some(c => c.path === "/control/arm" || c.path === "/operations/start"), false);
+});
+
+test("wide IDs revisions volumes and epoch strings never undergo Number rounding", async () => {
+  const wide = "18446744073709551614", epoch = "9007199254740993";
+  const saved = { ...zone, id: wide, dose_ul: "9007199254740993", volume_limit_ul: wide,
+    max_runtime_us: epoch, recurrence: { ...recurrence, kind: 3, n_days: 1, anchor_epoch: epoch } };
+  const h = await harness({ handler: call => call.path === "/config/owner" ?
+    { available: true, ready: true, revision: wide } : call.path.startsWith("/config/owner/zones?") ?
+      { revision: wide, zones: [saved], next_offset: null } : null });
+  const select = h.input("Commissioned zone"); select.value = wide; select.listeners.change();
+  await h.click("Load selected zone for editing"); await h.click("Save zone at loaded revision");
+  assert.deepEqual(h.calls.find(c => c.path === "/config/owner/zones").body, { expected_revision: wide, zone: saved });
+  assert.equal(policyField(h, "id").readOnly, true);
+});
+
+for (const [field, value] of [["dose_ul", "18446744073709551616"], ["max_runtime_us", "9223372036854775808"],
+  ["plant_count", "256"], ["pc_serial", "4294967296"], ["dose_ul", "01"], ["dose_ul", "1e3"], ["dose_ul", "-1"]]) {
+  test("structured validation rejects " + field + "=" + value + " without mutation", async () => {
+    const h = await harness(); h.select(); await h.click("Load selected zone for editing");
+    setPolicyField(h, field, value); await h.click("Save zone at loaded revision");
+    assert.equal(h.calls.some(c => c.body), false); assert.equal(policyField(h, field).value, value);
+    assert.match(h.all().find(n => n.role === "alert").textContent, /canonical nonnegative integer/);
+    await h.click("Abort"); assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+  });
+}
+
+for (const failure of ["stale", "calibration_unqualified", "io", "network"]) {
+  test(failure + " zone-save failure preserves draft and its CAS base with no implicit arm or key", async () => {
+    const h = await harness({ handler: call => {
+      if (call.path === "/config/owner/zones") {
+        if (failure === "network") throw new Error("ambiguous network failure");
+        return { httpStatus: failure === "stale" ? 409 : 503, error: failure };
+      }
+    } });
+    h.select(); await h.click("Load selected zone for editing");
+    setPolicyField(h, "dose_ul", "9007199254740993");
+    await h.click("Save zone at loaded revision"); await h.click("Refresh owner configuration");
+    assert.equal(policyField(h, "dose_ul").value, "9007199254740993");
+    assert.ok(h.all().some(n => /Draft preserved/.test(n.textContent || "")));
+    assert.match(h.all().find(n => n.role === "alert").textContent, new RegExp(failure === "network" ? "ambiguous network" : failure));
+    assert.equal(h.storage.has(key), false);
+    assert.equal(h.calls.some(c => c.path === "/control/arm" || c.path === "/operations/start"), false);
+    assert.equal(h.calls.find(c => c.path === "/config/owner/zones").body.expected_revision, "7");
+  });
+}
+
+test("moisture hysteresis validation preserves draft without inferring qualification", async () => {
+  const h = await harness(); h.select(); await h.click("Load selected zone for editing");
+  setPolicyField(h, "policy", "2"); setPolicyField(h, "dry_threshold_permille", "500");
+  setPolicyField(h, "wet_threshold_permille", "500"); await h.click("Save zone at loaded revision");
+  assert.equal(h.calls.some(c => c.body), false);
+  assert.match(h.all().find(n => n.role === "alert").textContent, /Wet threshold/);
+  assert.ok(h.all().some(n => /never infers qualification/.test(n.textContent || "")));
+});
+
+test("advanced import rejects numeric wide values and identity changes without changing structured draft", async () => {
+  const h = await harness(); h.select(); await h.click("Load selected zone for editing");
+  const json = h.input("Owner zone JSON editor (IDs and volumes are decimal strings)");
+  json.value = JSON.stringify({ ...zone, dose_ul: 9007199254740992 });
+  await h.click("Import JSON into structured draft"); assert.equal(policyField(h, "dose_ul").value, zone.dose_ul);
+  json.value = JSON.stringify({ ...zone, id: "2" });
+  await h.click("Import JSON into structured draft"); assert.equal(policyField(h, "id").value, "1");
+  assert.equal(h.calls.some(c => c.body), false);
+});
+
+test("saved-only preview never submits or forecasts unsaved draft and preserves exact epoch strings", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/config/owner/preview?") ?
+    previewView({ occurrence_utc_epoch_s: "9007199254740993", window_close_utc_epoch_s: "9007199254740994" }) : null });
+  h.select(); await h.click("Load selected zone for editing"); setPolicyField(h, "hour", "11");
+  await h.click("Preview saved zone");
+  const preview = h.input("Preview saved zone").textContent;
+  assert.match(preview, /SAVED revision preview only, not the unsaved draft and not permission/);
+  assert.match(preview, /9007199254740993/); assert.equal(policyField(h, "hour").value, "11");
+  assert.ok(h.calls.some(c => c.path === "/config/owner/preview?zone_id=1&expected_revision=7"));
+  assert.equal(h.calls.some(c => c.body), false); assert.equal(h.storage.has(key), false);
+});
+
+for (const reason of ["invalid_clock", "off", "moisture_no_scheduled_dose", "pending_scan", "no_occurrence"]) {
+  test("preview " + reason + " never manufactures UTC or scheduled moisture doses", async () => {
+    const h = await harness({ handler: call => call.path.startsWith("/config/owner/preview?") ?
+      previewView({ policy: reason === "moisture_no_scheduled_dose" ? 2 : 0, reason,
+        occurrence_utc_epoch_s: null, window_close_utc_epoch_s: null }) : null });
+    h.select(); await h.click("Preview saved zone");
+    const text = h.input("Preview saved zone").textContent;
+    assert.doesNotMatch(text, /Occurrence \(UTC epoch seconds\):/);
+    if (reason === "invalid_clock") assert.match(text, /owner clock is invalid/);
+    if (reason === "moisture_no_scheduled_dose") assert.match(text, /no dose forecast/);
+    assert.equal(h.calls.some(c => c.body), false);
+  });
+}
+
+test("late preview response cannot overwrite a newer request, selection or owner revision", async () => {
+  let release, count = 0, revision = "7";
+  const delayed = new Promise(resolve => { release = resolve; });
+  const h = await harness({ handler: async call => {
+    if (call.path === "/config/owner") return { available: true, ready: true, revision };
+    if (call.path.startsWith("/config/owner/zones?")) return { revision, zones: [zone], next_offset: null };
+    if (call.path.startsWith("/config/owner/preview?")) {
+      if (++count === 1) { await delayed; return previewView(); }
+      return previewView({ reason: "invalid_clock", occurrence_utc_epoch_s: null, window_close_utc_epoch_s: null });
+    }
+  } });
+  h.select(); await h.click("Preview saved zone"); await h.click("Preview saved zone");
+  assert.match(h.input("Preview saved zone").textContent, /owner clock is invalid/);
+  release(); await flush(); assert.match(h.input("Preview saved zone").textContent, /owner clock is invalid/);
+  revision = "8"; await h.click("Refresh owner configuration");
+  assert.doesNotMatch(h.input("Preview saved zone").textContent, /owner clock is invalid|1794809700/);
+});
+
+test("real server: explicit arm, retained retry/reload, selected STOP, global ABORT", {
+  skip: !process.env.WATERING_SERVER, timeout: 45000,
+}, async () => {
+  const { spawn } = require("node:child_process");
+  const { once } = require("node:events");
+  const net = require("node:net");
+  const port = async () => {
+    const socket = net.createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening");
+    const number = socket.address().port; await new Promise(resolve => socket.close(resolve)); return number;
+  };
+  const wcPort = await port(), simPort = await port();
+  const repo = path.resolve(__dirname, "../..");
+  const directory = fs.mkdtempSync("/tmp/kilo/browser-watering-");
+  const server = spawn(process.env.WATERING_SERVER, ["--wc-port", String(wcPort), "--sim-port", String(simPort),
+    "--state-dir", directory, "--fixture", path.join(repo, "configs/simui_topology.json"),
+    "--control-profile", path.join(repo, "configs/host-control.example.json"), "--provision-control"], { cwd: directory });
+  let output = "";
+  const liveViews = [];
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("server startup timed out: " + output)), 5000);
+      server.stdout.on("data", data => {
+        output += data;
+        if (output.includes("Simulator UI + API listening on")) { clearTimeout(timeout); resolve(); }
+      });
+      server.stderr.on("data", data => { output += data; });
+      server.once("exit", code => { clearTimeout(timeout); reject(new Error("server exited " + code + ": " + output)); });
+    });
+    const base = "http://127.0.0.1:" + wcPort;
+    const request = async (url, body) => {
+      const response = await fetch(base + "/api/v1" + url, body ? {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
+      } : { signal: AbortSignal.timeout(5000) });
+      const result = await response.json(); assert.equal(response.status, 200, JSON.stringify(result)); return result;
+    };
+    await request("/config/owner/zones", { expected_revision: "0", zone: {
+      ...zone, id: "0", pc_serial: 2147483649, soil_serial: 1, outlet: 0, network: 2, policy: 1, basis: 1,
+      volume_limit_ul: "1000000", max_runtime_us: "60000000",
+      recurrence: { kind: 3, weekday_mask: 0, n_days: 1, day_of_month: 0,
+        anchor_epoch: String((Math.floor(Date.now() / 86400000) + 366) * 86400), hour: 0, minute: 0, window_minutes: 60 },
+    } });
+    const h = await harness({ liveBase: base });
+    liveViews.push(h);
+    // Real HTTP is asynchronous beyond microtasks, unlike the unit fake.
+    const settled = async (predicate, ui = h) => {
+      const until = performance.now() + 8000;
+      while (!await predicate()) {
+        assert.ok(performance.now() < until, "UI did not settle: " + JSON.stringify({ calls: ui.calls,
+          feedback: ui.all().find(n => n.role === "alert")?.textContent }));
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    await settled(() => h.input("Commissioned zone").children.length === 2);
+    h.select(); await h.click("Load selected zone for editing"); await h.click("Save zone at loaded revision");
+    await settled(() => h.all().some(n => n.role === "alert" && /Zone commit acknowledged/.test(n.textContent || "")));
+    await h.click("Arm this revision");
+    await settled(() => h.all().some(n => n.role === "alert" && /Arm acknowledged/.test(n.textContent || "")));
+    await settled(() => !h.button("Start now").disabled);
+    await h.click("Start now");
+    await settled(() => !!h.input("Selected operation ID").value && !h.button("Retry retained START").disabled);
+    const id = h.input("Selected operation ID").value;
+    const retained = JSON.parse(h.storage.get(key));
+    assert.equal(retained.body.expected_revision, "1");
+    const ledger = await request("/operations/authority");
+    assert.match(ledger.identity, /^[a-f0-9]{32}$/);
+    assert.equal(retained.authority, ledger.identity);
+    const admitted = await request("/operations?id=" + id);
+    assert.equal(admitted.requested_ul, "200000");
+    assert.equal(admitted.authority, retained.authority);
+    assert.equal(admitted.client_key, retained.body.idempotency_key);
+    const readsBeforeRetry = h.responses.filter(r => r.path === "/operations?id=" + id).length;
+    await h.click("Retry retained START");
+    await settled(() => h.responses.filter(r => r.path === "/operations/start").length === 2 &&
+      h.responses.filter(r => r.path === "/operations?id=" + id).length > readsBeforeRetry &&
+      !h.button("Retry retained START").disabled);
+    const retried = h.responses.filter(r => r.path === "/operations/start")[1];
+    assert.deepEqual(retried.body, retained.body);
+    assert.equal(retried.result.id, id);
+    assert.equal(retried.result.duplicate, true);
+    assert.equal(retried.result.new_admission, false);
+    assert.equal(h.input("Selected operation ID").value, id);
+    const reloaded = await harness({ storage: h.storage, liveBase: base });
+    liveViews.push(reloaded);
+    assert.equal(reloaded.input("Selected operation ID").value, id);
+    assert.equal(reloaded.button("Start now").disabled, true);
+    await settled(() => reloaded.responses.some(r => r.path === "/operations?id=" + id), reloaded);
+    assert.equal(reloaded.calls.some(c => c.path === "/operations/start"), false, "reload must not replay START automatically");
+    const readsBeforeReloadRetry = reloaded.responses.filter(r => r.path === "/operations?id=" + id).length;
+    await reloaded.click("Retry retained START");
+    await settled(() => reloaded.responses.some(r => r.path === "/operations/start") &&
+      reloaded.responses.filter(r => r.path === "/operations?id=" + id).length > readsBeforeReloadRetry &&
+      !reloaded.button("Retry retained START").disabled, reloaded);
+    const reloadRetry = reloaded.responses.find(r => r.path === "/operations/start");
+    assert.deepEqual(reloadRetry.body, retained.body);
+    assert.equal(reloadRetry.result.id, id);
+    assert.equal(reloadRetry.result.duplicate, true);
+    assert.equal(reloadRetry.result.new_admission, false);
+    await settled(async () => (await request("/control")).pump?.running, reloaded);
+    await reloaded.click("Stop");
+    await settled(() => reloaded.responses.some(r => r.path === "/operations/stop") &&
+      reloaded.all().some(n => n.role === "alert" && /STOP requested/.test(n.textContent || "")), reloaded);
+    assert.equal(reloaded.responses.find(r => r.path === "/operations/stop").result.completion, "pending");
+    await reloaded.click("Abort");
+    await settled(() => reloaded.responses.some(r => r.path === "/operations/abort") &&
+      reloaded.all().some(n => n.role === "alert" && /Global ABORT requested|HTTP/.test(n.textContent || "")), reloaded);
+    assert.match(reloaded.all().find(n => n.role === "alert").textContent, /Global ABORT requested/);
+    const aborted = reloaded.responses.find(r => r.path === "/operations/abort");
+    assert.equal(aborted.status, 200);
+    assert.deepEqual(aborted.body, {});
+    assert.equal(aborted.result.abort_requested, true);
+    assert.equal(aborted.result.completion, "pending");
+    assert.equal(aborted.result.control_suspended, true);
+    assert.equal(aborted.result.durable_result, 0);
+    const result = await request("/operations?id=" + id);
+    assert.notEqual(result.outcome, 1, "interrupted operation must not report success");
+    assert.equal(reloaded.calls.some(c => /arm|resume|revoke|clear/.test(c.path)), false);
+  } finally {
+    for (const ui of liveViews) vm.runInContext("wateringDispose()", ui.context);
+    server.kill("SIGTERM");
+    if (server.exitCode === null) await once(server, "exit");
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

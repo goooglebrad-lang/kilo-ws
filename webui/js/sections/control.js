@@ -1,19 +1,176 @@
 /* Control section: mode radios, pump toggle, per-valve open/close, run state. */
 
+let controlLoad = 0;
+
 async function loadControl() {
+  const generation = ++controlLoad;
+  const el = document.getElementById("control-content");
   try {
+    let owner;
+    try { owner = await getJson("/config/owner"); }
+    catch (e) { if (e.status !== 404) throw e; }
+    if (generation !== controlLoad) return;
+    if (owner && typeof owner.available !== "boolean" && typeof owner.durable !== "boolean") {
+      throw new Error(t("control_owner_missing"));
+    }
+    if (owner && (owner.available || owner.durable)) {
+      renderOwnerControl(el, owner);
+      return;
+    }
     const [control, wateringStatus, network] = await Promise.all([
       getJson("/control"),
       getJson("/watering/status"),
       getJson("/network"),
     ]);
+    if (generation !== controlLoad) return;
     setState({ control: control, wateringStatus: wateringStatus, network: network });
     renderControl(document.getElementById("control-content"), control, wateringStatus, network);
   } catch (e) {
-    const el = document.getElementById("control-content");
-    el.innerHTML = "";
+    if (generation !== controlLoad) return;
+    renderOwnerControl(el, null);
     el.appendChild(errorText(e));
   }
+}
+
+function renderOwnerControl(el, initialOwner) {
+  el.innerHTML = "";
+  const card = document.createElement("div");
+  card.className = "config-card";
+  el.appendChild(card);
+  const heading = document.createElement("h3");
+  heading.textContent = t("control_owner_title");
+  card.appendChild(heading);
+  const notice = document.createElement("p");
+  notice.textContent = t("control_owner_notice");
+  card.appendChild(notice);
+  const feedback = document.createElement("p");
+  feedback.setAttribute("role", "alert");
+  card.appendChild(feedback);
+  const facts = document.createElement("dl");
+  facts.className = "debug-dl";
+  card.appendChild(facts);
+  let owner = initialOwner, run = null, pending = false, readable = false, choosing = false;
+  const button = (key, action) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = t(key);
+    b.addEventListener("click", action);
+    card.appendChild(b);
+    return b;
+  };
+  const reason = e => e.body && e.body.reason ? e.message + ": " + e.body.reason : e.message;
+  button("control_owner_abort", async () => {
+    try {
+      await postJson("/operations/abort", {});
+      feedback.textContent = t("control_owner_abort_pending");
+    } catch (e) { feedback.textContent = reason(e); }
+    readable = false;
+    update();
+  });
+  const operations = document.createElement("a");
+  operations.href = "#watering";
+  operations.textContent = t("control_owner_operations");
+  card.appendChild(operations);
+  const refresh = button("control_owner_read", () => read());
+  const close = button("control_owner_close", () => deliberate(true));
+  const open = button("control_owner_open", () => deliberate(false));
+  function update() {
+    facts.innerHTML = "";
+    appendRun(facts, t("control_owner_phase"), readable ? run.phase : t("status_unavailable"));
+    appendRun(facts, t("control_owner_revision"), readable ? owner.revision : null);
+    appendRun(facts, t("control_owner_restart"), readable && run.close && typeof run.close.desired_enable_on_restart === "boolean"
+      ? String(run.close.desired_enable_on_restart) : null);
+    close.disabled = choosing || pending || !readable || run.phase !== "open" || run.owned !== true || run.revoked !== false;
+    open.disabled = choosing || pending || !readable || run.revoked !== false ||
+      !(run.phase === "bootstrap" || (run.phase === "closed" && run.closed_eligibility === true));
+    refresh.disabled = choosing || pending;
+  }
+  async function read() {
+    if (pending) return;
+    pending = true;
+    readable = false;
+    update();
+    try {
+      const [config, view] = await Promise.all([getJson("/config/owner"), getJson("/control/run")]);
+      if (!(config.available || config.durable) || typeof config.revision !== "string" ||
+          !/^(0|[1-9][0-9]{0,19})$/.test(config.revision) ||
+          BigInt(config.revision) > 18446744073709551615n || view.state_unavailable !== false || !view.run ||
+          !["bootstrap", "open", "closed", "suspended", "revoked"].includes(view.run.phase)) {
+        throw new Error(t("control_owner_missing"));
+      }
+      owner = config;
+      run = view.run;
+      readable = true;
+    } catch (e) {
+      feedback.textContent = (feedback.textContent ? feedback.textContent + "\n" : "") +
+        t("control_owner_uncertain") + " " + reason(e);
+    } finally { pending = false; update(); }
+  }
+  function deliberate(isClose) {
+    if ((isClose ? close : open).disabled) return;
+    choosing = true;
+    update();
+    const revision = owner.revision;
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-label", t(isClose ? "control_owner_close" : "control_owner_open"));
+    const explanation = document.createElement("p");
+    explanation.textContent = t(isClose ? "control_owner_close_explain" : "control_owner_open_explain") +
+      " " + t("control_owner_revision") + ": " + revision;
+    dialog.appendChild(explanation);
+    const label = document.createElement("label");
+    const labelText = document.createElement("span");
+    labelText.textContent = t(isClose ? "control_owner_choice" : "control_owner_enable_choice");
+    label.appendChild(labelText);
+    const choice = document.createElement(isClose ? "select" : "input");
+    choice.setAttribute("aria-label", labelText.textContent);
+    if (isClose) {
+      for (const [value, key] of [["", "control_owner_choose"], ["false", "control_owner_disabled"], ["true", "control_owner_enabled"]]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = t(key);
+        choice.appendChild(option);
+      }
+      choice.value = "";
+    } else { choice.type = "checkbox"; choice.checked = false; }
+    label.appendChild(choice);
+    dialog.appendChild(label);
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.textContent = t("control_owner_confirm");
+    confirm.disabled = true;
+    choice.addEventListener("change", () => { confirm.disabled = isClose ? !["true", "false"].includes(choice.value) : choice.checked !== true; });
+    const dismiss = () => { if (dialog.close) dialog.close(); dialog.remove(); choosing = false; update(); };
+    dialog.addEventListener("cancel", () => { choosing = false; update(); });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = t("control_owner_cancel");
+    cancel.addEventListener("click", dismiss);
+    confirm.addEventListener("click", async () => {
+      if (confirm.disabled || pending || !readable || owner.revision !== revision) return;
+      confirm.disabled = true;
+      const body = isClose ? { expected_revision: revision, desired_enable_on_restart: choice.value === "true" } :
+        { expected_revision: revision, explicit_enable: true };
+      dismiss();
+      pending = true;
+      readable = false;
+      update();
+      try {
+        const result = await postJson(isClose ? "/control/clean-close" : "/control/clean-open", body);
+        feedback.textContent = result.transition_acknowledged === true ? t("control_owner_ack") :
+          t("control_owner_uncertain") + " " + (result.reason || "");
+      } catch (e) { feedback.textContent = reason(e) + " " + t("control_owner_uncertain"); }
+      finally { pending = false; await read(); }
+    });
+    dialog.appendChild(confirm);
+    dialog.appendChild(cancel);
+    card.appendChild(dialog);
+    // Non-modal: global ABORT must remain accessible during a deliberate choice.
+    if (dialog.show) dialog.show();
+    else dialog.setAttribute("open", "");
+  }
+  update();
+  if (initialOwner) read();
 }
 
 function renderControl(el, control, wateringStatus, network) {

@@ -33,12 +33,14 @@ static void test_rx_overrun_one_error_then_resync(void)
     f.overrun = true;
     TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
 
-    /* The received frame is torn by the ring overrun: no dispatch, one retry. */
+    /* The reply is torn by RX overrun: actuation remains uncertain. */
     TEST_ASSERT_FALSE(net.applyOpen(1u, 1000));
 
     irr_wc_topology_t after;
     TEST_ASSERT_TRUE(net.snapshot(&after));
     TEST_ASSERT_TRUE(after.retries > before.retries);
+    TEST_ASSERT_TRUE(after.net_vcs[0].open);
+    TEST_ASSERT_EQUAL_INT64(-1, after.last_valid_response_age_us);
 
     /* The next idle gap resynchronizes; the command succeeds. */
     f.overrun = false;
@@ -57,14 +59,67 @@ static void test_de_turnaround_too_long_loses_response(void)
     net.resync(t);
 
     DriverFaults f;
-    f.de_turnaround_ticks = 200; /* beyond the 100-slot command window */
+    f.de_turnaround_ticks = 400; /* beyond the 300-beat round-trip window */
     TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
     TEST_ASSERT_FALSE(net.applyOpen(1u, 1000));
+    irr_wc_topology_t out{};
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_TRUE(out.net_vcs[0].open); /* request arrived; reply did not */
 
     /* Removing the fault lets the response through. */
     f.de_turnaround_ticks = 0;
     TEST_ASSERT_TRUE(net.setVcDriverFaults(1u, f));
     TEST_ASSERT_TRUE(net.applyOpen(1u, 2000));
+}
+
+static void test_torn_command_ack_is_uncertain_after_actuation(void)
+{
+    Rs485Network net;
+    auto t = makeDefaultTopology();
+    net.resync(t);
+    net.step(t, 0);
+    DriverFaults faults;
+    faults.teardrop = true;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1, faults));
+    TEST_ASSERT_FALSE(net.applyOpen(1, 42, 1000000, 2000000, 1000));
+    irr_wc_topology_t out{};
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_TRUE(out.net_vcs[0].open);
+    TEST_ASSERT_EQUAL_INT64(-1, out.last_valid_response_age_us);
+    faults.teardrop = false;
+    TEST_ASSERT_TRUE(net.setVcDriverFaults(1, faults));
+    TEST_ASSERT_TRUE(net.applyOpen(1, 42, 1000000, 2000000, 2000));
+    /* Duplicate acceptance does not renew the original lease. */
+    net.step(t, 1001000);
+    TEST_ASSERT_TRUE(net.snapshot(&out));
+    TEST_ASSERT_FALSE(out.net_vcs[0].open);
+    TEST_ASSERT_FALSE(net.applyOpen(1, 42, 1000000, 2000000, 1002000));
+}
+
+static void test_pc_reply_faults_do_not_claim_command_acceptance(void)
+{
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        Rs485Network net;
+        auto t = makeDefaultTopology();
+        net.resync(t);
+        net.step(t, 0);
+        DriverFaults faults;
+        faults.overrun = fault == 0;
+        faults.teardrop = fault == 1;
+        faults.de_turnaround_ticks = fault == 2 ? 400 : 0;
+        TEST_ASSERT_TRUE(net.setPcDriverFaults(1, faults));
+        TEST_ASSERT_FALSE(net.applyPcStart(1, 0, 5000, 60000000, 30000000, 1000, 42));
+        bool terminal = true;
+        TEST_ASSERT_FALSE(net.pcFeedback(1, 42, &terminal, nullptr, nullptr, nullptr, nullptr));
+        TEST_ASSERT_TRUE(terminal); /* Missing wire status must not expose private core state. */
+        irr_wc_topology_t out{};
+        TEST_ASSERT_TRUE(net.snapshot(&out));
+        TEST_ASSERT_EQUAL_INT64(-1, out.last_valid_response_age_us);
+        TEST_ASSERT_TRUE(net.setPcDriverFaults(1, DriverFaults{}));
+        TEST_ASSERT_TRUE(net.pcFeedback(1, 42, &terminal, nullptr, nullptr, nullptr, nullptr));
+        TEST_ASSERT_FALSE(terminal); /* A recovered status observes the accepted command. */
+        TEST_ASSERT_TRUE(net.applyPcStop(1, 42, 2000));
+    }
 }
 
 static void test_teardrop_drops_telemetry(void)
@@ -149,6 +204,8 @@ int main(void)
     RUN_TEST(test_rx_overrun_one_error_then_resync);
     RUN_TEST(test_de_turnaround_too_long_loses_response);
     RUN_TEST(test_teardrop_drops_telemetry);
+    RUN_TEST(test_torn_command_ack_is_uncertain_after_actuation);
+    RUN_TEST(test_pc_reply_faults_do_not_claim_command_acceptance);
     RUN_TEST(test_adc_latency_surfaces_stale);
     RUN_TEST(test_moisture_capture_provenance);
     return UNITY_END();

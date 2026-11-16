@@ -25,13 +25,14 @@
 #include "shared/control/moisture.h"
 #include "shared/control/scheduler.h"
 #include "shared/control/zone.h"
+#include "shared/comm/sha256.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** @brief Maximum configured zones. */
-#define IRR_CONFIG_SERVICE_MAX_ZONES 32u
+/** @brief Logical zones: up to 32 VCs plus VC-less PC outlets, not extra devices. */
+#define IRR_CONFIG_SERVICE_MAX_ZONES 36u
 /** @brief Encoded configuration payload size in bytes. */
 #define IRR_CONFIG_SERVICE_PAYLOAD_SIZE 121u
 /** @brief Framed configuration record size in bytes. */
@@ -55,7 +56,7 @@ typedef enum {
 typedef struct {
     uint64_t id;                 /**< Stable ID; zero requests allocation. */
     uint32_t pc_serial, vc_serial, soil_serial; /**< Bound device serials. */
-    uint8_t outlet, plant_count; /**< PC outlet and plant count. */
+    uint8_t outlet, plant_count; /**< PC outlet; nonzero group size (power of two for pyramids). */
     irr_network_type_t network;  /**< Hydraulic network type. */
     irr_config_policy_t policy;  /**< Trigger policy. */
     irr_config_basis_t basis;    /**< Dose accounting basis. */
@@ -118,6 +119,15 @@ typedef struct {
     bool armed;                  /**< Always false; arming is an owner decision. */
     irr_config_zone_t zones[IRR_CONFIG_SERVICE_MAX_ZONES]; /**< Zones. */
 } irr_config_snapshot_t;
+
+/** Canonical digest of an authoritative snapshot, sorted by stable zone ID.
+ * Uses the existing normalized byte codec, not struct padding or array order.
+ * On failure output is unchanged; no snapshot/media/arming state is modified. */
+bool irr_config_snapshot_digest(const irr_config_snapshot_t *snapshot,
+                                uint8_t out[IRR_SHA256_BYTES]);
+/** Domain-separated binding of normalized config and stable qualification facts. */
+bool irr_config_checkpoint_digest(const irr_config_snapshot_t *snapshot,
+    const uint8_t qualification[IRR_SHA256_BYTES], uint8_t out[IRR_SHA256_BYTES]);
 
 /** @brief Configuration service state. */
 typedef struct {

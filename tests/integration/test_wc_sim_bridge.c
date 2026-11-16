@@ -4,40 +4,69 @@
 #include "unity.h"
 
 #include <pthread.h>
+#include <netinet/in.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "controllers/wc/api/wc_api.h"
 #include "hal/host/socket.h"
 #include "shared/net/http.h"
 #include "sim/api/sim_api.h"
+#include "tests/helpers/shared_owner_fixture.h"
 
 void setUp(void) {}
 void tearDown(void) {}
 
-#define WC_PORT 19082
-#define SIM_PORT 19083
+static uint16_t wc_port;
+static uint16_t sim_port;
+static int wc_listener;
+static int sim_listener;
+#define WC_PORT wc_port
+#define SIM_PORT sim_port
 
 static size_t wc_count = 0;
 static const irr_http_route_t *wc_routes = NULL;
 static size_t sim_count = 0;
 static const irr_http_route_t *sim_routes = NULL;
+static irr_http_route_t test_sim_routes[32];
+
+/* Fixture operations run on the same owner thread as HTTP and world stepping. */
+static void attach_owner(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    bool ok = req->body_len == 1 && req->body[0] >= '0' && req->body[0] <= '3' &&
+        irr_test_owner_attach((unsigned)(req->body[0] - '0'));
+    irr_http_respond_json(resp, ok ? 200 : 409, "{}", 2);
+}
+
+static void edit_owner(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    irr_http_respond_json(resp, irr_test_owner_edit_schedule() ? 200 : 409, "{}", 2);
+}
+
+static void owner_request(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    char json[80];
+    int n = snprintf(json, sizeof(json), "{\"volume_ul\":%llu}",
+        (unsigned long long)irr_test_owner_requested_volume());
+    irr_http_respond_json(resp, 200, json, (size_t)n);
+}
 
 /* Single-threaded select() loop over both listeners (mirrors the merged
  * apps/sim_wc_server.cpp). */
-static volatile int g_server_stop;
+static atomic_int g_server_stop;
 
 static void *server_thread(void *arg)
 {
     (void)arg;
-    int wc_lfd = irr_socket_listen(WC_PORT);
-    int sim_lfd = irr_socket_listen(SIM_PORT);
-    if (wc_lfd < 0 || sim_lfd < 0) {
-        return (void *)1;
-    }
+    int wc_lfd = wc_listener;
+    int sim_lfd = sim_listener;
     int maxfd = wc_lfd > sim_lfd ? wc_lfd : sim_lfd;
     while (!g_server_stop) {
         fd_set rfds;
@@ -127,9 +156,7 @@ static size_t post(uint16_t port, const char *path, const char *body,
 static void reset_sim(void)
 {
     uint8_t out[512];
-    /* WC config survives a simulator world reset. Make the next fresh owner
-     * idle before resetting, rather than depending on a previous test's active
-     * midnight schedule being destructively replaced by a topology edit. */
+    /* Physical-only cases may reset before explicit owner attachment. */
     (void)post(WC_PORT, "/api/v1/config/schedule",
                "{\"period\":\"allday\",\"start_time\":\"23:59\","
                "\"frequency\":{\"times\":1,\"per_days\":1},\"portion_ml\":1000,"
@@ -187,9 +214,52 @@ static void test_wc_pump_to_sim_topology(void)
     reset_sim();
     uint8_t out[65536];
     (void)post(WC_PORT, "/api/v1/control/pump", "{\"run\":true}",
-               out, sizeof(out));
+                out, sizeof(out));
+    TEST_ASSERT_NULL(strstr((char *)out, "200 OK"));
     (void)get(SIM_PORT, "/api/v1/topology", out, sizeof(out));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pump_on\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pump_on\":false"));
+}
+
+static void test_uncommissioned_watering_inhibited(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    (void)post(WC_PORT, "/api/v1/config/schedule",
+        "{\"period\":\"allday\",\"start_time\":\"00:00\","
+        "\"frequency_times\":1,\"frequency_per_days\":1}", out, sizeof(out));
+    (void)post(WC_PORT, "/api/v1/watering/start", "{\"vc_serial\":\"VC-0001\"}",
+        out, sizeof(out));
+    TEST_ASSERT_NULL(strstr((char *)out, "200 OK"));
+    for (int i = 0; i < 20; ++i) (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":0"));
+}
+
+static void test_idle_owner_cannot_be_replaced(void)
+{
+    reset_sim();
+    uint8_t out[65536];
+    (void)post(SIM_PORT, "/test/owner/attach", "0", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    const char *paths[] = {"/api/v1/topology/load", "/api/v1/topology/vc/add",
+        "/api/v1/topology/vc/remove"};
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        (void)post(SIM_PORT, paths[i], "{\"pc\":1,\"line\":1,\"vc\":1}", out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "409"));
+    }
+    (void)post(SIM_PORT, "/api/v1/topology/pc",
+        "{\"pc\":1,\"serial\":\"PC-9999\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409"));
+    (void)post(SIM_PORT, "/api/v1/topology/vc",
+        "{\"pc\":1,\"line\":1,\"vc\":1,\"address\":9}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409"));
+    (void)post(SIM_PORT, "/api/v1/control", "{\"action\":\"reset\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409"));
+    (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":5"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":false"));
 }
 
 static void test_wc_valve_to_sim_line(void)
@@ -197,9 +267,10 @@ static void test_wc_valve_to_sim_line(void)
     reset_sim();
     uint8_t out[65536];
     (void)post(WC_PORT, "/api/v1/control/valves", "{\"id\":1,\"open\":true}",
-               out, sizeof(out));
+                out, sizeof(out));
+    TEST_ASSERT_NULL(strstr((char *)out, "200 OK"));
     (void)get(SIM_PORT, "/api/v1/topology", out, sizeof(out));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":1,\"valve_open\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"id\":1,\"valve_open\":false"));
 }
 
 
@@ -311,11 +382,9 @@ static void test_schedule_opens_vc(void)
     reset_sim();
     uint8_t out[65536];
 
-    /* A daily schedule at 00:00 all-day is due at the sim's epoch 0. */
-    (void)post(WC_PORT, "/api/v1/config/schedule",
-               "{\"period\":\"allday\",\"start_time\":\"00:00\","
-               "\"frequency_times\":1,\"frequency_per_days\":1}",
-               out, sizeof(out));
+    /* Explicit 2026-01-15 06:00 clock and one due, commissioned schedule. */
+    (void)post(SIM_PORT, "/test/owner/attach", "1", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
 
     /* Drive a few sim ticks so the loop evaluates and applies VcOpen. */
     for (int i = 0; i < 5; i++) {
@@ -323,26 +392,26 @@ static void test_schedule_opens_vc(void)
     }
 
     /* The schedule-driven delivery opened the first VC on line 1. */
-    (void)get(WC_PORT, "/api/v1/config/zones", out, sizeof(out));
+    (void)get(WC_PORT, "/api/v1/network", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(
         strstr((char *)out,
-               "\"serial\":\"VC-0001\",\"online\":true,\"open\":true"));
+                "\"serial\":\"VC-0001\",\"line\":1,\"online\":true,\"open\":true"));
 
-    /* Only the active destination is claimed. The remaining four cannot fit
-     * behind its worst-case deadline with their unchanged 60-second expiry;
-     * they remain eligible for a later tick, rather than being claimed early. */
+    /* Only the explicitly due destination is claimed. */
     (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":true"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":1"));
 
-    /* Saving a different schedule must not replace the active coordinator. */
+    /* Legacy writes cannot replace an attached owner's effective plan. */
     (void)post(WC_PORT, "/api/v1/config/schedule",
                "{\"period\":\"allday\",\"start_time\":\"01:00\","
                "\"frequency_times\":1,\"frequency_per_days\":1}",
                out, sizeof(out));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NULL(strstr((char *)out, "200 OK"));
+    (void)post(SIM_PORT, "/test/owner/edit", "{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409"));
     (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"config_pending\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"config_pending\":false"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":1"));
     (void)post(WC_PORT, "/api/v1/config/schedule",
                "{\"period\":\"allday\",\"start_time\":\"00:00\","
@@ -354,6 +423,21 @@ static void test_schedule_opens_vc(void)
     (void)post(WC_PORT, "/api/v1/config/zones/retype",
                "{\"pc\":1,\"line\":1,\"kind\":1}", out, sizeof(out));
     TEST_ASSERT_NULL(strstr((char *)out, "200 OK")); /* cannot rebuild active cores */
+
+    /* Advancing time must reach the actual PC core, not merely VC_OPEN. */
+    int pumping = 0;
+    for (int i = 0; i < 200 && !pumping; ++i) {
+        (void)get(WC_PORT, "/api/v1/control", out, sizeof(out));
+        pumping = strstr((char *)out, "\"running\":true") != NULL &&
+            strstr((char *)out, "\"id\":1,\"open\":true") != NULL;
+    }
+    TEST_ASSERT_TRUE(pumping);
+    (void)get(WC_PORT, "/api/v1/network", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pump_cycles\":1"));
+    (void)post(SIM_PORT, "/api/v1/control", "{\"action\":\"reset\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409"));
+    (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schedules_claimed\":1"));
 }
 
 
@@ -362,12 +446,8 @@ static void test_zone_monthly_schedule_binds(void)
     reset_sim();
     uint8_t out[65536];
 
-    (void)post(WC_PORT, "/api/v1/config/zones",
-               "{\"vc_serial\":\"VC-0001\",\"volume_ml\":100,"
-               "\"schedule\":{\"period\":\"allday\",\"start_time\":\"00:00\","
-               "\"weekday_mask\":127,\"interval_days\":15,"
-               "\"interval_basis\":\"month\"}}",
-               out, sizeof(out));
+    (void)post(SIM_PORT, "/test/owner/attach", "3", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
 
     for (int i = 0; i < 5; i++) {
         (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
@@ -434,17 +514,36 @@ static void test_manual_watering_real(void)
 {
     reset_sim();
     uint8_t out[65536];
+    (void)post(SIM_PORT, "/test/owner/attach", "0", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    /* Run past the configured 60-second duration before admission. The new
+     * deadline is relative to this request, not simulator epoch zero. */
+    (void)post(SIM_PORT, "/api/v1/control", "{\"action\":\"speed\",\"speed\":100000}",
+        out, sizeof(out));
+    for (int i = 0; i < 70; ++i) (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
+    (void)post(SIM_PORT, "/api/v1/control", "{\"action\":\"speed\",\"speed\":1000}",
+        out, sizeof(out));
     (void)post(WC_PORT, "/api/v1/watering/start", "{\"vc_serial\":\"VC-0001\"}",
-               out, sizeof(out));
+                out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":true"));
+    (void)get(SIM_PORT, "/test/owner/request", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"volume_ul\":20000"));
 
     /* Drive a few ticks to let the loop advance. */
     for (int i = 0; i < 3; i++) {
         (void)get(SIM_PORT, "/api/v1/engine", out, sizeof(out));
     }
     (void)post(WC_PORT, "/api/v1/watering/stop", "{\"vc_serial\":\"VC-0001\"}",
-               out, sizeof(out));
+                out, sizeof(out));
+    /* STOP is asynchronous; allow bounded isolation to finish. */
+    for (int i = 0; i < 200; ++i) {
+        (void)get(WC_PORT, "/api/v1/watering/status", out, sizeof(out));
+        if (strstr((char *)out, "\"active\":false") != NULL) break;
+    }
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"active\":false"));
+    (void)get(WC_PORT, "/api/v1/control", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"running\":false"));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"open\":true"));
 }
 
 static void test_power_pump_select_real(void)
@@ -504,6 +603,8 @@ static void test_pressure_diff_fault(void)
 {
     reset_sim();
     uint8_t out[65536];
+    (void)post(SIM_PORT, "/test/owner/attach", "0", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     /* A leak drops the outlet pressure (PRESS2) so PRESS1/PRESS2 disagree. */
     (void)post(SIM_PORT, "/api/v1/topology/pc",
                "{\"pc\":1,\"faults\":{\"leak\":true,\"config_storage\":false,"
@@ -541,16 +642,49 @@ static void test_fault_event_log(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"value\":303"));
 }
 
-int main(void)
-{
-    UNITY_BEGIN();
+static void (*current_case)(void);
 
+/* These cases execute entirely on the owner thread, without HTTP proof hooks. */
+static void test_model_session_opt_in_and_sticky_attachment(void)
+{
+    TEST_ASSERT_FALSE(irr_sim_api_configure_model_sessions(false, 41, 100000, 50000));
+    TEST_ASSERT_FALSE(irr_sim_api_configure_model_sessions(true, 0, 100000, 50000));
+    TEST_ASSERT_FALSE(irr_sim_api_configure_model_sessions(true, 41, -1, 50000));
+    TEST_ASSERT_TRUE(irr_sim_api_configure_model_sessions(true, 41, 100000, 50000));
+    for (unsigned i = 0; i < 15; ++i) irr_sim_api_tick();
+    TEST_ASSERT_FALSE(irr_sim_api_world_watering_cmd(IRR_WC_WATER_START, 1, 5000));
+    TEST_ASSERT_TRUE(irr_test_owner_attach(0));
+    irr_sim_api_tick();
+    TEST_ASSERT_TRUE(irr_test_owner_has_quiescence(0x80000001u));
+    TEST_ASSERT_FALSE(irr_test_owner_has_quiescence(0x80000002u));
+    TEST_ASSERT_FALSE(irr_sim_api_configure_model_sessions(true, 42, 100000, 50000));
+    const irr_time_us now = irr_sim_api_now_us();
+    irr_sim_api_init();
+    TEST_ASSERT_EQUAL_INT64(now, irr_sim_api_now_us());
+    TEST_ASSERT_FALSE(irr_sim_api_configure_model_sessions(true, 42, 100000, 50000));
+}
+
+static void test_model_session_default_has_no_certificate(void)
+{
+    TEST_ASSERT_TRUE(irr_test_owner_attach(0));
+    for (unsigned i = 0; i < 15; ++i) irr_sim_api_tick();
+    TEST_ASSERT_FALSE(irr_test_owner_has_quiescence(0x80000001u));
+}
+
+static void run_case_body(void)
+{
     char fixture[128];
     snprintf(fixture, sizeof(fixture), "/tmp/irr_wc_sim_bridge_%d.json",
              (int)getpid());
     unlink(fixture); /* ensure a fresh default-topology start */
     irr_sim_api_set_fixture_path(fixture);
     irr_sim_api_init();
+    if (current_case == test_model_session_opt_in_and_sticky_attachment ||
+        current_case == test_model_session_default_has_no_certificate) {
+        current_case();
+        unlink(fixture);
+        return;
+    }
     irr_wc_api_init();
     irr_sim_api_set_watering_cfg_source(irr_wc_api_get_watering_cfg);
 
@@ -572,17 +706,69 @@ int main(void)
 
     wc_routes = irr_wc_api_routes(&wc_count);
     sim_routes = irr_sim_api_routes(&sim_count);
+    TEST_ASSERT_TRUE(sim_count + 3 <= sizeof(test_sim_routes) / sizeof(test_sim_routes[0]));
+    memcpy(test_sim_routes, sim_routes, sim_count * sizeof(*sim_routes));
+    test_sim_routes[sim_count++] = (irr_http_route_t){"POST", "/test/owner/attach", attach_owner};
+    test_sim_routes[sim_count++] = (irr_http_route_t){"POST", "/test/owner/edit", edit_owner};
+    test_sim_routes[sim_count++] = (irr_http_route_t){"GET", "/test/owner/request", owner_request};
+    sim_routes = test_sim_routes;
 
     pthread_t tid;
+    /* Bind and retain OS-assigned ports before publishing them to the client. */
+    wc_listener = irr_socket_listen(0);
+    sim_listener = irr_socket_listen(0);
+    TEST_ASSERT_TRUE(wc_listener >= 0 && sim_listener >= 0);
+    struct sockaddr_in address;
+    socklen_t length = sizeof(address);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(wc_listener, (struct sockaddr *)&address, &length));
+    wc_port = ntohs(address.sin_port);
+    length = sizeof(address);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(sim_listener, (struct sockaddr *)&address, &length));
+    sim_port = ntohs(address.sin_port);
     g_server_stop = 0;
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&tid, NULL, server_thread, NULL));
-    usleep(300000);
+
+    current_case();
+    g_server_stop = 1;
+    pthread_join(tid, NULL);
+    unlink(fixture);
+}
+
+static void run_isolated(void)
+{
+    /* Fresh processes model process-lifetime ownership without a detach/reset
+     * backdoor, and fork before any server thread or socket exists. */
+    fflush(NULL);
+    pid_t pid = fork();
+    TEST_ASSERT_TRUE(pid >= 0);
+    if (pid == 0) {
+        const unsigned failures = Unity.TestFailures;
+        UnityDefaultTestRun(run_case_body, Unity.CurrentTestName, Unity.CurrentTestLineNumber);
+        fflush(NULL);
+        _exit(Unity.TestFailures != failures ? 1 : 0);
+    }
+    int status = 0;
+    TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &status, 0));
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+        "isolated bridge case failed");
+}
+
+#undef RUN_TEST
+#define RUN_TEST(test) do { current_case = test; UnityDefaultTestRun(run_isolated, #test, __LINE__); } while (0)
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_model_session_opt_in_and_sticky_attachment);
+    RUN_TEST(test_model_session_default_has_no_certificate);
 
     RUN_TEST(test_sim_tank_to_wc_capacity);
     RUN_TEST(test_pc_level_tank_fullness);
     RUN_TEST(test_sim_pump_to_wc_control);
     RUN_TEST(test_wc_pump_to_sim_topology);
     RUN_TEST(test_wc_valve_to_sim_line);
+    RUN_TEST(test_uncommissioned_watering_inhibited);
+    RUN_TEST(test_idle_owner_cannot_be_replaced);
     RUN_TEST(test_sim_break_to_wc_degraded);
     RUN_TEST(test_driver_faults_api);
     RUN_TEST(test_unknown_valve_404);
@@ -603,8 +789,5 @@ int main(void)
     RUN_TEST(test_pressure_diff_fault);
     RUN_TEST(test_fault_event_log);
 
-    g_server_stop = 1;
-    pthread_join(tid, NULL);
-    unlink(fixture);
     return UNITY_END();
 }

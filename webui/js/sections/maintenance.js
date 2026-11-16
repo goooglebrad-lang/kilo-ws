@@ -3,13 +3,53 @@
 async function loadMaintenance() {
   const el = document.getElementById("maintenance-content");
   try {
+    let owner;
+    try { owner = await getJson("/config/owner"); }
+    catch (e) { if (e.status !== 404) throw e; }
+    if (owner && typeof owner.available !== "boolean" && typeof owner.durable !== "boolean") {
+      throw new Error(t("maintenance_owner_missing"));
+    }
     const maintenance = await getJson("/maintenance");
+    if ((owner && (owner.available || owner.durable)) || maintenance.source === "owner") {
+      renderOwnerMaintenance(el, maintenance);
+      return;
+    }
     setState({ maintenance: maintenance });
     renderMaintenanceSection(el, maintenance);
   } catch (e) {
     el.innerHTML = "";
     el.appendChild(errorText(e));
   }
+}
+
+function renderOwnerMaintenance(el, maintenance) {
+  el.innerHTML = "";
+  const card = document.createElement("div");
+  card.className = "config-card";
+  el.appendChild(card);
+  const title = document.createElement("h3");
+  title.textContent = t("maintenance_owner_title");
+  card.appendChild(title);
+  const notice = document.createElement("p");
+  notice.textContent = t("maintenance_owner_notice");
+  card.appendChild(notice);
+  if (maintenance.source !== "owner" || maintenance.read_only !== true || maintenance.readable !== true || !maintenance.budget) {
+    card.appendChild(errorText(new Error(t("maintenance_owner_missing"))));
+    return;
+  }
+  const budget = maintenance.budget;
+  const dl = document.createElement("dl");
+  dl.className = "debug-dl";
+  const exact = value => typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) &&
+    BigInt(value) <= 18446744073709551615n ? value : t("status_unavailable");
+  for (const key of ["profile_known", "ready", "tank_known", "uncertain", "lifetime_charge_saturated"]) {
+    appendMaintenance(dl, t("maintenance_owner_" + key), typeof budget[key] === "boolean" ? String(budget[key]) : t("status_unavailable"));
+  }
+  for (const key of ["profile_id", "capacity_ul", "protected_reserve_ul", "inventory_ul", "conservative_inventory_ul",
+    "spendable_ul", "lifetime_conservative_charge_ul", "high_water_id"]) {
+    appendMaintenance(dl, t("maintenance_owner_" + key), exact(key === "inventory_ul" && budget.tank_known !== true ? null : budget[key]));
+  }
+  card.appendChild(dl);
 }
 
 function renderMaintenanceSection(el, maintenance) {

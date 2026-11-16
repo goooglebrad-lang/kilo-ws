@@ -39,6 +39,9 @@ typedef enum {
     IRR_MSG_PC_STATUS_ACK = 12,     /**< PC to master: delivery state. */
     IRR_MSG_SET_ADDRESS = 13,       /**< Master to node: rebind address. */
     IRR_MSG_SET_ADDRESS_ACK = 14,   /**< Node to master: address confirmed. */
+    IRR_MSG_VC_RENEW = 15,          /**< Master to VC: sequenced lease renewal. */
+    IRR_MSG_COMMAND_RESULT = 16,    /**< Node acceptance/refusal, not physical proof. */
+    IRR_MSG_STOP_ALL = 17,          /**< Unscoped protective terminal stop. */
     IRR_MSG_COUNT                   /**< Number of message types. */
 } irr_msg_type_t;
 
@@ -47,6 +50,23 @@ typedef enum {
     IRR_DEV_ROLE_VC = 0, /**< Valve controller. */
     IRR_DEV_ROLE_PC = 1  /**< Pressure controller. */
 } irr_dev_role_t;
+
+/** Command acceptance only; never hydraulic or mechanical confirmation. */
+typedef enum {
+    IRR_COMMAND_RESULT_APPLIED = 0,
+    IRR_COMMAND_RESULT_DUPLICATE = 1,
+    IRR_COMMAND_RESULT_INVALID = 2,
+    IRR_COMMAND_RESULT_STALE = 3,
+    IRR_COMMAND_RESULT_CONFLICT = 4,
+    IRR_COMMAND_RESULT_FAULT = 5
+} irr_command_result_t;
+
+/** Exactly 10 wire bytes. STOP_ALL reports the operation present at receipt. */
+typedef struct {
+    uint8_t command;       /**< Actuation message type being acknowledged. */
+    uint64_t operation_id;
+    uint8_t result;        /**< irr_command_result_t value. */
+} irr_msg_command_result_t;
 
 /** @brief Ping payload. */
 typedef struct {
@@ -70,8 +90,32 @@ typedef struct {
 
 /** @brief Valve status response payload. */
 typedef struct {
-    bool open; /**< Valve is open. */
+    uint64_t operation_id;
+    uint8_t electrical_state; /**< irr_vc_state_t, not mechanical position. */
+    uint8_t fault;            /**< irr_vc_fault_t. */
+    bool lease_active;
+    bool open;               /**< Commanded open, never sensed position. */
+    uint8_t position_validity; /**< irr_validity_t; UNKNOWN without evidence. */
 } irr_msg_status_ack_t;
+
+/** VC OPEN v2: exactly 24 little-endian bytes; no legacy empty actuation. */
+typedef struct {
+    uint64_t operation_id; /**< Nonzero, monotonically increasing per session. */
+    uint64_t lease_us;     /**< Initial lease, clamped to max_total_us. */
+    uint64_t max_total_us; /**< Immutable local hard deadline from receipt. */
+} irr_msg_vc_open_t;
+
+/** VC CLOSE v2: exactly 8 little-endian bytes, scoped to one operation. */
+typedef struct {
+    uint64_t operation_id;
+} irr_msg_vc_close_t;
+
+/** VC RENEW v2: same 16-byte layout and units as PC_RENEW. */
+typedef struct {
+    uint64_t operation_id;
+    uint32_t renewal_seq; /**< Nonzero; strictly increasing for new renewals. */
+    uint32_t permit_ms;
+} irr_msg_vc_renew_t;
 
 /**
  * @brief PC delivery order (v2).
@@ -81,7 +125,7 @@ typedef struct {
  * Mirrors the fenced irr_pc_start_op contract.
  */
 typedef struct {
-    uint64_t operation_id; /**< Durable operation identity (0 = legacy, no fence). */
+    uint64_t operation_id; /**< Nonzero durable operation identity on the wire. */
     uint8_t valve_index;   /**< Outlet 0..3. */
     uint64_t volume_ul;    /**< Target dose, microlitres. */
     uint32_t timeout_ms;   /**< Relative completion deadline, ms. */
@@ -95,7 +139,7 @@ typedef struct {
  * wildcard target in ordinary STOP.
  */
 typedef struct {
-    uint64_t operation_id; /**< Operation to stop (0 = legacy operation). */
+    uint64_t operation_id; /**< Nonzero operation to stop. */
 } irr_msg_pc_stop_t;
 
 /**
@@ -141,12 +185,16 @@ typedef struct {
         irr_msg_telemetry_t telemetry;     /**< TELEMETRY payload. */
         irr_msg_hello_ack_t hello_ack;     /**< HELLO_ACK payload. */
         irr_msg_status_ack_t status_ack;   /**< STATUS_ACK payload. */
+        irr_msg_vc_open_t vc_open;         /**< OPEN payload. */
+        irr_msg_vc_close_t vc_close;       /**< CLOSE payload. */
+        irr_msg_vc_renew_t vc_renew;       /**< VC_RENEW payload. */
         irr_msg_pc_start_t pc_start;       /**< PC_START payload. */
         irr_msg_pc_stop_t pc_stop;         /**< PC_STOP payload. */
         irr_msg_pc_renew_t pc_renew;       /**< PC_RENEW payload. */
         irr_msg_pc_status_ack_t pc_status_ack; /**< PC_STATUS_ACK payload. */
         irr_msg_set_address_t set_address; /**< SET_ADDRESS payload. */
         irr_msg_set_address_ack_t set_address_ack; /**< SET_ADDRESS_ACK payload. */
+        irr_msg_command_result_t command_result; /**< COMMAND_RESULT payload. */
     } u; /**< Type-specific payload. */
 } irr_msg_t;
 

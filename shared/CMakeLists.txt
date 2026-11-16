@@ -34,6 +34,7 @@ add_library(irr_shared_c STATIC
     comm/node_identity.c
     comm/wire_budget.c
     comm/hash.c
+    comm/sha256.c
     comm/json.c
     net/http.c
     data/storage.c
@@ -47,6 +48,7 @@ add_library(irr_shared_c STATIC
     data/append_log.c
     data/revision.c
     data/operation_store.c
+    data/operation_compact.c
     data/history.c
     data/query.c
     data/persist.c

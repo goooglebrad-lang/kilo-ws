@@ -8,7 +8,7 @@
  *
  * @req COM-T-008
  *
- * One @ref irr_node_t per role/address. irr_node_tick() drains received bytes
+ * One @ref irr_node_t per role/address. irr_node_tick() consumes bounded RX bytes
  * into a stream parser, decodes complete link frames addressed to this node,
  * hands the payload to an @c apply callback (the controller binding), and sends
  * the callback's response back on the same session/sequence when the wire is
@@ -36,12 +36,18 @@ extern "C" {
 /** @brief Default idle gap (in beats) that closes a frame in the stream parser. */
 #define IRR_NODE_IDLE_GAP 1u
 
+/** @brief Maximum bytes read per tick, including continuously readable input. */
+#define IRR_NODE_RX_BUDGET 32u
+
 /**
  * @brief Apply a decoded inbound message to the controller.
  *
  * Fill @p out and return true to send a response on the request's
- * session/sequence; return false for none. (OPEN/CLOSE mutate state and answer
- * nothing; HELLO/STATUS answer an ACK.)
+ * session/sequence; return false for none. A pending response prevents dispatch
+ * of further requests except STOP_ALL, PC_STOP and CLOSE. These protective
+ * requests still reach the callback (including its operation-scope guards), but
+ * their optional response is discarded: no ACK capacity means no ACK evidence.
+ * Other requests have no side effects and must be retried by the master.
  *
  * @param ctx     Caller context.
  * @param in      Decoded inbound message.
@@ -73,10 +79,17 @@ typedef struct irr_node {
 
     uint8_t txbuf[IRR_LINK_FRAME_MAX]; /**< Queued response frame. */
     size_t txlen;                /**< Queued response length. */
+    size_t txpos;                /**< Response bytes accepted by the transport. */
     bool pending;                /**< A response is waiting to be sent. */
+    bool tx_fault;               /**< Invalid TX count; reinitialise to recover. */
 
-    uint32_t rx_frames;          /**< Frames dispatched (decoded). */
-    uint32_t rx_errors;          /**< Frames rejected (bad payload). */
+    uint32_t rx_frames;          /**< Addressed frames decoded, including refused. */
+    uint32_t rx_errors;          /**< Bad payloads or invalid RX read counts. */
+    uint32_t rx_rejected;        /**< Decoded requests refused while pending. */
+    uint32_t protective_unacknowledged; /**< Protective callbacks invoked while
+        pending, without ACK capacity; not proof of core acceptance/completion. */
+    uint32_t tx_frames;          /**< Responses fully accepted, not wire completion. */
+    uint32_t tx_errors;          /**< Packing failures or invalid TX counts. */
 } irr_node_t;
 
 /**
@@ -103,8 +116,17 @@ void irr_node_set_rebind(irr_node_t *node,
 /**
  * @brief Service one beat.
  *
- * Drains RX, dispatches complete frames and transmits a queued response when
- * the wire is idle.
+ * Reads at most IRR_NODE_RX_BUDGET bytes with at most that many availability
+ * and read calls. Budget exhaustion preserves parser state, without adding an
+ * idle gap. A zero read stops this tick without feeding a fabricated byte.
+ * At most one TX call is made when idle; zero means backpressure and partial
+ * writes retain the exact unaccepted suffix in the single response slot.
+ * Accepted bytes must be consumed/copied by the callback before it returns;
+ * transport-owned asynchronous wire completion is not runtime completion.
+ * An overreported TX count latches tx_fault and retains the slot until init,
+ * since the accepted prefix is unknown. No further TX or nonprotective dispatch
+ * occurs; protective callbacks remain available even with a latched TX fault.
+ * Bounded runtime work assumes the transport/apply callbacks themselves return.
  *
  * @param node    Node state.
  * @param now_us  Current monotonic instant.

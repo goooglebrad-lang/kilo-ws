@@ -31,9 +31,9 @@ A single command arbiter shall own each hydraulic resource across automatic, man
 Every start shall carry an operation ID, target, config revision, and idempotency key, with acceptance, queuing, and observed execution reported separately; duplicate START shall return the same operation, clean completion shall permit a distinct later operation without clearing unrelated faults, and stale sessions shall not reopen outputs.
 
 - **Origin:** GR-06
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-14
 - **Trace:** GR-06 · F02
-- **Verify:** GS-05/GS-06
+- **Verify:** GS-05/GS-06; test_operation_store · test_ccu_runtime · test_operation_api · test_host_owner_http (verified retained-key/owner and two-zone retry milestones; full remaining contracts pending; docs/implementing.md)
 - **Task:** GP-18
 - **Evidence:** —
 - **Deprecated by:** —
@@ -55,9 +55,9 @@ The system shall separate monotonic safety time from valid UTC with an explicit 
 The system shall persist occurrence identity, claims, operation status, budget reservations, and soak recovery state before irreversible actuation; configuration changes shall not recreate eligible occurrences, and interrupted runs shall recover as aborted or uncertain with outputs off, never automatically delivering the remaining portion after reboot.
 
 - **Origin:** GR-17
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-15
 - **Trace:** GR-17 · F08
-- **Verify:** GS-19
+- **Verify:** GS-19; test_operation_store · test_ccu_runtime · test_watering_loop · test_host_owner_http (verified same-writer policy/V5 reservation/settlement, rebase and restriction preservation; complete clean checkpoints and remaining wet-operation/target contracts pending; docs/implementing.md)
 - **Task:** GP-11
 - **Evidence:** —
 - **Deprecated by:** —
@@ -67,9 +67,9 @@ The system shall persist occurrence identity, claims, operation status, budget r
 The system shall distinguish electrical command, voltage evidence, hydraulic response, and mechanically verified closure, and shall treat post-stop flow, suspected siphon, check-valve leak, air, and occlusion as observable conditions rather than certain component labels; unknown isolation shall inhibit the entire shared affected path, including other VCs on a trunk.
 
 - **Origin:** GR-22
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-15
 - **Trace:** GR-22 · F43
-- **Verify:** GS-23/GS-24
+- **Verify:** GS-23/GS-24; test_wc_coordinator · test_ccu_runtime · test_host_owner_http (verified electrical-only ACK classification, qualified fresh quiet-flow observation and preserved uncertainty; full fault scope and installed hydraulic qualification pending; docs/implementing.md)
 - **Task:** GP-18/GP-21
 - **Evidence:** —
 - **Deprecated by:** —
@@ -91,9 +91,9 @@ The system shall publish a fault matrix with detection evidence, severity, affec
 Configurations and calibrations shall be versioned and validated for units, ranges, overflow, and cross-field constraints before narrowing, using atomic revisions with readback and explicit effective status; edits to a relevant active run shall be rejected or staged until stopped, and every exposed setting shall affect behavior or be clearly unsupported or read-only.
 
 - **Origin:** GR-31
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-14
 - **Trace:** GR-31 · F21 · F32
-- **Verify:** GS-18/GS-32
+- **Verify:** GS-18/GS-32; test_config_service · test_ccu_runtime · test_watering_loop · test_wc_api_json (verified portable/validation milestones; production owner routing and full closure pending; docs/implementing.md)
 - **Task:** GP-09
 - **Evidence:** —
 - **Deprecated by:** —
@@ -103,9 +103,9 @@ Configurations and calibrations shall be versioned and validated for units, rang
 The system shall define crash-durable commit separately from in-memory acceptance, document a persistent state location for normal host launch with explicit ephemeral mode, and ensure MCU storage respects actual erase/block geometry and RAM limits; short reads or writes shall not corrupt live state.
 
 - **Origin:** GR-32
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-14
 - **Trace:** GR-32 · F19
-- **Verify:** GS-19/GS-33
+- **Verify:** GS-19/GS-33; test_file_media · test_wc_config_faults · test_host_persist_startup (verified adapter/refusal milestones only; product per-response durable composition pending; docs/implementing.md)
 - **Task:** GP-10
 - **Evidence:** —
 - **Deprecated by:** —
@@ -194,14 +194,62 @@ The system shall maintain a two-clock time contract separating a saturating mono
 - **Evidence:** test_time
 - **Deprecated by:** —
 
-### SYS-T-017 — Static allocation and resource size gates  [priority: M · status: implemented] {NEW}
+### SYS-T-017 — Static allocation and resource size gates  [priority: M · status: planned] {CHANGED:2026-11-14}
 
-The firmware shall use static allocation within fixed flash/RAM and enforce per-role resource size gates, so that complete services are proven to fit the target hardware rather than only passing self-checks.
+Control-path application firmware shall use static allocation within fixed flash/RAM and enforce per-role resource size gates. Platform/network-library allocation, if required by the existing CCU stack, shall have an explicit bounded budget and allocation-failure behavior and shall not consume protected control-path resources. Complete linked services, including worst-case stacks, buffers and platform allocations, shall be proven to fit the target hardware rather than only passing self-checks. Existing size-gate component reports do not establish complete-service qualification.
 
 - **Origin:** S02
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-14
 - **Trace:** S02 · S25 · S19
-- **Verify:** s02-size-report.md · s19-resource-ledger.md
+- **Verify:** s02-size-report.md · s19-resource-ledger.md (component evidence); system/acceptance.md SA-11 (complete-service qualification pending)
 - **Task:** —
-- **Evidence:** s02-size-report.md · s19-resource-ledger.md
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-018 - Immutable hardware and truthful capability contract  [priority: M · status: planned] {NEW:2026-11-14}
+
+All implementation and architectural choices shall fit the existing hardware described in the input documents and confirmed by the as-built capability register. No requirement shall be satisfied by adding sensors, actuators, memory, wiring, processors or power hardware. Conflicting descriptions shall become explicit commissioning/verification gates. A capability shall distinguish documented, confirmed, unavailable and unverified states; unsupported or unverified diagnoses shall never be reported as a passed test or a measured fact. Software inference shall state its evidence and uncertainty.
+
+- **Origin:** user instruction 11; input_documents/wc.md, pc.md, vc.md; derived constraint
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** SYS-T-006; system/architecture-handoff.md; DEC-01
+- **Verify:** system/acceptance.md SA-10 (specified, not executed)
+- **Task:** requirements-to-architecture
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-019 - Explicit ownership and interface completeness  [priority: M · status: planned] {NEW:2026-11-14}
+
+The architecture shall assign each persistent datum, safety action and external command one authoritative owner for each supported installation. Interface definitions shall specify units, bounds, freshness, identity, revision, authorization/ownership, rejection reasons, timeout, retry/idempotency and reboot recovery. HTTP, local display and diagnostic clients shall use the same control semantics; the test UI shall not become a production control authority. A serial or HTTP acknowledgement shall be distinguished from durable acceptance, actuation and verified completion.
+
+- **Origin:** input_documents/system.md sections 3, 6-8; derived interface completeness
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** SYS-T-003; SYS-T-008; SYS-T-009; system/architecture-handoff.md
+- **Verify:** system/acceptance.md SA-05, SA-11 (specified, not executed)
+- **Task:** requirements-to-architecture
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-020 - Quantified engineering and release gates  [priority: M · status: planned] {NEW:2026-11-14}
+
+Before implementation of a safety-dependent action is accepted for deployment, its required thresholds and worst-case timing shall be recorded with units, owner, supported range, derivation, validation evidence and behavior when unknown. The end-to-end detection-to-isolation bound shall include sampling, filtering, scheduling, bus contention/retries, actuator response and observation. Simulation defaults shall not become commissioned limits. Missing values shall inhibit the affected action, not unrelated safe diagnostics, and shall be visible to the operator.
+
+- **Origin:** input_documents/system.md sections 5, 7; derived verification requirement
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** SYS-T-007; SYS-T-013; SYS-T-014; system/architecture-handoff.md parameter register
+- **Verify:** system/acceptance.md SA-06, SA-10, SA-11 (specified, not executed)
+- **Task:** requirements-to-architecture
+- **Evidence:** —
+- **Deprecated by:** —
+
+### SYS-T-021 - Passwordless local access boundary  [priority: M · status: planned] {NEW:2026-11-14}
+
+The product shall not require a user password and shall remain operable without cloud services. It shall identify its trusted-local-network assumption and shall not claim that browser request protections authenticate a person or protect against hostile LAN clients. Mutations shall enforce the existing same-origin/request validation contract, bounded input processing and irrigation safety checks. WiFi credentials shall be excluded from ordinary logs and history exports. The simulation fault-control interface shall not be exposed on deployed firmware.
+
+- **Origin:** input_documents/system.md section 1; input_documents/webui2.md sections 1-2; derived boundary
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** SRC-UI; SYS-F-002; SYS-F-005; UI-T-002; DEC-08
+- **Verify:** system/acceptance.md SA-13 (specified, not executed)
+- **Task:** requirements-to-architecture
+- **Evidence:** —
 - **Deprecated by:** —

@@ -1,5 +1,51 @@
 # Register and label tests.
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME test_host_persist_startup
+    COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_host_persist_startup.py"
+        "$<TARGET_FILE:sim_wc_server>")
+set_tests_properties(test_host_persist_startup PROPERTIES LABELS "integration" TIMEOUT 45)
+add_test(NAME test_host_owner_http
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_host_owner_http.py"
+        "$<TARGET_FILE:sim_wc_server>"
+        "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_host_owner_http PROPERTIES LABELS "integration" TIMEOUT 90)
+add_test(NAME test_control_compaction
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_control_compaction.py"
+        "$<TARGET_FILE:sim_wc_server>"
+        "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_control_compaction PROPERTIES LABELS "integration" TIMEOUT 45)
+add_test(NAME test_clean_control_http
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_clean_control_http.py"
+        "$<TARGET_FILE:sim_wc_server>"
+        "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_clean_control_http PROPERTIES LABELS "integration" TIMEOUT 90)
+add_test(NAME test_host_control_service
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_host_control_service.py"
+        "$<TARGET_FILE:sim_wc_server>"
+        "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${IRR_WEBUI_DIST_DIR}")
+set_tests_properties(test_host_control_service PROPERTIES LABELS "integration" TIMEOUT 45)
+find_program(IRR_NODE_EXECUTABLE node)
+if(IRR_NODE_EXECUTABLE)
+    add_test(NAME test_browser_watering
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/watering.node.cjs")
+    set_tests_properties(test_browser_watering PROPERTIES LABELS "integration" TIMEOUT 45
+        ENVIRONMENT "WATERING_SERVER=$<TARGET_FILE:sim_wc_server>")
+    add_test(NAME test_browser_control
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/control.node.cjs")
+    set_tests_properties(test_browser_control PROPERTIES LABELS "integration" TIMEOUT 60
+        ENVIRONMENT "WATERING_SERVER=$<TARGET_FILE:sim_wc_server>")
+endif()
+
 # A C unit test executable links the shared C library and Unity only; it never
 # pulls in C++ or host harness code.
 function(irr_add_unit_test name source)
@@ -92,10 +138,43 @@ irr_add_unit_test(test_pc_status_poll unit/test_pc_status_poll.c)
 irr_add_unit_test(test_query unit/test_query.c)
 irr_add_unit_test(test_persist unit/test_persist.c)
 irr_add_unit_test(test_hash unit/test_hash.c)
+irr_add_unit_test(test_sha256 unit/test_sha256.c)
 irr_add_unit_test(test_update unit/test_update.c)
 irr_add_unit_test(test_json unit/test_json.c)
 irr_add_unit_test(test_http unit/test_http.c)
 irr_add_unit_test(test_wc_api_json unit/test_wc_api_json.c)
+irr_add_unit_test(test_socket unit/test_socket.c)
+target_link_libraries(test_socket PRIVATE irr_host_net)
+target_link_libraries(test_wc_api_json PRIVATE irr_wc_api)
+set_target_properties(test_wc_api_json PROPERTIES LINKER_LANGUAGE CXX)
+add_executable(test_configuration_api unit/test_configuration_api.cpp)
+target_link_libraries(test_configuration_api PRIVATE irr_wc_api irr_wc_ccu unity)
+irr_set_project_warnings(test_configuration_api)
+irr_maybe_warnings_as_errors(test_configuration_api)
+add_test(NAME test_configuration_api COMMAND test_configuration_api)
+set_tests_properties(test_configuration_api PROPERTIES LABELS "unit")
+irr_add_unit_test(test_operation_api unit/test_operation_api.c)
+target_link_libraries(test_operation_api PRIVATE irr_wc_api)
+set_target_properties(test_operation_api PROPERTIES LINKER_LANGUAGE CXX)
+irr_add_unit_test(test_control_run_api unit/test_control_run_api.c)
+target_link_libraries(test_control_run_api PRIVATE irr_wc_api)
+set_target_properties(test_control_run_api PROPERTIES LINKER_LANGUAGE CXX)
+add_executable(test_host_control_owner unit/test_host_control_owner.cpp)
+target_link_libraries(test_host_control_owner PRIVATE irr_host_control unity)
+irr_set_project_warnings(test_host_control_owner)
+irr_maybe_warnings_as_errors(test_host_control_owner)
+add_test(NAME test_host_control_owner COMMAND test_host_control_owner)
+set_tests_properties(test_host_control_owner PROPERTIES LABELS "unit")
+add_executable(test_control_compaction_unit unit/test_control_compaction.cpp)
+target_link_libraries(test_control_compaction_unit PRIVATE irr_host_control unity)
+target_compile_definitions(test_control_compaction_unit PRIVATE IRR_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_options(test_control_compaction_unit PRIVATE
+    "LINKER:--wrap=open" "LINKER:--wrap=pread" "LINKER:--wrap=fsync"
+    "LINKER:--wrap=renameat" "LINKER:--wrap=close")
+irr_set_project_warnings(test_control_compaction_unit)
+irr_maybe_warnings_as_errors(test_control_compaction_unit)
+add_test(NAME test_control_compaction_unit COMMAND test_control_compaction_unit)
+set_tests_properties(test_control_compaction_unit PROPERTIES LABELS "unit" TIMEOUT 45)
 irr_add_unit_test(test_scheduler unit/test_scheduler.c)
 
 # Compile the scheduler alone with a tiny scan budget to guard resumable
@@ -113,6 +192,7 @@ set_tests_properties(test_scheduler_budget PROPERTIES LABELS "unit")
 irr_add_unit_test(test_moisture unit/test_moisture.c)
 irr_add_unit_test(test_operation unit/test_operation.c)
 irr_add_unit_test(test_budget unit/test_budget.c)
+irr_add_unit_test(test_operation_compact unit/test_operation_compact.c)
 irr_add_unit_test(test_clock_authority unit/test_clock_authority.c)
 irr_add_unit_test(test_clock_store unit/test_clock_store.c)
 irr_add_unit_test(test_journal unit/test_journal.c)
@@ -141,6 +221,8 @@ irr_add_controller_sim_unit_test(test_pc unit/test_pc.cpp irr_pc)
 irr_add_controller_c_unit_test(test_pc_node unit/test_pc_node.c irr_pc)
 irr_add_controller_c_unit_test(test_vc unit/test_vc.c irr_vc)
 irr_add_controller_c_unit_test(test_node_runtime unit/test_node_runtime.c irr_vc)
+irr_add_controller_c_unit_test(test_wc_bus_adapter unit/test_wc_bus_adapter.c irr_wc_ccu)
+target_link_libraries(test_node_runtime PRIVATE irr_pc)
 irr_add_controller_c_unit_test(test_rs485_runtime unit/test_rs485_runtime.c irr_vc)
 
 # UART byte-link over the driver seam (links the HAL uart lib directly).
@@ -153,6 +235,11 @@ set_tests_properties(test_uart_byte_link PROPERTIES LABELS "unit")
 # File-backed media + host clock seam (S32).
 add_executable(test_file_media unit/test_file_media.c)
 target_link_libraries(test_file_media PRIVATE irr_hal_host_io irr_shared_c unity)
+target_link_options(test_file_media PRIVATE
+    "LINKER:--wrap=fopen" "LINKER:--wrap=fread" "LINKER:--wrap=fgetc"
+    "LINKER:--wrap=fclose" "LINKER:--wrap=mkstemp" "LINKER:--wrap=fdopen"
+    "LINKER:--wrap=fwrite" "LINKER:--wrap=fflush" "LINKER:--wrap=fsync"
+    "LINKER:--wrap=rename" "LINKER:--wrap=open" "LINKER:--wrap=close")
 irr_set_project_warnings(test_file_media)
 add_test(NAME test_file_media COMMAND test_file_media)
 set_tests_properties(test_file_media PROPERTIES LABELS "unit")
@@ -269,6 +356,9 @@ endfunction()
 
 irr_add_concurrent_test(test_concurrent integration/test_concurrent.c)
 irr_add_concurrent_test(test_wc_sim_bridge integration/test_wc_sim_bridge.c)
+foreach(target test_config_apply test_wc_sim_bridge test_moisture_dose test_dose_cycle)
+    target_sources(${target} PRIVATE helpers/shared_owner_fixture.cpp)
+endforeach()
 
 add_subdirectory(rtos)
 

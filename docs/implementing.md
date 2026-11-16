@@ -7,6 +7,536 @@ qualification there. Historical entries below describe the state at their date.
 Each step below lists the requirement IDs it implements from `requirements/`
 (see `requirements/README.md`).
 
+## 2026-11-16 Verified Feedback, Validity and Readiness
+
+Completed the explicitly approved next three software tasks in
+`requirements/STATUS.md`, then paused. This contributes to COM-T-017/018,
+SYS-T-004/007/018, WC-T-010/013 and WC-F-007 without closing their full contracts.
+
+1. Added portable `wc/ccu/bus_adapter.{c,h}` over the existing bounded bus service,
+   with command/operation matching, protective priority and finite queue/send
+   deadlines. WC target dispatch and polling use the adapter. Simulator PC delivery
+   feedback comes only from decoded PC_STATUS, never private-core completion.
+   Raw Hall/model-session evidence remains separate. Target PC facts require
+   runtime/source/operation checks; VC electrical observations are not physical
+   position or hydraulic proof. Unqualified target boot/storage/run gates stay shut.
+2. Product status reads current owner clock validity/source/age/uncertainty,
+   including holdover and persistence fencing. Authorized host system time remains
+   a manual source, not RTC/NTP qualification. A tested missing-driver helper gives
+   target PC sensors unsupported quality and unverified isolation, without invented
+   acquisition timestamps. Zero meter calibration refuses START before division;
+   RENEW cannot extend authority with invalid calibration.
+3. Added pure global/per-zone readiness GET diagnostics with monotonic observation
+   time, revision and stable scoped inhibitors. Browser new-START inhibition uses
+   known manual blockers and missing/stale/mismatched snapshots; arm, same-key
+   retry/lookup, STOP and ABORT remain available. Calendar-only clock diagnostics
+   do not block manual monotonic watering. Five-second freshness, three-second
+   requests and sequential two-second polling cannot freshen repeated old samples.
+   P1/P2 intent/provenance protections remain covered. Eligibility is explicitly
+   incomplete, not permission or reservation; admission rechecks current conditions.
+
+Actual HTTP checks cover clock projection, pure disarmed reads, unknown/invalid
+zone queries and revoked diagnostics. All readiness reasons plus maximum-width
+numbers fit the fixed response buffer. Concurrent verification exposed the old
+bridge fixture's PID-derived port race: it now retains OS-assigned bound listeners
+before starting its thread instead of assuming a sleep means readiness. Both full
+reruns passed after this test-only correction. Backend review found no actionable
+regression; dedicated full target-feedback-shim harness coverage remains limited.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror host build and full CTest | 200/200: 80 unit, 14 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/full CTest, `-E 'rtos_'`, leak detection and halt-on-error | 196/196; no reported sanitizer diagnostics |
+| Node watering/readiness regressions inside CTest | 48/48, zero skipped, including real-server arm/retry/reload/STOP/ABORT |
+| Clean-first Arm build and ELF-verified resource summary | 4/4, no limits relaxed; existing Pico SDK warning unsuppressed |
+
+Builds: `/tmp/kilo/config-control-baseline`, `/tmp/kilo/config-control-sanitize`,
+`/tmp/kilo/config-control-target`. Firmware input hash:
+`e7578e56db2646ec52f23d59497a3c1991282d4c49ab68b988279d798dbedda4`.
+Flash/RAM bytes: PC14872/3404, VC14060/3404, PSU9964/2828,
+CCU342964/314892. VC is unchanged with only **276 bytes** of flash headroom.
+The authored 26 Playwright cases were syntax-checked, not executed: browser
+dependencies/binaries are absent, so browser/layout qualification is open.
+Persistent sessions, independent boot authority, actual UART/media/sensor bindings,
+measured timing and hydraulic qualification remain planned/gated. No full
+requirement statuses flipped, hardware changed, or following batch started.
+
+## 2026-11-16 Verified MVP Integration and Node Safety Trio
+
+Completed the next three prioritized software tasks from `requirements/STATUS.md`:
+
+1. COM-T-018/SYS-T-019/020/VC-T-007: allocation-free node servicing processes at
+   most 32 RX bytes per tick, retains parser state and partial-response suffixes,
+   makes at most one TX attempt per tick and refuses unsafe dispatch without
+   response capacity. Scoped/protective STOP still reaches the core without
+   overwriting a retained response; its counter is dispatch-without-ACK, not proof
+   of acceptance or physical delivery. Invalid transport counts fail closed.
+2. VC-T-007/COM-T-017: identified VC OPEN/CLOSE/RENEW enforce an immutable local
+   hard deadline, operation high-water fence, exact duplicate OPEN intent and
+   renewal sequencing. Expiry wins before commands/status. Cached sender retries
+   preserve the original payload even after busyness or a lost result. Protective
+   STOP remains independent. Energized-time accounting now survives pre-dispatch
+   expiry/CLOSE, credits once, ignores backwards timestamps and saturates safely.
+3. COM-T-017/VC-F-002/004/PC-T-005/007: PC/VC command-result frames distinguish
+   acceptance/refusal and correlate command/operation plus source, destination,
+   session and sequence. Simulator exchange uses decoded replies, never receipt
+   counters; missing/torn ACK remains uncertain after actual acceptance. VC status
+   describes electrical/lease/fault state and explicitly unknown mechanical position.
+   Target producers use the compatible catalog but ignore unqualified inbound
+   progress until a real transaction arbiter is connected. No boot/run gate bypass.
+
+Integrated verification also closes the inherited host/UI software slice: bounded
+nonblocking HTTP (eight slots, finite buffers and deadlines), monotonic 10 ms
+interactive pacing, distinct keyed/scoped STOP vs global ABORT, committed durable
+revocation, typed browser CAS/arm/start/read/stop/abort, and authority-bound retained
+request identity. Stale 200/400/409 responses cannot overwrite newer intent;
+wrong/missing authority/key/zone/revision cannot resolve it or authorize targeted
+STOP. Browser checks are not cross-tab transactions, server-replacement locks,
+authentication or rollback protection.
+
+The first integrated run caught a real VC-to-PC bus-boundary regression: a listener
+could concatenate stale reply bytes with the next request. Exchange now drains and
+finalizes every parser boundary before transmitting; timed-out responses remain
+retained. Runtime fixtures likewise wait one idle/core-progress beat and assert
+the complete correlated result. Review additionally caught changed target OPEN
+retry intent and lost final energized-time credit; both have strict regressions.
+PC wire prevalidation now rejects zero calibration/invalid or overflowed time before
+core division/actuation. No existing pump/delivery/reclaim assertions were weakened.
+
+Final executed checks, after refreshing CMake configuration and firmware inputs:
+
+| Gate | Result |
+| --- | --- |
+| Werror build and full host CTest, `/tmp/kilo/config-control-baseline` | 199/199 pass: 79 unit, 14 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/CTest, `/tmp/kilo/config-control-sanitize`, `-E 'rtos_'`, `ASAN_OPTIONS=detect_leaks=1`, `UBSAN_OPTIONS=halt_on_error=1` | 195/195 pass; no reported sanitizer diagnostics |
+| Browser logic and actual HTTP in the registered Node test | 37/37 pass, zero skipped, including authority-bound retry/reload, scoped STOP and global ABORT |
+| Clean-first Arm compilation, refreshed configuration and ELF resource summary | 4/4 targets pass; original application limits unchanged |
+
+One sanitizer fixture initially assumed minified assets although Debug serves
+source directly. CTest now supplies the actual configured asset root for its
+temporary backpressure fixture; the complete suites passed again in both modes.
+VC STOP_ALL retained time helpers that exposed missing target linkage; the VC image
+now explicitly links `shared/control/time.c` and `units.c`.
+
+| Image | Flash Bytes / Limit | RAM Bytes / Limit |
+| --- | --- | --- |
+| PC | 14892 / 47104 | 3404 / 8192 |
+| VC | 14060 / 14336 | 3404 / 8192 |
+| PSU | 9964 / 14336 | 2828 / 8192 |
+| CCU | 338652 / 4194304 | 313828 / 524288 |
+
+VC flash headroom is only **276 bytes**. Current-source firmware input hash:
+`becf51714d12239fe9d41c9fdd16606e7668b0ea765c022df906de4a8469f078`.
+The earlier clean-checkpoint HTTP acceptance also passes against these integrated
+binaries. Full requirement statuses remain unchanged: persistent session admission,
+target media/UART/HTTP/actuator/sensor composition, measured timing and hydraulic
+qualification remain open. Playwright/browser dependencies are absent; authored
+browser cases and layout are unexecuted. The existing Pico SDK unused-parameter
+warning is unsuppressed. No commit/push or subsequent batch; paused here.
+
+## 2026-11-15 Verified Clean Checkpoints and Qualified Host Restart
+
+Completed `plans/clean-control-checkpoint-plan.md` as a portable/host-model step
+contributing to SYS-T-005/SYS-T-009 and GP-11, not full target/physical closure.
+V2 independent run tokens, durable CLOSE/revocation, final policy snapshots and
+canonical SHA-256 configuration/qualification bindings preserve retained history.
+Session-bound certificates reject stale/wrong-scope/contradictory evidence and
+cannot bootstrap again after known dispatch. Electrical ACK is not hydraulic proof.
+The actual host requires explicit model qualification and a fresh OS nonce;
+profile presence, idle state and operation correlation never imply fresh evidence.
+
+Typed owner HTTP exposes run diagnostics and strict clean-close/clean-open.
+Desired-disabled restart remains frozen; desired-enabled cold restart needs fresh
+checks and durable OPEN before ownership. Revoked/unclean histories stay fenced.
+Offline compaction now supplies canonical checkpoint validation for both images,
+fixing a real integration refusal discovered by the new lifecycle acceptance test.
+
+`test_clean_control_http` verifies actual delivery, busy-CLOSE refusal without
+canceling delivery, three cold CLOSE/OPEN cycles, compaction between cycles,
+retained IDs/keys/inventory/charges, desired-disabled explicit enable, durable
+CLOSED abort and unqualified-profile refusal. CLOSED cold ledger readiness is
+staged until OPEN, independently of its preserved balance. Revoked cold clean-open
+returns storage failure with readable revoked diagnostics, never live ownership.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror build/full CTest in `/tmp/kilo/config-control-baseline` | 197/197 pass: 79 unit, 12 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/CTest in `/tmp/kilo/config-control-sanitize`, `-E 'rtos_'`, leak detection and halt-on-error | 193/193 pass; no reported sanitizer diagnostics |
+| Clean-first Arm build and `cmake/size_summary.cmake` | 4/4 ELF resource gates pass |
+
+The first sanitizer run hit `/tmp` ENOSPC in a persistence fixture. Cleaning only
+the current sanitizer build and rebuilding with `-g1` resolved capacity; the full
+suite then passed. Existing Pico SDK unused-parameter warning remains unsuppressed.
+Firmware input hash:
+`782c009159c30c390557083eb4f5d55b1d55f3e36979ae08618d3d4bb649ae08`.
+Flash/RAM bytes: PC 13480/3388; VC 11636/3340; PSU 8856/2828;
+CCU 337660/313828. This is not physical hydraulics, target HTTP/media/peripheral
+composition, actual stack/latency or rollback qualification. Requirement statuses
+remain unchanged. Stopped after this step as requested.
+
+## 2026-11-15 Verified Offline Publication and Scoped Journal Closure
+
+Implemented the phase in `plans/offline-control-compaction-plan.md`. Maintenance
+uses shared pure normalized-entry projection and immutable configuration-aware
+policy validation, not a live runtime. It validates profile/config/clock/journal
+under directory and actual-media inode locks before creating a private sibling.
+It never calls normal operation attachment, budget rebase/reconciliation, recovery
+classification, clock sync, provisioning, first-run enable or HTTP callbacks.
+
+The publisher exports into blank disjoint storage, reopens it independently, checks
+the planned stream/tail and cold semantics, and rechecks source/temp identity before
+atomic publication. Required parent-directory sync/close and both published-journal
+descriptor closes precede success. A review-discovered unchecked late journal close
+is fixed: each FD is invalidated before its checked close, both are attempted, no
+double-close occurs, and any late error reports durability uncertainty with no
+rollback. The verified export summary remains available under that uncertainty.
+
+Actual `--compact-control` is an early-exit persistent maintenance mode, before
+simulator/API/snapshot/runtime recovery initialization. Missing namespaces, stale or
+foreign temps, execution/provision/enable options and aliases are refused. Normal
+startup reserves the temp namespace too. Successful publication never continues on
+an old FD, changes a run guard or grants authority; ordinary cold startup still
+applies conservative recovery.
+
+Verification covers 13 unit groups with five prepublication faults, four postrename
+uncertainty faults and deterministic child termination before rename, after rename
+and after directory sync. Exact-once published FD closes are asserted. Actual CLI
+tests verify retained keys/high-water/hazards, no-gain compaction, source/nonpolicy
+state preservation, fresh reopen and no implicit rebase/refill/guard/HTTP side effects.
+Shared pure-validation fixtures and existing runtime/config tests remain passing.
+
+**Final executed gates after the close correction:**
+
+| Gate | Actual result |
+| --- | --- |
+| Werror full host build/CTest in `/tmp/kilo/config-control-baseline` | **194/194 pass**: 77 unit, 11 integration, 102 scenario, four RTOS |
+| Full ASan+UBSan build in `/tmp/kilo/config-control-sanitize`, leak detection and halt-on-error, RTOS excluded | **190/190 pass**, no reported sanitizer diagnostics |
+| Reconfigured clean-first Arm cross-build and ELF-remeasured resource summary | **4/4 pass** |
+
+Fresh input identity:
+`418c915dda6ebe2a419f9e241f9a2bb6018ef950335eec20d587249e4b0e01e9`.
+Flash/RAM bytes: PC 13480/3388; VC 11636/3340; PSU 8856/2828;
+CCU 335012/310316. These configured images do not qualify unfinished target
+HTTP/media/peripheral services, actual stack/latency or physical hydraulics. The
+existing Pico SDK unused-parameter warning remains unsuppressed.
+
+Independent clause audit supports marking **FLS-T-005 implemented within its exact
+host-simulation journal contract**: durable lifecycle records, never-reused IDs in
+retained validated history, retained keys, boot guarding, bounded compaction and
+interrupted aborted/uncertain recovery without remaining-dose replay. Evidence
+does not close all of GP-11, SYS-T-005/SYS-T-009 or target/physical qualification.
+Independent expected identity is required; malicious whole-state rollback immunity
+is not claimed. Missing/corrupt state is refused, never automatically reprovisioned.
+
+The next proposed contract is `plans/clean-control-checkpoint-plan.md`, including
+independent run-token high-water, qualified quiescence, fresh sessions, complete
+policy checkpointing and monotonic revocation even while CLOSED. No such CLOSE or
+audited re-enable is implied by the publisher or scoped FLS-T-005 status.
+
+## 2026-11-15 Shared Budget, Isolation Evidence and Compact Export
+
+Verified normal-irrigation milestones advance SYS-T-005, SYS-T-006, WC-T-003,
+WC-T-004 and FLS-T-005; full requirement statuses remain planned where their
+remaining contracts or physical qualification are incomplete.
+
+- V5 ADMIT uses a 121-byte payload to commit the operation ID, actual shared water
+  reservation, frozen profile ID and accounting class atomically. Kind10 profile,
+  inventory and REBASE events use the same journal writer. No separate durable
+  reservation can orphan or reuse a not-yet-admitted ID.
+- All 16 ledger slots recover independently of eight cached operation outcomes.
+  A committed pre-dispatch cancellation refunds shared water only; dispatched work
+  settles qualified common-meter evidence or conservatively fences exposure.
+  Local policy debits are not silently refunded. Explicit initial inventory is
+  applied only during first provisioning; profile changes do not refill on reopen.
+- Runtime requires an explicit profile/inventory and budget preflight before local
+  schedule/moisture debits. Default production meter qualification is false. The
+  schema `2` host composition supplies explicit capacities/reserve/zone limits and
+  publishes readonly `/api/v1/budget` with unknown inventory as null and lifetime
+  accounting clearly labeled conservative, not measured consumption.
+- VC close ACK is electrical evidence only. Qualified hydraulic observation now
+  additionally requires fresh distinct common Hall-counter samples after stop and
+  electrical closure, spanning explicit quiet/sample-age bounds. Counter changes,
+  wrap, stale/replayed/future/pre-stop or contradictory samples fail closed.
+  Observation state resets per operation. STOP/CLOSE and observation timeouts remain
+  bounded; absent qualification preserves electrical isolation and unknown water.
+- The live simulated PC input supplies the counter and its actual acquisition time,
+  including after STOP; lookup does not manufacture freshness. The model remains
+  synthetic/partly command-coupled and does not qualify physical metering or the
+  hydraulic environment. Positive fixtures explicitly opt into synthetic proof;
+  negative fixtures retain missing/invalid evidence instead of fabricating a pass.
+- `operation_compact` is a portable offline exporter only. It validates full source
+  history, removes only superseded complete approved V1 policy snapshots, preserves
+  every other payload/order/key/ID/guard/budget event, and verifies the complete
+  destination stream and cold semantics before publishing a summary. Source is
+  never erased/written and no runtime generation is adopted. Mandatory history may
+  still exhaust capacity. Host atomic publication/adoption remains separate work.
+
+Independent review exposed and fixed three concrete defects: terminal construction
+overwrote unknown residual water with zero; opaque backend contexts could alias
+export scratch storage before validation; and invalid combined observation timing
+could provision media before rejection. Regressions preserve negative uncertainty,
+assert zero I/O and unchanged bytes for the context-alias matrix, reject four timing
+boundary variants without media/lock creation, and allow corrected provisioning.
+The actual-server test additionally verifies qualified settlement against reported
+common-meter volume and no extra charge on duplicate retry. It waits within the
+declared runtime/observation bound rather than assuming a delivery rate.
+
+Independent bounded follow-up review confirmed the context-alias and combined-time
+corrections with no residual high/medium finding; isolation review likewise found
+no high/medium issue after the uncertainty-assignment correction. Review results do
+not independently reproduce every full verification gate below.
+
+**Executed final gates after these corrections:**
+
+| Gate | Actual result |
+| --- | --- |
+| Werror host build and full CTest in `/tmp/kilo/config-control-baseline` | **192/192 pass**: 76 unit, 10 integration, 102 scenario, four RTOS |
+| Full instrumented build in `/tmp/kilo/config-control-sanitize`; `ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest ... -E 'rtos_' --output-on-failure --parallel 4` | **188/188 pass**, no reported sanitizer diagnostics; RTOS excluded |
+| Reconfigured clean-first Arm cross-build and `size_summary.cmake` ELF remeasurement | **4/4 resource gates pass** |
+
+Fresh firmware input identity:
+`5637cd961d8941687f02cf428ec569fb8ed1c1f764c2106f98044478a13f1cc5`.
+Flash/RAM bytes: PC 13480/3388; VC 11636/3340; PSU 8856/2828;
+CCU 335012/310316. These configured linked images still do not qualify unfinished
+target HTTP/media/peripheral services, measured stacks, bus timing or physical
+isolation. The unchanged Pico SDK unused-parameter warning remains unsuppressed.
+
+Remaining contracts include wet maintenance/self-test integration, measured refill
+and unknown-water reconciliation, coordinated profile/policy migration, complete
+clean checkpoints/audited cold re-enable, safe host compacted-generation publication,
+full typed UI/protocol consumers and target/hydraulic qualification. None is marked
+implemented merely because these host milestones and resource gates pass.
+
+## 2026-11-14 Durable Key and Policy Admission (Verified Bounded Milestone)
+
+SYS-T-003, SYS-T-005 and FLS-T-005 remain **planned**; see
+`plans/durable-operation-implementation-plan.md` for complete batch scope.
+
+- V4 admission records retain nonzero 128-bit client keys and canonical intent.
+  Existing supported admission/dispatch/terminal records remain readable. Duplicate
+  lookup scans retained journal bytes beyond the eight-entry cache and returns the
+  original operation, including suspended recovery, without a new admission.
+- Runtime `startClientOperation` supplies stable-zone/revision/key intent to the
+  same owner. Actual HTTP operations expose lossless IDs/volumes, original retry
+  outcomes, readiness and uncertain measurements. The adapter does not pre-empt
+  owner retry lookup based on admission readiness; safe scoped STOP stays available.
+- Strict 80-byte V1 `OP_POLICY` records use kind9 and the same journal writer.
+  Actual local moisture debits and schedule claims precede ADMIT; barrier failures
+  fence dispatch. Replay conservatively retains unknown-downtime restrictions.
+  This does not implement a complete shared-tank settlement/checkpoint/compactor.
+- Actual launched testing covers durable keyed acknowledgement, identical retry,
+  mismatched intent, SIGKILL during physical delivery, original terminal uncertain
+  retry on cold recovery and refusal of a new key while suspended. A separate
+  scoped-stop case reaches actual PC output and terminal readback, not merely an
+  accepted request. Fresh concurrent client requests are conservatively refused.
+- Explicit mapping of `StopOperationResult` fixed a server integration compilation
+  error without misreporting physical completion. Terminal enum is10; uncertain is
+  outcome4, not phase4. HTTP assertions now check both dimensions separately.
+
+Intermediate worker evidence: primitive Werror3/3 and focused sanitizer6/6 passed;
+the integrated worker full191/191 passed before independent-review fixes and later
+parent HTTP changes. Parent startup/keyed-HTTP/operation-adapter focus3/3 passed
+before the new two-zone review regression. These are **not final merged results**.
+
+Independent review found three missed sequences: unrelated-zone edits left stale
+admission revision evidence, durably cancelled/aborted moisture work retained its
+pending latch, and repeated configuration edits could lose conservative moisture
+restrictions on restart. Fixes add full retained operation-ID lookup, global
+revision consistency, durable terminal reconciliation and conservative refusal of
+restriction-changing edits until coordinated persistence exists. The pending latch
+only clears after confirmed durable terminal evidence; failed appends hold it, and
+confirmed cancellation does not refund already-debited moisture buckets.
+
+Six new runtime regressions bring that executable to 92 cases. Three new store
+regressions cover evicted/unkeyed terminal lookup, suspended reads, corrupt/foreign
+records, I/O fencing, output preservation and validation-only policy callbacks.
+Actual launched HTTP also tests an unrelated zone edit before a live admission,
+matching revision 2 retry, rejection of a different concurrent client key, wrong-ID
+STOP isolation, accepted active STOP followed by terminal/model-PC-off readback,
+and post-SIGKILL original uncertain outcome without re-admission.
+
+**Final merged executed gates (2026-11-14):**
+
+| Gate | Command/context | Actual result |
+| --- | --- | --- |
+| Warnings-as-errors host | Build `/tmp/kilo/config-control-baseline`; full CTest `--output-on-failure --parallel 4` | **191/191 pass**: 75 unit, 10 integration, 102 scenario, four RTOS |
+| ASan+UBSan host | Build `/tmp/kilo/config-control-sanitize`; `ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest ... -E 'rtos_' --output-on-failure --parallel 4` | **187/187 pass**, no reported sanitizer diagnostics; RTOS excluded |
+| Firmware resource freshness | Reconfigure `/tmp/kilo/config-control-target` with unchanged absolute Arm toolchain, `MinSizeRel`, `pico2_w`; clean-first build; `cmake -DJSON_DIR=/tmp/kilo/config-control-target/firmware -P cmake/size_summary.cmake` | **4/4 pass**, reports remeasured against fresh ELFs |
+
+Fresh resource input identity:
+`34eecf969ea8cd224280c353e1af1a81bf8da303dfb384e6ba851c93bb583b46`.
+Reported flash/RAM bytes: PC 13480/3388; VC 11636/3340; PSU 8856/2828;
+CCU 329900/304044. These are the configured linked images, not a claim that the
+unfinished target HTTP/media/peripheral services or physical response are qualified.
+The clean build also emits the existing Pico SDK unused-parameter warning; no
+third-party warning suppression or source modification was introduced.
+
+Independent follow-up review confirmed all three corrections and found no further
+high/medium issue in that bounded scope. It independently reran runtime/store 2/2,
+not the full gates. Passing regressions/review never establish complete contracts.
+
+Remaining whole contracts include shared-tank reservation/terminal settlement,
+complete clean checkpoints and audited cold re-enable, bounded compaction, complete
+UI/protocol consumption and qualified worst-case synchronous-I/O timing. Cold old
+runs remain inhibited. No clean marker, destructive formatting or hardware change
+was introduced to bypass these gates.
+
+## 2026-11-14 Launched Shared-Owner Configuration and Recovery
+
+SYS-T-008/WC-F-001/WC-F-002 and SYS-T-009/FLS-T-013/FLS-T-014 now have a launched
+host milestone, not just portable primitives. Full requirement statuses remain
+planned for the applicable remaining contracts and target qualification.
+
+- Removed the simulator's independent watering runtime/fingerprint rebuild,
+  topology-derived plans, automatic arming and epoch-zero clock authority. One
+  borrowed `CcuRuntime` handles configuration, policy and correlated commands.
+- Added strict callback-only configuration HTTP with lossless wide values, CAS,
+  four-record pagination, read-only snapshots and explicit current/effective
+  revision/readiness. Unsupported legacy stores and raw actuation paths cannot
+  shadow the attached owner. STOP/close remain available; refused callbacks no
+  longer return success and watering responses exclude trailing NUL bytes.
+- Added explicit persistent/default/ephemeral startup and bounded synthetic
+  control profiles, stable paged-media objects, explicit all-absent provisioning,
+  outside-journal identity and conservative interrupted-run guards. Actual
+  discovered identity/address mapping supplies host-model identity/bus evidence;
+  a profile alone does not. Control clock timestamps use the same virtual HAL.
+- Startup preflights canonical names and inode aliases among compatibility
+  snapshots, both locks, SD, profile and control media. Actual control descriptors
+  require regular single-link identity/size checks and lifetime exclusive inode
+  locks. Cross-directory hardlinks/renames cannot create competing owners.
+- Actual HTTP testing exposed stale fixture pump/valve hints: `/control` now
+  projects actual PC output pins, not inferred queue/flow state. PC feedback is
+  still a simulator controller-core adapter, not physically wire-qualified status.
+- Interrupted-operation startup now attaches clock/configuration before operation
+  recovery queues isolation commands. This permits disarmed readback and safe
+  recovery rather than refusing configuration installation because recovery is busy.
+
+**Executed merged verification before the next operation batch:**
+`ctest --test-dir /tmp/kilo/config-control-baseline --output-on-failure --parallel 4`
+passed **190/190**: 74 unit, 10 integration, 102 scenario and four RTOS entries.
+Actual `test_host_owner_http` commits over HTTP, verifies CAS/no-op and bypass
+rejection, kills before any compatibility snapshot, recovers the effective
+configuration from durable bytes, explicitly arms and reaches actual PC output,
+then kills an active run and verifies disarmed/non-replayed recovery. It enables
+optional clock storage to cover attachment order. This is synthetic host evidence,
+not physical irrigation safety or target peripheral qualification.
+
+Independent review findings about namespace collisions, missing identity evidence,
+legacy manual dose, output projection and recovery order were fixed. Focused
+adapter tests passed 13 cases; host composition/inode tests passed 14 cases with
+Werror and ASan/UBSan. Full merged sanitizer/resource results must be rerun after
+the operation batch; earlier 186/182 counts below are historical results only.
+
+Remaining scope includes arbitrary legacy migration, complete typed product UI,
+structural policy epochs, audited clean/cold enable, durable policy recovery and
+compaction, fully correlated wire feedback, feasible target media/peripherals and
+physical qualification. See `plans/durable-operation-implementation-plan.md` for
+the next selected trio SYS-T-003/SYS-T-005/FLS-T-005. Its changes are in progress,
+not covered by the preceding 190-test binary run.
+
+## 2026-11-14 Configuration-to-Control Owner Slice (Verified Portable Milestone)
+
+Requirements: SYS-T-008, WC-F-001, WC-F-002 remain **planned**. This is a portable
+milestone, not complete production integration or hardware qualification.
+
+`CcuRuntime` now attaches the existing typed service with caller-owned recovery
+staging, region/alias validation, owner-thread CAS CRUD and diagnostic snapshots.
+Recovered entries install disarmed; runtime projection prepares before durable
+commit, and ambiguous commits fence automatic/manual admission. Safe edits retain
+policy history, no-ops and abort/suspension state. Unsafe active/queued/recovery
+or history-resetting structural edits are refused. Checked dose basis, explicit
+soil bindings and stable identity/revision propagate into requests.
+
+The service now shares the existing 36-destination logical bound. One PC with
+32 trunk VCs and three VC-less pyramid outlets recovers all 35 identities. Checked
+eight-plant binary pyramid groups use the existing byte-sized count; actual split
+and calibration remain commissioned evidence, not equal-distribution guarantees.
+Legacy lane/VC inputs now reject numeric narrowing overflow and inconsistent
+merged pressure bounds before mutation; this is not an ownership migration.
+
+| Executed intermediate verification | Actual result | Qualification |
+| --- | --- | --- |
+| `/tmp/kilo/config-control-baseline` merged host build/full CTest | 185/185 pass: 71 unit, 8 integration, 102 scenario, 4 RTOS entries | Before independent review fixes |
+| `/tmp/kilo/config-control-host` worker host suite | 185/185 pass | Portable slice only |
+| `/tmp/kilo/config-owner-sanitize` focused ASan+UBSan | 5/5 pass | Before review fixes |
+| `/tmp/kilo/config-validation-host` warnings-as-errors API focus | 4/4 pass: API JSON, API, persistence, config-fault targets | Four added atomic range tests; 12 JSON test cases |
+| `/tmp/kilo/config-control-sanitize` baseline ASan+UBSan | 181/181 pass, RTOS excluded | Baseline, not final changed-code evidence |
+| `/tmp/kilo/config-control-target` initial cross-build/resource gates | All four configured images pass | Baseline before final owner/group changes |
+| `python3 tools/requirements_status.py --check` | Existing linked dashboard reproduced | Generator retains requirement/GS/GP links and source-line anchors |
+
+Independent review found equal permit/deadline allowances prevented PC dispatch
+after positive setup time, and idle OFF-entry evaluation prevented later policy
+enable. Both are fixed: typed requests opt into shrinking their pre-dispatch permit
+to the remaining original deadline/window, without extending either or changing an
+already dispatched grant; legacy fixed permits remain unchanged. OFF entries only
+acquire history when an actual policy is evaluated. New regressions advance through
+VC acknowledgement to actual PC start, test VC-less and moisture/schedule paths,
+queue delays, deadline boundaries, grant immutability and same-owner OFF enabling.
+
+Final merged execution (after these fixes and persistence changes below):
+
+- `/tmp/kilo/config-control-baseline`: build then full CTest **186/186 pass**,
+  comprising 71 unit, 9 integration, 102 scenario and four RTOS entries.
+- `/tmp/kilo/config-control-sanitize`: Debug, C/C++
+  `-fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie` and executable
+  `-fsanitize=address,undefined -no-pie`; build then
+  `ctest --test-dir /tmp/kilo/config-control-sanitize -E 'rtos_' --output-on-failure
+  --no-tests=error --parallel 4`: **182/182 pass**, no reported sanitizer errors.
+- `/tmp/kilo/config-control-target`: `MinSizeRel`, existing Arm toolchain,
+  `pico2_w`; all four fresh size gates pass. Reported flash/RAM: CCU
+  325972/303548 B; PSU 8856/2828 B; PC 13480/3388 B; VC 11636/3340 B. Input hash
+  `d92c01eedcc3689e51f1b93022ed199cc7d548e13933929d65822308b339e64e`.
+  Static linked images still omit incomplete production-service integration;
+  these values are not complete-product or physical-qualification evidence.
+
+Remaining software gates: production HTTP/host/firmware owner routing, explicit
+legacy migration, history-preserving structural transitions, append-only journal
+maintenance, durable occurrence/budget recovery and feasible target media wiring.
+Stable commissioned bindings and capability validation remain explicit inputs;
+no physical identity/limits are invented. Existing mutable coordinator ports are
+trusted internal composition interfaces. Unrelated media wrappers cannot prove
+physical disjointness without stable media identity and validated partitioning.
+Physical meter/split accuracy, acquisition timing, actual media interruption,
+target stacks and latency remain separate evidence gates.
+
+## 2026-11-14 Host Persistence Adapter and Refusal Milestones
+
+Requirements: SYS-T-009, FLS-T-013 and FLS-T-014 remain **planned**. Concrete scope
+and full remaining gates are in `plans/host-persistence-implementation-plan.md`.
+
+- `file_media` distinguishes ENOENT from errors, rejects invalid/callback-backed
+  bindings, requires exact image size and a successful close before publishing
+  any bytes. SD uses the same adapter instead of maintaining weaker duplicate code.
+- Snapshot publication uses unique sibling temporary files and propagates write,
+  flush, file fsync/close, rename and required parent-directory open/fsync/close
+  failures. A post-rename error is ambiguous: new bytes can be visible despite
+  failure, and no rollback or physical durability is promised.
+- `test_file_media` uses test-executable-only linker wrapping, not production
+  fault endpoints. Its 17 cases cover both adapters, error boundaries, real reopened
+  bytes, temp cleanup, isolated paths and interleaved same-path publications.
+- WiFi credential updates stage candidates, sync/read back the inactive slot,
+  publish only on success and fence retries after ambiguous writes. Exhausted
+  counters cannot wrap. HTTP failures return 500 without publishing the candidate
+  or exposing secrets. Explicit snapshot save no longer mutates credential slots
+  after saving the backing image. These are RAM-media consistency guarantees,
+  not per-response process-crash durability.
+- Host startup refuses unreadable/corrupt/oversized existing state instead of
+  serving and later overwriting it with seeded defaults. A finite subprocess test
+  verifies empty, truncated, oversized and ENOTDIR inputs preserve rejected bytes
+  and never reach the listening state. Missing first-use images remain distinct.
+- Removed the misleading server comment that periodic five-second saves guarantee
+  acknowledgement durability. Production per-response owner/media routing remains
+  unfinished; settings are not declared durable merely because a snapshot exists.
+
+Adapter worker: warnings-as-errors focus **4/4 CTest / 39 Unity cases pass** before
+the parent's three new network cases; ASan+UBSan adapter **17/17 cases pass**.
+Parent startup/network focus **2/2 CTest pass**; full merged and sanitizer results
+are the 186/186 and 182/182 runs above. Existing host paged-media process-kill
+tests remain component evidence; product acknowledgement-to-kill recovery is not
+claimed. FLS-T-013 still requires production namespaces and complete media-profile
+coverage; FLS-T-014 still requires integrated journal reopen and product-boundary
+recovery; SYS-T-009 still requires actual acknowledged durable owner composition.
+
 ## 2026-11-07 GP-10 Durable Media Layout and Region Views
 ### Requirements: FLS-T-004, FLS-T-009
 

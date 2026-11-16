@@ -143,6 +143,9 @@ typedef struct {
     irr_msg_t msg;               /**< Request message. */
     irr_msg_type_t expected_type;/**< Expected response type. */
     uint32_t tag;                /**< Caller correlation tag. */
+    bool match_operation;       /**< Require status operation identity. */
+    uint64_t operation_id;      /**< Expected STATUS/PC_STATUS operation. */
+    irr_time_us queued_deadline_us; /**< Optional finite send-by instant; 0 disables. */
 } irr_bus_request_t;
 
 /** @brief Completed transaction report. */
@@ -216,6 +219,7 @@ typedef struct {
     uint32_t responses_wrong_source; /**< Wrong-source responses. */
     uint32_t responses_wrong_token;  /**< Wrong-token responses. */
     uint32_t responses_wrong_type;   /**< Wrong-type responses. */
+    uint32_t responses_wrong_operation; /**< Wrong command or operation. */
     uint32_t responses_early;        /**< Early responses. */
     uint32_t responses_unsolicited;  /**< Unsolicited responses. */
     uint32_t preempted;              /**< Preempted transactions. */

@@ -4,10 +4,16 @@ add_library(irr_host_static STATIC static_files.c)
 target_link_libraries(irr_host_static PUBLIC irr_host_net)
 irr_set_project_warnings(irr_host_static)
 
+add_library(irr_host_control STATIC control_owner.cpp)
+target_link_libraries(irr_host_control PUBLIC irr_wc_api irr_wc_ccu irr_hal_host_io)
+target_include_directories(irr_host_control PUBLIC "${CMAKE_SOURCE_DIR}")
+irr_set_project_warnings(irr_host_control)
+irr_maybe_warnings_as_errors(irr_host_control)
+
 add_executable(sim_wc_server
     sim_wc_server.cpp
 )
-target_link_libraries(sim_wc_server PRIVATE irr_wc_api irr_sim_api irr_host_net irr_host_static)
+target_link_libraries(sim_wc_server PRIVATE irr_wc_api irr_sim_api irr_host_net irr_host_static irr_host_control)
 irr_set_project_warnings(sim_wc_server)
 target_compile_definitions(sim_wc_server PRIVATE
     IRR_WEBUI_DIR="${IRR_WEBUI_DIST_DIR}"

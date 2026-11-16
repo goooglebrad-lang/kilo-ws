@@ -31,9 +31,9 @@ The WC shall execute bounded subdoses with a soak/minimum inter-dose delay and a
 All automatic, moisture, manual and hydraulic-test water draws shall use one tank ledger, and irrigation draws shall additionally share a per-zone rolling 24-hour cap and minimum interval, with an optional civil-day cap only where stricter. The WC shall reserve before actuation, reconcile measured use, retain conservative reservations for uncertain delivery, and never let an ordinary manual command bypass hard caps.
 
 - **Origin:** GR-13
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-15
 - **Trace:** GR-13 · F31 · F37
-- **Verify:** GS-12/GS-21
+- **Verify:** GS-12/GS-21; test_budget · test_operation_store · test_ccu_runtime · test_host_owner_http (verified V5 shared normal-irrigation reservation/settlement, caps and intervals; wet maintenance/test integration and full qualification pending; docs/implementing.md)
 - **Task:** GP-12
 - **Evidence:** —
 - **Deprecated by:** —
@@ -43,9 +43,9 @@ All automatic, moisture, manual and hydraulic-test water draws shall use one tan
 One tank model shall use level/geometry where valid and a conservative metered ledger otherwise, tracking capacity, usable reserve, refill/reconcile events, uncertainty and available-to-reserve amount. Refill shall be confirmed measured or entered inventory rather than a reset of lifetime consumption, and the tank shall not default to full on reboot.
 
 - **Origin:** GR-21
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-15
 - **Trace:** GR-21 · F37
-- **Verify:** GS-21
+- **Verify:** GS-21; test_budget · test_operation_store · test_host_control_owner · test_host_owner_http (verified explicit initial inventory, protected reserve, unknown fence and no-refill reopen; level/geometry qualification and measured refill/reconciliation pending; docs/implementing.md)
 - **Task:** GP-12
 - **Evidence:** —
 - **Deprecated by:** —
@@ -192,4 +192,82 @@ The WC shall implement a bounded provisioning state machine (`NO_WIFI`/`CONNECTI
 - **Verify:** test_provisioning
 - **Task:** —
 - **Evidence:** test_provisioning · S39
+- **Deprecated by:** —
+
+## Source Expansion (2026-11-14)
+
+Source obligations are distinguished from proposed refinements in Origin/Trace.
+All additions are planned; refined policies remain unapproved until resolved in
+[design-context.md](design-context.md) and [the decision register](../DECISIONS.md).
+
+### WC-T-017 — CCU and PSU responsibility boundary  [priority: M · status: planned] {NEW:2026-11-14}
+
+The WC shall preserve separate CCU and PSU firmware on the fixed Pico 2 W and STM32G030K6. CCU shall own topology, policy, the RS-485 master, service interfaces and history; PSU shall own local power observations, rail outputs, battery-temperature acquisition and protection. The dedicated UART shall carry bounded commands/results and timestamped-quality observations; RS-485 loss shall not be mistaken for PSU-link loss. A CCU command shall not override an active PSU protection.
+
+- **Origin:** input_documents/wc.md §§1-2,5; architectural refinement
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** WC-T-005 · WC-T-015 · plans/irrigation-system-plan.md §§3-4.1.2
+- **Verify:** Planned component contract tests: independent resets/link cuts, stale replies and protection-versus-enable conflict; no cross-link state confusion.
+- **Task:** GP-31/GP-34
+- **Evidence:** —
+- **Deprecated by:** —
+
+### WC-T-018 — Fixed peripheral capability qualification  [priority: M · status: planned] {NEW:2026-11-14}
+
+The WC shall bind only verified existing interfaces: CCU UART0 PSU, UART1 RS-485, PCF8575 buttons/buzzer/debug LEDs/peripheral power, shared SPI SD/W25Q16, display and I2C environmental sensors; PSU ADC/power switches, UART and 2-5 DS18B20 devices. Drivers shall reject unavailable/conflicting pin assignments and disclose unavailable functions. No reserved pin, extra sensor, changed wiring or substituted MCU shall be assumed to resolve a source discrepancy.
+
+- **Origin:** input_documents/wc.md §§2,4; fixed-hardware constraint
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** docs/capability-matrix.md · docs/blocked-features.md · design-context.md WC-C01/WC-C02
+- **Verify:** Planned pin/peripheral ledger review plus target compile; gate display orientation, PSU timer conflicts and unmapped CCU supply control until schematic evidence exists.
+- **Task:** GP-01/GP-34
+- **Evidence:** —
+- **Deprecated by:** —
+
+### WC-T-019 — Power acquisition validity and protection parameters  [priority: M · status: planned] {NEW:2026-11-14}
+
+PSU measurements shall carry channel identity, scaled units, calibration revision, acquisition age and validity. Protection evaluation shall use commissioned trip/recovery limits, persistence/hysteresis, sample freshness and maximum reaction time. Reference/ADC invalidity shall invalidate dependent measurements rather than certify healthy power. Loss of a required temperature probe shall be distinguishable from a measured overtemperature. Thresholds, battery topology and load-shedding order remain unresolved engineering inputs, not guessed defaults.
+
+- **Origin:** input_documents/wc.md §2; proposed protection refinement
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** WC-T-005 · WC-T-006 · CP-11/CP-12/CP-13
+- **Verify:** Planned boundary tests at warning/trip/recovery limits, stale ADC and 1-Wire CRC/missing-device faults; measured target reaction <= approved CP-11/CP-12 bounds.
+- **Task:** GP-31/GP-34
+- **Evidence:** —
+- **Deprecated by:** —
+
+### WC-T-020 — Independent rail control and restart discipline  [priority: M · status: planned] {NEW:2026-11-14}
+
+The PSU shall maintain independent requested/effective/fault state for PWR1 and PWR2, sequence verified battery-enable signals together where required, and expose refusal causes. Emergency power withdrawal shall not wait for CCU acknowledgement. Recovery from a rail fault shall require a defined requalification and retry budget, shall not continuously power-cycle downstream devices, and shall invalidate pre-reset sessions before renewed actuation. Actual output-voltage evidence shall not be fabricated where only current or command state is accessible.
+
+- **Origin:** input_documents/wc.md §2; proposed restart policy pending approval
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** WC-T-005 · WC-T-015 · CP-12 · design-context.md WC-P01
+- **Verify:** Planned acceptance: overload one rail while the other remains within limits; failed enable and repeated heartbeat loss cannot create unbounded restart cycles. Exact delays/retries require CP-12 approval.
+- **Task:** GP-31
+- **Evidence:** —
+- **Deprecated by:** —
+
+### WC-T-021 — Acquisition and media isolation from control  [priority: M · status: planned] {NEW:2026-11-14}
+
+The CCU shall bound I2C/SPI/UART queues and shared-SPI ownership, use explicit SD/NOR chip selection and initialization rates supported by the existing media, and separate slow display/history/network work from control deadlines. Peripheral-power transitions shall invalidate pending samples/media operations and require reinitialization before reuse. An SD timeout, stuck I2C bus or display refresh shall not prevent PC STOP dispatch or independent PSU protection.
+
+- **Origin:** input_documents/wc.md §§2,4; proposed execution refinement
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** WC-T-010 · WC-T-018 · CP-11/CP-18
+- **Verify:** Planned stress tests: SD busy, NOR write, display refresh and maximum telemetry concurrently; bounded queue rejection and STOP service within approved timing budget.
+- **Task:** GP-19/GP-34
+- **Evidence:** —
+- **Deprecated by:** —
+
+### WC-T-022 — Retention and essential-state partition budget  [priority: M · status: planned] {NEW:2026-11-14}
+
+The CCU shall define exact versioned media regions for essential configuration/operation recovery and optional telemetry/events on the fixed W25Q16 and 16 GB SD. The full-inventory budget shall include each series' cadence, encoded bytes, index/checkpoint overhead, faults/events and wrap policy. Optional-ring eviction shall never erase active reservations, authority/operation fences or device calibration. Capacity or media failure shall yield explicit degradation, not fabricated persistence completion or an assumed full tank.
+
+- **Origin:** input_documents/wc.md §§2-3; proposed partition refinement
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** WC-F-012 · WC-T-012 · CP-16 · docs/STORAGE.md
+- **Verify:** Planned exact-size ledger and full-profile retention test; interrupt each publication/compaction boundary and recover the previous valid essential generation.
+- **Task:** GP-09/GP-10/GP-11
+- **Evidence:** —
 - **Deprecated by:** —

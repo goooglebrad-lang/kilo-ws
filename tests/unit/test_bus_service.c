@@ -1028,6 +1028,83 @@ static void test_defaults_and_config_clamps(void)
     TEST_ASSERT_TRUE(irr_bus_service_idle(&service));
 }
 
+static void inject_message(const irr_msg_t *msg)
+{
+    irr_link_frame_t frame = {0};
+    frame.dst = master.addr;
+    frame.src = DEV_ADDR;
+    frame.session = service.active.token_session;
+    frame.seq = service.active.token_seq;
+    size_t len = 0, raw_len = 0;
+    uint8_t raw[IRR_LINK_FRAME_MAX];
+    TEST_ASSERT_EQUAL(IRR_CODEC_OK,
+        irr_msg_pack(msg, frame.payload, sizeof(frame.payload), &len));
+    frame.payload_len = (uint8_t)len;
+    TEST_ASSERT_EQUAL(IRR_LINK_OK,
+        irr_link_frame_pack(&frame, raw, sizeof(raw), &raw_len));
+    inject_raw(raw, raw_len);
+}
+
+static void test_status_operation_correlation_for_both_node_roles(void)
+{
+    for (unsigned role = 0; role < 2; ++role) {
+        setUp();
+        irr_bus_request_t request = {0};
+        request.dst = DEV_ADDR;
+        request.cls = IRR_BUS_CLASS_POLL;
+        request.msg.type = role ? IRR_MSG_PC_STATUS : IRR_MSG_STATUS;
+        request.expected_type = role ? IRR_MSG_PC_STATUS_ACK : IRR_MSG_STATUS_ACK;
+        request.match_operation = true;
+        request.operation_id = 42;
+        TEST_ASSERT_EQUAL(IRR_BUS_SUBMIT_OK, irr_bus_service_submit(&service, &request));
+        irr_bus_completion_t out;
+        (void)irr_bus_service_step(&service, 0, &out);
+        complete_tx();
+        (void)irr_bus_service_step(&service, 1, &out);
+        irr_msg_t response = {0};
+        response.type = request.expected_type;
+        if (role) response.u.pc_status_ack.operation_id = 41;
+        else response.u.status_ack.operation_id = 41;
+        inject_message(&response);
+        TEST_ASSERT_EQUAL(IRR_BUS_EVENT_NONE, deliver(200, &out));
+        TEST_ASSERT_EQUAL_UINT32(1, service.responses_wrong_operation);
+        if (role) response.u.pc_status_ack.operation_id = 42;
+        else response.u.status_ack.operation_id = 42;
+        inject_message(&response);
+        TEST_ASSERT_EQUAL(IRR_BUS_EVENT_COMPLETE, deliver(201, &out));
+    }
+}
+
+static void test_command_result_requires_command_and_scoped_operation(void)
+{
+    irr_bus_request_t request = {0};
+    request.dst = DEV_ADDR;
+    request.cls = IRR_BUS_CLASS_CONTROL;
+    request.msg.type = IRR_MSG_VC_RENEW;
+    request.msg.u.vc_renew.operation_id = 42;
+    request.expected_type = IRR_MSG_COMMAND_RESULT;
+    TEST_ASSERT_EQUAL(IRR_BUS_SUBMIT_OK, irr_bus_service_submit(&service, &request));
+    irr_bus_completion_t out;
+    (void)irr_bus_service_step(&service, 0, &out);
+    complete_tx();
+    (void)irr_bus_service_step(&service, 1, &out);
+    irr_msg_t response = { .type = IRR_MSG_COMMAND_RESULT };
+    response.u.command_result.command = IRR_MSG_CLOSE;
+    response.u.command_result.operation_id = 42;
+    inject_message(&response);
+    TEST_ASSERT_EQUAL(IRR_BUS_EVENT_NONE, deliver(200, &out));
+    response.u.command_result.command = IRR_MSG_VC_RENEW;
+    response.u.command_result.operation_id = 41;
+    inject_message(&response);
+    TEST_ASSERT_EQUAL(IRR_BUS_EVENT_NONE, deliver(201, &out));
+    response.u.command_result.operation_id = 42;
+    response.u.command_result.result = IRR_COMMAND_RESULT_DUPLICATE;
+    inject_message(&response);
+    TEST_ASSERT_EQUAL(IRR_BUS_EVENT_COMPLETE, deliver(202, &out));
+    TEST_ASSERT_EQUAL(IRR_COMMAND_RESULT_DUPLICATE, out.response.u.command_result.result);
+    TEST_ASSERT_EQUAL_UINT32(2, service.responses_wrong_operation);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1053,5 +1130,7 @@ int main(void)
     RUN_TEST(test_queue_is_bounded_and_safety_purges_ordinary);
     RUN_TEST(test_invalid_addresses_and_request_validation);
     RUN_TEST(test_defaults_and_config_clamps);
+    RUN_TEST(test_status_operation_correlation_for_both_node_roles);
+    RUN_TEST(test_command_result_requires_command_and_scoped_operation);
     return UNITY_END();
 }

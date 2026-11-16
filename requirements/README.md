@@ -26,7 +26,38 @@ Supporting indexes:
 - [CHANGELOG.md](CHANGELOG.md) — append-only delta feed (date · ID · kind · note).
 - [STATUS.md](STATUS.md) — regenerated flat index (`ID | status | changed |
   verify | task`); the agent-facing backlog dashboard.
+- [LEGACY-REFERENCES.md](LEGACY-REFERENCES.md) — `GS-*` acceptance-scenario text
+  and `GP-*` task headings for the legacy IDs still cited by `STATUS.md` and
+  requirement blocks.
 - `input_documents/` — the original specification sources, unchanged.
+
+Regenerate the dashboard with `python3 tools/requirements_status.py` from the
+workspace root; use `--check` to detect stale metadata or source-line links. The
+generator preserves clickable requirement, GS scenario and GP task references.
+
+## Architecture Handoff (2026-11-14)
+
+Start with [system/architecture-handoff.md](system/architecture-handoff.md) for
+scope, user goals, immutable hardware, decomposition, ownership/interface
+contracts, state transitions and engineering qualification gates.
+
+- [SOURCE-COVERAGE.md](SOURCE-COVERAGE.md): source intent to requirement families, with documentation/plan inventory and evidence labels.
+- [DECISIONS.md](DECISIONS.md): contradictions, proposed resolutions, unresolved preferences and analogue rationale. Unselected options are not approved policy.
+- [system/acceptance.md](system/acceptance.md): specified end-to-end acceptance cases SA-01..SA-14, not executed tests.
+- [system/fault-matrix.md](system/fault-matrix.md): fault scope, required response, recovery and operator evidence.
+- [analogues/research-brief.md](analogues/research-brief.md): delegated research objectives and evidence method.
+- [analogues/verified-analogues.md](analogues/verified-analogues.md): OpenSprinkler, ESPHome sprinkler and SIP operating principles.
+- [analogues/comparison-and-applicability.md](analogues/comparison-and-applicability.md): comparisons, project-gap answers and candidate tests; exact URLs in [sources.md](analogues/sources.md).
+- Subsystem `design-context.md` documents: further decomposition, source conflicts, interfaces and acceptance detail alongside stable-ID requirements.
+- [webui/screen-specification.md](webui/screen-specification.md): product windows W00-W23, local display views L00-L08, element contracts, interaction scenarios and planned browser/local-UI acceptance.
+- [sim/test-ui.md](sim/test-ui.md): separate simulator workbench sketches, element behavior and interaction scenarios.
+
+The 2026-11-14 expansion is requirements/design work only. `planned` means
+specified, not built; existing component evidence does not establish complete
+product qualification. Hardware uncertainty must be resolved by confirming the
+existing installation, never by adding or replacing hardware. Normative blocks
+state required outcomes; explicitly labelled proposals and engineering parameters
+remain unresolved until their decision/measurement gates are closed.
 
 ## Numbering scheme
 

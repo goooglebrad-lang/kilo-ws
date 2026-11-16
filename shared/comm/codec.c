@@ -101,14 +101,21 @@ size_t irr_msg_payload_size(irr_msg_type_t type)
     case IRR_MSG_TELEMETRY:
         return 4 + 4 + 4 + 8 + 1; /* device_id, value, scale, timestamp, quality */
     case IRR_MSG_HELLO:
-    case IRR_MSG_OPEN:
-    case IRR_MSG_CLOSE:
     case IRR_MSG_STATUS:
+    case IRR_MSG_STOP_ALL:
         return 0;
+    case IRR_MSG_OPEN:
+        return 24; /* operation_id + lease_us + max_total_us */
+    case IRR_MSG_CLOSE:
+        return 8;
+    case IRR_MSG_VC_RENEW:
+        return 16;
+    case IRR_MSG_COMMAND_RESULT:
+        return 10;
     case IRR_MSG_HELLO_ACK:
         return 4 + 1; /* serial + role */
     case IRR_MSG_STATUS_ACK:
-        return 1; /* open */
+        return 13; /* id + electrical state + fault + lease + open + validity */
     case IRR_MSG_PC_START:
         return 8 + 1 + 8 + 4 + 4; /* operation_id + valve + volume + timeout + permit */
     case IRR_MSG_PC_STOP:
@@ -155,17 +162,39 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
         put_u8(p + 20, msg->u.telemetry.quality);
         return 21;
     case IRR_MSG_HELLO:
-    case IRR_MSG_OPEN:
-    case IRR_MSG_CLOSE:
     case IRR_MSG_STATUS:
+    case IRR_MSG_STOP_ALL:
         return 0;
+    case IRR_MSG_OPEN:
+        put_u64(p, msg->u.vc_open.operation_id);
+        put_u64(p + 8, msg->u.vc_open.lease_us);
+        put_u64(p + 16, msg->u.vc_open.max_total_us);
+        return 24;
+    case IRR_MSG_CLOSE:
+        put_u64(p, msg->u.vc_close.operation_id);
+        return 8;
+    case IRR_MSG_VC_RENEW:
+        put_u64(p, msg->u.vc_renew.operation_id);
+        put_u32(p + 8, msg->u.vc_renew.renewal_seq);
+        put_u32(p + 12, msg->u.vc_renew.permit_ms);
+        return 16;
+    case IRR_MSG_COMMAND_RESULT:
+        put_u8(p, msg->u.command_result.command);
+        put_u64(p + 1, msg->u.command_result.operation_id);
+        put_u8(p + 9, msg->u.command_result.result);
+        return 10;
     case IRR_MSG_HELLO_ACK:
         put_u32(p, msg->u.hello_ack.serial);
         put_u8(p + 4, msg->u.hello_ack.role);
         return 5;
     case IRR_MSG_STATUS_ACK:
-        put_u8(p, msg->u.status_ack.open ? 1u : 0u);
-        return 1;
+        put_u64(p, msg->u.status_ack.operation_id);
+        put_u8(p + 8, msg->u.status_ack.electrical_state);
+        put_u8(p + 9, msg->u.status_ack.fault);
+        put_u8(p + 10, msg->u.status_ack.lease_active ? 1u : 0u);
+        put_u8(p + 11, msg->u.status_ack.open ? 1u : 0u);
+        put_u8(p + 12, msg->u.status_ack.position_validity);
+        return 13;
     case IRR_MSG_PC_START:
         put_u64(p, msg->u.pc_start.operation_id);
         put_u8(p + 8, msg->u.pc_start.valve_index);
@@ -202,12 +231,41 @@ static size_t encode_payload(const irr_msg_t *msg, uint8_t *p)
     }
 }
 
+static bool valid_command_result(const irr_msg_command_result_t *result)
+{
+    switch (result->command) {
+    case IRR_MSG_OPEN:
+    case IRR_MSG_CLOSE:
+    case IRR_MSG_VC_RENEW:
+    case IRR_MSG_PC_START:
+    case IRR_MSG_PC_STOP:
+    case IRR_MSG_PC_RENEW:
+    case IRR_MSG_STOP_ALL:
+        return result->result <= IRR_COMMAND_RESULT_FAULT;
+    default:
+        return false;
+    }
+}
+
+/* Wire bounds are independent of controller headers. */
+static bool valid_vc_status(const irr_msg_status_ack_t *status)
+{
+    return status->electrical_state <= 5u && status->fault <= 3u &&
+           status->position_validity <= IRR_VALIDITY_UNKNOWN;
+}
+
 /** @brief Encode a message into a buffer with header and CRC-24. */
 irr_codec_status_t irr_msg_pack(const irr_msg_t *msg, uint8_t *buf,
                                 size_t buf_size, size_t *out_len)
 {
     if (msg->type >= IRR_MSG_COUNT) {
         return IRR_CODEC_ERR_UNKNOWN_TYPE;
+    }
+    if ((msg->type == IRR_MSG_COMMAND_RESULT &&
+         !valid_command_result(&msg->u.command_result)) ||
+        (msg->type == IRR_MSG_STATUS_ACK &&
+         !valid_vc_status(&msg->u.status_ack))) {
+        return IRR_CODEC_ERR_INVALID;
     }
 
     size_t total = irr_msg_packed_size(msg->type);
@@ -253,17 +311,44 @@ static irr_codec_status_t decode_payload(irr_msg_t *msg, const uint8_t *p)
         msg->u.telemetry.quality = get_u8(p + 20);
         return IRR_CODEC_OK;
     case IRR_MSG_HELLO:
-    case IRR_MSG_OPEN:
-    case IRR_MSG_CLOSE:
     case IRR_MSG_STATUS:
+    case IRR_MSG_STOP_ALL:
         return IRR_CODEC_OK;
+    case IRR_MSG_OPEN:
+        msg->u.vc_open.operation_id = get_u64(p);
+        msg->u.vc_open.lease_us = get_u64(p + 8);
+        msg->u.vc_open.max_total_us = get_u64(p + 16);
+        return IRR_CODEC_OK;
+    case IRR_MSG_CLOSE:
+        msg->u.vc_close.operation_id = get_u64(p);
+        return IRR_CODEC_OK;
+    case IRR_MSG_VC_RENEW:
+        msg->u.vc_renew.operation_id = get_u64(p);
+        msg->u.vc_renew.renewal_seq = get_u32(p + 8);
+        msg->u.vc_renew.permit_ms = get_u32(p + 12);
+        return IRR_CODEC_OK;
+    case IRR_MSG_COMMAND_RESULT:
+        msg->u.command_result.command = get_u8(p);
+        msg->u.command_result.operation_id = get_u64(p + 1);
+        msg->u.command_result.result = get_u8(p + 9);
+        return valid_command_result(&msg->u.command_result) ?
+            IRR_CODEC_OK : IRR_CODEC_ERR_INVALID;
     case IRR_MSG_HELLO_ACK:
         msg->u.hello_ack.serial = get_u32(p);
         msg->u.hello_ack.role = get_u8(p + 4);
         return IRR_CODEC_OK;
     case IRR_MSG_STATUS_ACK:
-        msg->u.status_ack.open = get_u8(p) != 0u;
-        return IRR_CODEC_OK;
+        if (p[10] > 1u || p[11] > 1u) {
+            return IRR_CODEC_ERR_INVALID;
+        }
+        msg->u.status_ack.operation_id = get_u64(p);
+        msg->u.status_ack.electrical_state = get_u8(p + 8);
+        msg->u.status_ack.fault = get_u8(p + 9);
+        msg->u.status_ack.lease_active = get_u8(p + 10) != 0u;
+        msg->u.status_ack.open = get_u8(p + 11) != 0u;
+        msg->u.status_ack.position_validity = get_u8(p + 12);
+        return valid_vc_status(&msg->u.status_ack) ?
+            IRR_CODEC_OK : IRR_CODEC_ERR_INVALID;
     case IRR_MSG_PC_START:
         msg->u.pc_start.operation_id = get_u64(p);
         msg->u.pc_start.valve_index = get_u8(p + 8);

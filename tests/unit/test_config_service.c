@@ -1,4 +1,4 @@
-// Requirements: FLS-T-009
+// Requirements: FLS-T-009, SYS-T-008, WC-F-001
 #include <string.h>
 #include "unity.h"
 #include "shared/data/config_service.h"
@@ -238,14 +238,14 @@ static void test_capacity_full_and_exhaustion(void)
         z.id = 0; z.pc_serial = 100u + i; create(&z);
     }
     uint64_t id = 9, rev = 9; z.id = 0;
-    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_CAPACITY, irr_config_service_upsert(&service, &z, 32, &id, &rev));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_CAPACITY, irr_config_service_upsert(&service, &z, IRR_CONFIG_SERVICE_MAX_ZONES, &id, &rev));
     TEST_ASSERT_EQUAL_UINT64(9, id); TEST_ASSERT_EQUAL_UINT64(9, rev);
-    init(); recover(); TEST_ASSERT_EQUAL_UINT32(32, service.snapshot.count);
+    init(); recover(); TEST_ASSERT_EQUAL_UINT32(IRR_CONFIG_SERVICE_MAX_ZONES, service.snapshot.count);
     service.snapshot.revision = UINT64_MAX - 1u;
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_EXHAUSTED, irr_config_service_delete(&service, 1, UINT64_MAX - 1u, &rev));
-    service.snapshot.revision = 32; service.snapshot.highwater = UINT64_MAX - 1u;
-    service.snapshot.count = 31;
-    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_EXHAUSTED, irr_config_service_upsert(&service, &z, 32, &id, &rev));
+    service.snapshot.revision = IRR_CONFIG_SERVICE_MAX_ZONES; service.snapshot.highwater = UINT64_MAX - 1u;
+    service.snapshot.count = IRR_CONFIG_SERVICE_MAX_ZONES - 1u;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_EXHAUSTED, irr_config_service_upsert(&service, &z, IRR_CONFIG_SERVICE_MAX_ZONES, &id, &rev));
     setUp(); irr_config_service_init(&service, &media, 0, RECORD, validate, prepare, NULL); recover();
     create(&z); z.dose_ul = 11; unsigned p = prepares;
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_FULL, irr_config_service_upsert(&service, &z, 1, &id, &rev));
@@ -343,9 +343,162 @@ static void test_four_plant_zone_and_per_plant_volume_are_not_conflated(void)
     TEST_ASSERT_EQUAL_UINT64(2, service.snapshot.revision);
 }
 
+static void test_maximum_vcs_and_remaining_pyramid_outlets_survive_recovery(void)
+{
+    recover();
+    irr_config_zone_t z = zone();
+    z.network = IRR_NETWORK_TRUNK;
+    z.plant_count = 1;
+    for (unsigned i = 0; i < 32; ++i) {
+        z.id = 0;
+        z.vc_serial = 100u + i;
+        z.soil_serial = z.vc_serial;
+        TEST_ASSERT_EQUAL_UINT64(i + 1u, create(&z));
+    }
+    z.network = IRR_NETWORK_PYRAMID;
+    z.vc_serial = 0;
+    z.policy = IRR_CONFIG_SCHEDULE;
+    z.soil_serial = 0;
+    z.plant_count = 4;
+    for (uint8_t outlet = 1; outlet < 4; ++outlet) {
+        z.id = 0;
+        z.outlet = outlet;
+        TEST_ASSERT_EQUAL_UINT64(32u + outlet, create(&z));
+    }
+    TEST_ASSERT_EQUAL_UINT32(35, service.snapshot.count);
+    init();
+    recover();
+    TEST_ASSERT_EQUAL_UINT32(35, service.snapshot.count);
+    TEST_ASSERT_EQUAL_UINT64(35, service.snapshot.revision);
+    TEST_ASSERT_FALSE(service.snapshot.armed);
+    for (unsigned i = 0; i < 35; ++i) {
+        const irr_config_zone_t *saved = &service.snapshot.zones[i];
+        TEST_ASSERT_EQUAL_UINT64(i + 1u, saved->id);
+        TEST_ASSERT_EQUAL_UINT32(1, saved->pc_serial);
+        TEST_ASSERT_EQUAL_UINT32(i < 32 ? 100u + i : 0, saved->vc_serial);
+        TEST_ASSERT_EQUAL_UINT8(i < 32 ? 0 : i - 31u, saved->outlet);
+        TEST_ASSERT_EQUAL_INT(i < 32 ? IRR_NETWORK_TRUNK : IRR_NETWORK_PYRAMID,
+                              saved->network);
+    }
+}
+
+static void test_eight_plant_pyramid_basis_and_overflow(void)
+{
+    recover();
+    irr_config_zone_t z = zone();
+    z.plant_count = 8;
+    create(&z);
+    TEST_ASSERT_EQUAL_UINT64(80, service.snapshot.zones[0].moisture.dose_ul);
+    uint64_t id = 0, rev = 0;
+    z.basis = IRR_CONFIG_PER_ZONE;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        irr_config_service_upsert(&service, &z, 1, &id, &rev));
+    TEST_ASSERT_EQUAL_UINT64(10, service.snapshot.zones[0].moisture.dose_ul);
+    init();
+    recover();
+    TEST_ASSERT_EQUAL_UINT8(8, service.snapshot.zones[0].plant_count);
+    TEST_ASSERT_EQUAL_UINT64(10, service.snapshot.zones[0].moisture.dose_ul);
+    z.basis = IRR_CONFIG_PER_PLANT;
+    z.dose_ul = UINT64_MAX / 8u + 1u;
+    z.volume_limit_ul = UINT64_MAX - 1u;
+    uint32_t head = service.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+        irr_config_service_upsert(&service, &z, 2, &id, &rev));
+    TEST_ASSERT_EQUAL_UINT32(head, service.journal.head);
+    TEST_ASSERT_EQUAL_UINT64(2, service.snapshot.revision);
+}
+
+static void test_canonical_digest_ignores_order_and_unused_fields_without_io(void)
+{
+    recover();
+    irr_config_zone_t a = zone(); create(&a);
+    irr_config_zone_t b = zone(); b.outlet = 1; create(&b);
+    irr_config_snapshot_t snapshot = service.snapshot;
+    uint8_t expected[32], actual[32], original[sizeof(bytes)];
+    memcpy(original, bytes, sizeof(original));
+    unsigned old_prepares = prepares, old_validations = validations;
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&snapshot, expected));
+    irr_config_zone_t swap = snapshot.zones[0];
+    snapshot.zones[0] = snapshot.zones[1]; snapshot.zones[1] = swap;
+    snapshot.zones[0].recurrence.n_days = 123; // unused for DAILY
+    snapshot.zones[0].moisture.dose_ul = 999; // derived, not authoritative input
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&snapshot, actual));
+    TEST_ASSERT_EQUAL_MEMORY(expected, actual, sizeof(actual));
+    TEST_ASSERT_EQUAL_MEMORY(original, bytes, sizeof(bytes));
+    TEST_ASSERT_EQUAL_UINT(old_prepares, prepares);
+    TEST_ASSERT_EQUAL_UINT(old_validations, validations);
+    ++snapshot.revision;
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&snapshot, actual));
+    TEST_ASSERT_TRUE(memcmp(expected, actual, sizeof(actual)) != 0);
+    snapshot = service.snapshot; ++snapshot.highwater;
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&snapshot, actual));
+    TEST_ASSERT_TRUE(memcmp(expected, actual, sizeof(actual)) != 0);
+    snapshot = service.snapshot; ++snapshot.zones[0].dose_ul;
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&snapshot, actual));
+    TEST_ASSERT_TRUE(memcmp(expected, actual, sizeof(actual)) != 0);
+    init(); recover();
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&service.snapshot, actual));
+    TEST_ASSERT_EQUAL_MEMORY(expected, actual, sizeof(actual));
+}
+
+static void test_canonical_digest_rejects_invalid_authority_without_output_change(void)
+{
+    recover(); irr_config_zone_t z = zone(); create(&z);
+    uint8_t out[32], before[32];
+    memset(before, 0xa5, sizeof(before));
+    for (unsigned bad = 0; bad < 8; ++bad) {
+        irr_config_snapshot_t snapshot = service.snapshot;
+        switch (bad) {
+        case 0: snapshot.ready = false; break;
+        case 1: snapshot.valid = false; break;
+        case 2: snapshot.count = IRR_CONFIG_SERVICE_MAX_ZONES + 1u; break;
+        case 3: snapshot.highwater = 0; break;
+        case 4: snapshot.revision = UINT64_MAX; break;
+        case 5: snapshot.zones[0].dose_ul = UINT64_MAX; break;
+        case 6: snapshot.count = 2; snapshot.zones[1] = snapshot.zones[0]; break;
+        default: snapshot.highwater = UINT64_MAX; break;
+        }
+        memcpy(out, before, sizeof(out));
+        TEST_ASSERT_FALSE(irr_config_snapshot_digest(&snapshot, out));
+        TEST_ASSERT_EQUAL_MEMORY(before, out, sizeof(out));
+    }
+    TEST_ASSERT_FALSE(irr_config_snapshot_digest(NULL, out));
+    TEST_ASSERT_FALSE(irr_config_snapshot_digest(&service.snapshot, NULL));
+}
+
+static void test_checkpoint_digest_binds_qualification_and_preserves_failures(void)
+{
+    recover(); irr_config_zone_t z = zone(); create(&z);
+    uint8_t qualification[32] = {1}, expected[32], actual[32], config[32];
+    TEST_ASSERT_TRUE(irr_config_checkpoint_digest(&service.snapshot, qualification, expected));
+    TEST_ASSERT_TRUE(irr_config_snapshot_digest(&service.snapshot, config));
+    TEST_ASSERT_TRUE(memcmp(config, expected, sizeof(config)) != 0);
+    qualification[0] = 2;
+    TEST_ASSERT_TRUE(irr_config_checkpoint_digest(&service.snapshot, qualification, actual));
+    TEST_ASSERT_TRUE(memcmp(actual, expected, sizeof(actual)) != 0);
+    qualification[0] = 1;
+    TEST_ASSERT_TRUE(irr_config_checkpoint_digest(&service.snapshot, qualification, actual));
+    TEST_ASSERT_EQUAL_MEMORY(expected, actual, sizeof(actual));
+    memset(qualification, 0, sizeof(qualification));
+    memset(actual, 0xa5, sizeof(actual));
+    uint8_t before[32]; memcpy(before, actual, sizeof(before));
+    TEST_ASSERT_FALSE(irr_config_checkpoint_digest(&service.snapshot, qualification, actual));
+    TEST_ASSERT_EQUAL_MEMORY(before, actual, sizeof(actual));
+    qualification[0] = 1;
+    TEST_ASSERT_FALSE(irr_config_checkpoint_digest(NULL, qualification, actual));
+    TEST_ASSERT_FALSE(irr_config_checkpoint_digest(&service.snapshot, NULL, actual));
+    TEST_ASSERT_FALSE(irr_config_checkpoint_digest(&service.snapshot, qualification, NULL));
+    service.snapshot.ready = false;
+    TEST_ASSERT_FALSE(irr_config_checkpoint_digest(&service.snapshot, qualification, actual));
+    TEST_ASSERT_EQUAL_MEMORY(before, actual, sizeof(actual));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_checkpoint_digest_binds_qualification_and_preserves_failures);
+    RUN_TEST(test_canonical_digest_ignores_order_and_unused_fields_without_io);
+    RUN_TEST(test_canonical_digest_rejects_invalid_authority_without_output_change);
     RUN_TEST(test_cas_noop_and_restart);
     RUN_TEST(test_validation_and_busy);
     RUN_TEST(test_all_torn_positions);
@@ -359,5 +512,7 @@ int main(void)
     RUN_TEST(test_binding_conflicts_reject_before_prepare_or_write);
     RUN_TEST(test_complete_selected_fields_round_trip_and_staging_alias_rejection);
     RUN_TEST(test_four_plant_zone_and_per_plant_volume_are_not_conflated);
+    RUN_TEST(test_maximum_vcs_and_remaining_pyramid_outlets_survive_recovery);
+    RUN_TEST(test_eight_plant_pyramid_basis_and_overflow);
     return UNITY_END();
 }

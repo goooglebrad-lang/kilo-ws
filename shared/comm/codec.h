@@ -35,7 +35,8 @@ extern "C" {
  * describes plus measured dose and explicit validity. Version 1 frames have
  * incompatible meanings and must never decode. Older version-2 PC_STATUS_ACK
  * frames without the dose fields fail the exact-length check instead of being
- * reinterpreted.
+ * reinterpreted. Identified VC OPEN/CLOSE/RENEW and extended STATUS_ACK also
+ * use exact lengths: legacy empty OPEN/CLOSE are rejected, never actuated.
  */
 #define IRR_CODEC_VERSION 2
 /** @brief Maximum encoded frame size in bytes. */

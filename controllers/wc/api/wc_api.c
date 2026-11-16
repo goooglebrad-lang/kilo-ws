@@ -21,8 +21,12 @@
  */
 
 #include "controllers/wc/api/wc_api.h"
+#include "controllers/wc/api/configuration_api.h"
+#include "controllers/wc/api/operation_api.h"
+#include "controllers/wc/api/control_run_api.h"
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <string.h>
 
 #include "controllers/wc/api/wc_api_util.h"
@@ -39,6 +43,22 @@
 #include "shared/data/update.h"
 
 /* ---- host model ------------------------------------------------------- */
+
+/* Legacy stores are diagnostic compatibility state, never a second authority. */
+static bool owner_attached(void)
+{
+    return irr_wc_configuration_attached() || irr_wc_operation_attached() ||
+        irr_wc_control_run_attached();
+}
+
+static bool owner_reject_legacy(irr_http_response_t *resp)
+{
+    if (!owner_attached()) return false;
+    const char *body = "{\"error\":\"unsupported_in_owner_mode\","
+                       "\"configuration_endpoint\":\"/api/v1/config/owner\"}";
+    irr_http_respond_json(resp, 409, body, strlen(body));
+    return true;
+}
 
 #define IRR_WC_MAX_LANES 8u
 
@@ -115,7 +135,6 @@ typedef struct {
     irr_config_store_t store;
     irr_history_t history;
     irr_update_t update;
-    bool time_valid;
     wc_host_model_t model;
 } wc_state_t;
 
@@ -133,6 +152,7 @@ static bool g_sd_ready;
 static irr_provisioning_t g_prov;
 static uint32_t g_net_commit;
 static int g_net_active_slot = -1;
+static bool g_net_write_fenced;
 
 /** @brief Initialize the long-term SD history ring over the SD media. */
 static void sd_history_init(void)
@@ -164,6 +184,7 @@ static bool wc_read_topology(irr_wc_topology_t *out);
 static void respond_json_body(irr_http_response_t *resp, int status,
                               irr_json_writer_t *w);
 static void bad_request(irr_http_response_t *resp);
+static void internal_error(irr_http_response_t *resp);
 static void wc_log_fault_events(const irr_wc_topology_t *cur);
 static irr_history_t *hist(void);
 
@@ -173,6 +194,29 @@ static irr_maintenance_t g_maint;
 /* Optional host-only world source (see wc_api.h). Kept file-scope so
  * irr_wc_api_init's memset(&g_wc, ...) never clears a registered source. */
 static irr_wc_world_source_t g_world_src;
+static irr_wc_clock_source_t g_clock_src;
+
+bool irr_wc_api_set_clock_source(const irr_wc_clock_source_t *source)
+{
+    if (source == NULL) {
+        memset(&g_clock_src, 0, sizeof(g_clock_src));
+        return true;
+    }
+    if (source->snapshot == NULL) return false;
+    g_clock_src = *source;
+    return true;
+}
+
+bool irr_wc_api_read_clock(irr_clock_snapshot_t *out)
+{
+    if (out == NULL) return false;
+    memset(out, 0, sizeof(*out));
+    irr_clock_snapshot_t snapshot = {0};
+    if (g_clock_src.snapshot == NULL ||
+        !g_clock_src.snapshot(g_clock_src.ctx, &snapshot)) return false;
+    *out = snapshot;
+    return true;
+}
 
 /**
  * @brief Register (or clear, with NULL) the world source.
@@ -823,15 +867,17 @@ static uint32_t net_slot_off(int slot)
 }
 
 /** @brief Persist WiFi credentials to the inactive network slot. */
-static void network_persist(void)
+static bool network_persist_candidate(const irr_provisioning_t *candidate)
 {
+    if (candidate == NULL || g_net_write_fenced || g_net_commit >= UINT32_MAX - 1u)
+        return false;
     uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
     memset(slot, 0, sizeof(slot));
     uint32_t next = g_net_commit + 1u;
     put_be32(&slot[0], next);
-    slot[4] = g_prov.have_credentials ? 1u : 0u;
-    memcpy(&slot[5], g_prov.ssid, 32u);
-    memcpy(&slot[37], g_prov.passphrase, 64u);
+    slot[4] = candidate->have_credentials ? 1u : 0u;
+    memcpy(&slot[5], candidate->ssid, 32u);
+    memcpy(&slot[37], candidate->passphrase, 64u);
     uint32_t crc = irr_crc24(slot, 101u);
     slot[101] = (uint8_t)(crc >> 16);
     slot[102] = (uint8_t)(crc >> 8);
@@ -839,19 +885,27 @@ static void network_persist(void)
 
     int target = g_net_active_slot == 0 ? 1 : 0;
     uint32_t off = net_slot_off(target);
+    g_net_write_fenced = true;
     if (irr_media_erase(&g_wc.media, off, IRR_WC_API_NET_SLOT_SIZE) != IRR_MEDIA_OK) {
-        return;
+        return false;
     }
     if (irr_media_write(&g_wc.media, off, slot, IRR_WC_API_NET_SLOT_SIZE) != IRR_MEDIA_OK) {
-        return;
+        return false;
     }
+    uint8_t verify[IRR_WC_API_NET_SLOT_SIZE];
+    if (irr_media_sync(&g_wc.media) != IRR_MEDIA_OK ||
+        irr_media_read(&g_wc.media, off, verify, sizeof(verify)) != IRR_MEDIA_OK ||
+        memcmp(slot, verify, sizeof(slot)) != 0) return false;
     g_net_commit = next;
     g_net_active_slot = target;
+    g_net_write_fenced = false;
+    return true;
 }
 
 /** @brief Load the newest valid network-provisioning slot. */
 static void network_load(void)
 {
+    g_net_write_fenced = false;
     uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
     uint32_t best_commit = 0;
     int best_slot = -1;
@@ -972,11 +1026,16 @@ static void handle_config_network_post(const irr_http_request_t *req,
         bad_request(resp);
         return;
     }
-    if (!irr_provisioning_set_credentials(&g_prov, ssid, pass)) {
+    irr_provisioning_t candidate = g_prov;
+    if (!irr_provisioning_set_credentials(&candidate, ssid, pass)) {
         bad_request(resp);
         return;
     }
-    network_persist();
+    if (!network_persist_candidate(&candidate)) {
+        internal_error(resp);
+        return;
+    }
+    g_prov = candidate;
 
     char buf[512];
     irr_json_writer_t w;
@@ -1093,6 +1152,10 @@ static void settings_load(void)
  */
 void irr_wc_api_init(void)
 {
+    (void)irr_wc_api_set_clock_source(NULL);
+    (void)irr_wc_configuration_set_source(NULL);
+    (void)irr_wc_operation_set_source(NULL);
+    (void)irr_wc_control_run_set_source(NULL);
     g_settings_write_fenced = false;
     g_zone_write_fenced = false;
     memset(&g_wc, 0, sizeof(g_wc));
@@ -1118,8 +1181,6 @@ void irr_wc_api_init(void)
 
     /* A valid zone region (even with zero zones) suppresses the legacy seed. */
     g_zones_seeded = zones_load() >= 0;
-
-    g_wc.time_valid = true;
 
     /* Seed the in-memory host representation (not device reads). */
     wc_host_model_t *m = &g_wc.model;
@@ -1270,7 +1331,6 @@ int irr_wc_api_persist_save(const char *path)
     int rc = irr_file_media_save(&fm);
     char sdpath[512];
     snprintf(sdpath, sizeof(sdpath), "%s.sd", path);
-    network_persist();
     int sdrc = irr_wc_api_sd_save(sdpath);
     if (sdrc != 0 && sdrc != 1) {
         return sdrc;
@@ -1370,7 +1430,9 @@ static void handle_status(const irr_http_request_t *req, irr_http_response_t *re
 {
     (void)req;
     wc_refresh_world();
-    char buf[256];
+    irr_clock_snapshot_t clock;
+    const bool have_clock = irr_wc_api_read_clock(&clock);
+    char buf[512];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
@@ -1381,7 +1443,29 @@ static void handle_status(const irr_http_request_t *req, irr_http_response_t *re
     irr_json_w_string(&w, "ready");
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "time_valid");
-    irr_json_w_bool(&w, g_wc.time_valid);
+    irr_json_w_bool(&w, have_clock && clock.valid);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_source");
+    const char *clock_source = "unsynced";
+    if (have_clock) {
+        switch (clock.source) {
+        case IRR_CLOCK_SRC_RTC: clock_source = "rtc"; break;
+        case IRR_CLOCK_SRC_NTP: clock_source = "ntp"; break;
+        case IRR_CLOCK_SRC_MANUAL: clock_source = "manual"; break;
+        default: break;
+        }
+    }
+    irr_json_w_string(&w, clock_source);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_age_us");
+    if (have_clock && clock.holdover_us != IRR_TIME_NEVER)
+        irr_json_w_int(&w, clock.holdover_us);
+    else irr_json_w_null(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_uncertainty_us");
+    if (have_clock && clock.error_bound_us != UINT64_MAX)
+        irr_json_w_uint(&w, clock.error_bound_us);
+    else irr_json_w_null(&w);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "degraded");
     irr_json_w_bool(&w, g_wc.model.degraded);
@@ -1676,6 +1760,7 @@ static const char *run_status_str(int status)
 /** @brief Handle POST /check-runs. */
 static void handle_checkrun_start(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     /* Body: {"checks":[1,2,3]} */
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
@@ -1952,6 +2037,7 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
 /** @brief Handle POST /updates/begin. */
 static void handle_update_begin(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     /* Body: {"role":2,"version":3,"length":4,"hash":123} */
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
@@ -2027,6 +2113,7 @@ static void handle_update_chunk(const irr_http_request_t *req, irr_http_response
 /** @brief Handle POST /updates/activate. */
 static void handle_update_activate(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     int rc = irr_update_finalize(&g_wc.update);
     if (rc == IRR_UPDATE_ERR_HASH) {
@@ -2048,6 +2135,18 @@ static void handle_update_activate(const irr_http_request_t *req, irr_http_respo
 static void handle_events(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    if (owner_attached()) {
+        char body[2048];
+        size_t length;
+        if (!irr_wc_control_run_project(body, sizeof(body), &length)) {
+            internal_error(resp);
+            return;
+        }
+        irr_http_sse_begin(resp);
+        (void)irr_http_sse_send(resp, "snapshot", sizeof("snapshot") - 1u, body, length);
+        irr_http_sse_end(resp);
+        return;
+    }
     wc_refresh_world();
     /* Resnapshot: full current state on (re)connect. */
     char buf[256];
@@ -2263,6 +2362,16 @@ static void handle_telemetry_current(const irr_http_request_t *req, irr_http_res
 static void handle_control(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    if (owner_attached()) {
+        char body[2048];
+        size_t length;
+        if (!irr_wc_control_run_project(body, sizeof(body), &length)) {
+            internal_error(resp);
+            return;
+        }
+        irr_http_respond_json(resp, 200, body, length);
+        return;
+    }
     wc_refresh_world();
     char buf[1024];
     irr_json_writer_t w;
@@ -2309,6 +2418,7 @@ static void handle_control(const irr_http_request_t *req, irr_http_response_t *r
 /** @brief Handle POST /control/mode. */
 static void handle_control_mode(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     char mode[16];
@@ -2383,11 +2493,16 @@ static void handle_control_pump(const irr_http_request_t *req, irr_http_response
         bad_request(resp);
         return;
     }
+    if (run && owner_reject_legacy(resp)) return;
 
     if (g_world_src.set_pump != NULL) {
-        (void)g_world_src.set_pump(run);
+        if (!g_world_src.set_pump(run)) {
+            not_found(resp);
+            return;
+        }
         wc_refresh_world();
     } else {
+        if (owner_reject_legacy(resp)) return;
         g_wc.model.pump_running = run;
     }
 
@@ -2447,6 +2562,7 @@ static void handle_control_valves(const irr_http_request_t *req, irr_http_respon
         bad_request(resp);
         return;
     }
+    if (open && owner_reject_legacy(resp)) return;
 
     if (g_world_src.set_valve != NULL) {
         if (!g_world_src.set_valve((uint8_t)id, open)) {
@@ -2455,6 +2571,7 @@ static void handle_control_valves(const irr_http_request_t *req, irr_http_respon
         }
         wc_refresh_world();
     } else {
+        if (owner_reject_legacy(resp)) return;
         int idx = -1;
         for (uint8_t i = 0; i < g_wc.model.valves.valve_count; i++) {
             if (g_wc.model.valves.valve_id[i] == (uint8_t)id) {
@@ -2485,6 +2602,7 @@ static void handle_control_valves(const irr_http_request_t *req, irr_http_respon
 /** @brief Handle GET /config/watering. */
 static void handle_config_watering_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     char buf[256];
     irr_json_writer_t w;
@@ -2508,6 +2626,7 @@ static void handle_config_watering_get(const irr_http_request_t *req, irr_http_r
 /** @brief Handle POST /config/watering. */
 static void handle_config_watering_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     wc_host_model_t candidate = g_wc.model;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
@@ -2591,6 +2710,7 @@ static void handle_config_watering_post(const irr_http_request_t *req, irr_http_
 /** @brief Handle GET /config/schedule. */
 static void handle_config_schedule_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     char buf[256];
     irr_json_writer_t w;
@@ -2614,6 +2734,7 @@ static void handle_config_schedule_get(const irr_http_request_t *req, irr_http_r
 /** @brief Handle POST /config/schedule. */
 static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     wc_host_model_t candidate = g_wc.model;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
@@ -2702,6 +2823,7 @@ static void handle_config_schedule_post(const irr_http_request_t *req, irr_http_
 /** @brief Handle GET /config/lanes. */
 static void handle_config_lanes_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     irr_wc_topology_t topo;
     const bool have_net = wc_read_topology(&topo);
@@ -2775,6 +2897,7 @@ static void handle_config_lanes_get(const irr_http_request_t *req, irr_http_resp
 /** @brief Handle POST /config/lanes. */
 static void handle_config_lanes_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     bool have_id = false, have_volume = false, have_time = false;
@@ -2815,11 +2938,11 @@ static void handle_config_lanes_post(const irr_http_request_t *req, irr_http_res
         return;
     }
 
-    if (!have_id) {
+    if (!have_id || id < 1 || id > UINT32_MAX) {
         bad_request(resp);
         return;
     }
-    if (have_volume && volume <= 0) {
+    if (have_volume && (volume <= 0 || volume > INT32_MAX)) {
         bad_request(resp);
         return;
     }
@@ -2907,6 +3030,7 @@ static void vc_config_write_entry(irr_json_writer_t *w, const irr_wc_vc_config_t
 /** @brief Handle GET /config/vc. */
 static void handle_config_vc_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     char buf[8192];
     irr_json_writer_t w;
@@ -2937,6 +3061,7 @@ static void handle_config_vc_get(const irr_http_request_t *req, irr_http_respons
 /** @brief Handle POST /config/vc. */
 static void handle_config_vc_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
     char serial[16];
@@ -3000,7 +3125,11 @@ static void handle_config_vc_post(const irr_http_request_t *req, irr_http_respon
         not_found(resp);
         return;
     }
-    if (have_gain && gain <= 0) {
+    if (have_gain && (gain <= 0 || gain > INT32_MAX)) {
+        bad_request(resp);
+        return;
+    }
+    if (have_offset && (offset < INT32_MIN || offset > INT32_MAX)) {
         bad_request(resp);
         return;
     }
@@ -3012,22 +3141,22 @@ static void handle_config_vc_post(const irr_http_request_t *req, irr_http_respon
         bad_request(resp);
         return;
     }
-    if (have_cycles && cycles < 0) {
+    if (have_cycles && (cycles < 0 || cycles > UINT32_MAX)) {
         bad_request(resp);
         return;
     }
-    if (have_low && low < 0) {
+    if (have_low && (low < 0 || low > INT32_MAX)) {
         bad_request(resp);
         return;
     }
-    if (have_high && high < 0) {
+    if (have_high && (high < 0 || high > INT32_MAX)) {
         bad_request(resp);
         return;
     }
 
     irr_wc_vc_config_t *existing = vc_config_find(serial);
-    int32_t new_low = have_low ? (int32_t)low : (existing ? existing->diag_pressure_low : 0);
-    int32_t new_high = have_high ? (int32_t)high : (existing ? existing->diag_pressure_high : 0);
+    int64_t new_low = have_low ? low : (existing ? existing->diag_pressure_low : 0);
+    int64_t new_high = have_high ? high : (existing ? existing->diag_pressure_high : 0);
     if (new_low > new_high) {
         bad_request(resp);
         return;
@@ -3310,6 +3439,48 @@ static const char *maint_op_str(irr_maint_op_t op)
 static void handle_maintenance_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
+    if (owner_attached()) {
+        irr_budget_t budget = {0};
+        irr_operation_budget_profile_t profile = {0};
+        bool ready = false, durable = false;
+        bool available = irr_wc_operation_read_budget(&budget, &profile, &ready, &durable);
+        char ledger[1024] = "null";
+        if (available) {
+            char inventory[24] = "null";
+            if (budget.tank_known)
+                (void)snprintf(inventory, sizeof(inventory), "\"%" PRIu64 "\"", budget.available_ul);
+            int n = snprintf(ledger, sizeof(ledger),
+                "{\"profile_id\":\"%" PRIu64 "\",\"profile_known\":%s,\"ready\":%s,"
+                "\"tank_known\":%s,\"uncertain\":%s,\"capacity_ul\":\"%" PRIu64 "\","
+                "\"protected_reserve_ul\":\"%" PRIu64 "\",\"inventory_ul\":%s,"
+                "\"conservative_inventory_ul\":\"%" PRIu64 "\",\"spendable_ul\":\"%" PRIu64 "\","
+                "\"lifetime_conservative_charge_ul\":\"%" PRIu64 "\",\"lifetime_charge_saturated\":%s,"
+                "\"high_water_id\":\"%" PRIu64 "\",\"configured_zones\":%u}",
+                profile.id, profile.id ? "true" : "false", ready ? "true" : "false",
+                budget.tank_known ? "true" : "false", budget.uncertain ? "true" : "false",
+                budget.capacity_ul, budget.reserve_ul, inventory, budget.available_ul,
+                irr_budget_spendable(&budget), budget.lifetime_consumed_ul,
+                budget.lifetime_consumed_ul == UINT64_MAX ? "true" : "false",
+                budget.high_water_id, (unsigned)profile.count);
+            if (n < 0 || (size_t)n >= sizeof(ledger)) {
+                internal_error(resp);
+                return;
+            }
+        }
+        char body[1536];
+        int n = snprintf(body, sizeof(body),
+            "{\"source\":\"owner\",\"read_only\":true,\"readable\":%s,\"available\":%s,"
+            "\"durable\":%s,\"budget\":%s,\"capabilities\":{\"fill\":false,\"prime\":false,"
+            "\"blowout\":false,\"load\":false,\"reconcile\":false}}",
+            available ? "true" : "false", available ? "true" : "false",
+            available ? durable ? "true" : "false" : "null", ledger);
+        if (n < 0 || (size_t)n >= sizeof(body)) {
+            internal_error(resp);
+            return;
+        }
+        irr_http_respond_json(resp, 200, body, (size_t)n);
+        return;
+    }
     char buf[512];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
@@ -3379,6 +3550,7 @@ static int64_t maint_read_volume_ml(const irr_http_request_t *req, irr_http_resp
 /** @brief Handle POST /maintenance/fill. */
 static void handle_maintenance_fill(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     int64_t ml = maint_read_volume_ml(req, resp);
     if (ml < 0) {
         return;
@@ -3396,6 +3568,7 @@ static void handle_maintenance_fill(const irr_http_request_t *req, irr_http_resp
 /** @brief Handle POST /maintenance/blowout. */
 static void handle_maintenance_blowout(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     int64_t ml = maint_read_volume_ml(req, resp);
     if (ml < 0) {
         return;
@@ -3413,6 +3586,7 @@ static void handle_maintenance_blowout(const irr_http_request_t *req, irr_http_r
 /** @brief Handle POST /maintenance/load. */
 static void handle_maintenance_load(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     int64_t ml = maint_read_volume_ml(req, resp);
     if (ml < 0) {
         return;
@@ -3520,6 +3694,10 @@ static void zone_write(irr_json_writer_t *w, const irr_wc_zone_t *z)
 /** @brief Handle GET /config/zones. */
 static void handle_config_zones(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (irr_wc_configuration_attached()) {
+        irr_wc_configuration_zones(req, resp);
+        return;
+    }
     (void)req;
     irr_wc_topology_t topo;
     const bool have_net = wc_read_topology(&topo);
@@ -3611,6 +3789,7 @@ static void handle_config_zones(const irr_http_request_t *req, irr_http_response
 /** @brief Handle POST /config/zones. */
 static void handle_config_zones_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
 
@@ -3811,6 +3990,7 @@ static void handle_config_zones_post(const irr_http_request_t *req, irr_http_res
 static void handle_config_zones_edit(const irr_http_request_t *req, irr_http_response_t *resp,
                                      uint8_t op)
 {
+    if (owner_reject_legacy(resp)) return;
     if (g_world_src.zone_cmd == NULL) {
         not_found(resp);
         return;
@@ -3915,6 +4095,7 @@ static void handle_config_zones_vc_reassign(const irr_http_request_t *req, irr_h
 /** @brief Handle GET /config/settings. */
 static void handle_config_settings_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     char buf[1024];
     irr_json_writer_t w;
@@ -3959,6 +4140,7 @@ static void handle_config_settings_get(const irr_http_request_t *req, irr_http_r
 /** @brief Handle POST /config/settings. */
 static void handle_config_settings_post(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     irr_wc_settings_t candidate = g_settings;
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
@@ -4102,6 +4284,11 @@ static bool watering_resolve_target(const irr_http_request_t *req, irr_http_resp
 /** @brief Handle POST /watering/start. */
 static void handle_watering_start(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (irr_wc_operation_attached()) {
+        const char *body = "{\"error\":\"idempotency_key_required\",\"endpoint\":\"/api/v1/operations/start\"}";
+        irr_http_respond_json(resp, 409, body, strlen(body));
+        return;
+    }
     if (g_world_src.watering_cmd == NULL) {
         not_found(resp);
         return;
@@ -4111,17 +4298,23 @@ static void handle_watering_start(const irr_http_request_t *req, irr_http_respon
         bad_request(resp);
         return;
     }
-    uint64_t volume_ul = (uint64_t)(uint32_t)g_wc.model.portion_ml * 1000u;
+    uint64_t volume_ul = irr_wc_configuration_attached() ? 0u :
+        (uint64_t)(uint32_t)g_wc.model.portion_ml * 1000u;
     if (!g_world_src.watering_cmd(IRR_WC_WATER_START, serial, volume_ul)) {
         not_found(resp);
         return;
     }
-    irr_http_respond_json(resp, 200, "{\"active\":true}", 16);
+    irr_http_respond_json(resp, 200, "{\"active\":true}", sizeof("{\"active\":true}") - 1u);
 }
 
 /** @brief Handle POST /watering/stop. */
 static void handle_watering_stop(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (irr_wc_operation_attached()) {
+        const char *body = "{\"error\":\"operation_id_required\",\"endpoint\":\"/api/v1/operations/stop\"}";
+        irr_http_respond_json(resp, 409, body, strlen(body));
+        return;
+    }
     if (g_world_src.watering_cmd == NULL) {
         not_found(resp);
         return;
@@ -4135,7 +4328,8 @@ static void handle_watering_stop(const irr_http_request_t *req, irr_http_respons
         not_found(resp);
         return;
     }
-    irr_http_respond_json(resp, 200, "{\"active\":false}", 17);
+    const char *body = "{\"stop_requested\":true,\"completion\":\"pending\"}";
+    irr_http_respond_json(resp, 200, body, strlen(body));
 }
 
 /** @brief Handle POST /watering/abort. */
@@ -4150,7 +4344,8 @@ static void handle_watering_abort(const irr_http_request_t *req, irr_http_respon
         not_found(resp);
         return;
     }
-    irr_http_respond_json(resp, 200, "{\"active\":false}", 17);
+    const char *body = "{\"abort_requested\":true,\"completion\":\"pending\"}";
+    irr_http_respond_json(resp, 200, body, strlen(body));
 }
 
 /* ---- pump selection / power / stats ------------------------------------ */
@@ -4158,6 +4353,7 @@ static void handle_watering_abort(const irr_http_request_t *req, irr_http_respon
 /** @brief Handle POST /control/pump/select. */
 static void handle_control_pump_select(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     if (g_world_src.set_pump_select == NULL) {
         not_found(resp);
         return;
@@ -4205,6 +4401,7 @@ static void handle_control_pump_select(const irr_http_request_t *req, irr_http_r
 /** @brief Handle POST /control/power. */
 static void handle_control_power(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     if (g_world_src.set_power == NULL) {
         not_found(resp);
         return;
@@ -4248,6 +4445,7 @@ static void handle_control_power(const irr_http_request_t *req, irr_http_respons
 /** @brief Handle POST /control/poweroff. */
 static void handle_control_poweroff(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     (void)req;
     if (g_world_src.poweroff == NULL) {
         not_found(resp);
@@ -4304,6 +4502,22 @@ static void handle_stats_reset(const irr_http_request_t *req, irr_http_response_
 /* ---- route table ------------------------------------------------------ */
 
 static const irr_http_route_t g_routes[] = {
+    {"GET", "/api/v1/control/run", irr_wc_control_run_get},
+    {"GET", "/api/v1/control/readiness", irr_wc_control_readiness_get},
+    {"POST", "/api/v1/control/clean-close", irr_wc_control_run_close},
+    {"POST", "/api/v1/control/clean-open", irr_wc_control_run_open},
+    {"GET", "/api/v1/budget", irr_wc_budget_get},
+    {"POST", "/api/v1/operations/start", irr_wc_operation_start},
+    {"GET", "/api/v1/operations/authority", irr_wc_operation_authority},
+    {"GET", "/api/v1/operations", irr_wc_operation_get},
+    {"POST", "/api/v1/operations/stop", irr_wc_operation_stop},
+    {"POST", "/api/v1/operations/abort", irr_wc_operation_abort},
+    {"POST", "/api/v1/control/arm", irr_wc_configuration_arm},
+    {"GET", "/api/v1/config/owner", irr_wc_configuration_status},
+    {"GET", "/api/v1/config/owner/zones", irr_wc_configuration_zones},
+    {"GET", "/api/v1/config/owner/preview", irr_wc_configuration_preview},
+    {"POST", "/api/v1/config/owner/zones", irr_wc_configuration_upsert},
+    {"POST", "/api/v1/config/owner/zones/delete", irr_wc_configuration_delete},
     {"GET", "/api/v1/status", handle_status},
     {"GET", "/api/v1/devices", handle_devices},
     {"GET", "/api/v1/network", handle_network},

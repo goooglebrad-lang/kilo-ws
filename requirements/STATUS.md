@@ -2,137 +2,308 @@
 
 Regenerated flat index. Columns: `ID | status | changed | verify | task`.
 Regenerate after every requirement edit (see `README.md`).
+`GS-xx` links open the legacy scenario in [LEGACY-REFERENCES.md](LEGACY-REFERENCES.md); `GP-xx` links open the owning task line in [../plans/gpt_plan.md](../plans/gpt_plan.md). Keep this link format when regenerating the index.
+
+## MVP Execution Order (2026-11-15)
+
+Prioritize preventing unsafe or lost watering first, then enabling the user's
+configure/start/observe/stop workflow, then recovery and explanation. Dependencies
+win over convenience; a physical/approval gate never becomes implemented because
+a host test passes. Existing M/S/O priorities remain normative, not effort scores.
+The table below ranks bounded implementation tasks; the inventory below retains
+full-requirement statuses. Completed slices do not close their broader requirements.
+
+### Current Batch: Policy And Service Workflows (2026-11-16)
+
+The next three MVP tasks prioritize usable automatic watering and truthful service
+decisions over optional features. All reuse the existing owner and its guards.
+
+| Order | Task | MVP Value / Dependencies | State |
+| --- | --- | --- | --- |
+| 1 | Structured OFF/schedule/moisture configuration with revision-pinned, owner-backed saved-policy preview | High: configure normal automatic watering without implementation JSON. Reuse existing single recurrence, CAS, clock and claim-aware scheduler. GP-07/08/25/29; UI-F-016. | In progress |
+| 2 | Explicit clean-run browser lifecycle instead of unsupported owner-mode controls | High: deliberate clean-close/open, actual phase and refusal/readback; never automatic enable or revoked-run recovery. GP-25/29; UI-F-018/019. | In progress |
+| 3 | Consistent owner control/events and read-only shared-ledger maintenance views | Critical: no fabricated ready status or second inventory; unsupported wet jobs remain refused. GP-12/25/29/30. | In progress |
+
+No new fallback policy, automatic re-enable, hydraulic mode, physical calibration,
+wet maintenance execution or persistent session authority is introduced. Preview
+is not permission, and moisture windows are not scheduled doses. Pause after these
+three software tasks and combined verification.
+
+### Completed Batch: Feedback, Validity And Readiness (2026-11-16)
+
+Explicitly approved after research and scope reconciliation. Integrate existing
+transaction and admission services rather than inventing a second authority.
+
+| Order | Task | MVP Value / Dependencies | State |
+| --- | --- | --- | --- |
+| 1 | WC transaction dispatch and correlated PC/VC status, including simulator delivery feedback | Critical: lost communication cannot reveal private-node completion. Reuse the bounded bus service and previous command identities. COM-T-017/018; GP-14/16/19. | Verified software milestone |
+| 2 | Current owner clock and truthful unsupported target measurements | Critical: validity and isolation must reflect evidence, not bring-up defaults. No RTC/NTP/ADC invention. GP-06/08/20/34. | Verified software milestone |
+| 3 | Owner-derived global/per-zone readiness and actionable watering inhibits | High: explain why watering cannot start without bypassing admission; safety controls and retained identity remain accessible. Depends on tasks 1/2. WC-F-007; GP-03/19/21/25/29. | Verified software milestone |
+
+No new wire formats, VC image expansion, automatic re-enable, physical sensor
+qualification or persistent session authority is authorized by this batch.
+Final Werror host **200/200**, ASan+UBSan **196/196** (RTOS excluded), and clean
+Arm ELF gates **4/4** pass. Node readiness/intent tests **48/48** include the real
+server; Playwright/browser execution remains unverified. Readiness deliberately
+does not claim complete eligibility or permission. See `../docs/implementing.md`.
+Full requirement statuses remain unchanged. **Paused after the approved trio.**
+
+### Completed Batch: Node Safety And Wire Outcomes (2026-11-16)
+
+Selected from the core-safety/deployment group below, after the previous host/UI
+slice. These are the next three bounded MVP tasks, not three whole requirement
+closures. Each is critical to unattended watering and precedes optional features.
+
+| Order | Task | Requirement Slice | State |
+| --- | --- | --- | --- |
+| 1 | Bound node RX work, retain partial TX, and preserve protective STOP under response backpressure | COM-T-018; SYS-T-019/020; VC-T-007 | Verified portable software milestone |
+| 2 | Operation-identified VC OPEN/CLOSE/RENEW with immutable local hard deadline and replay-safe renewal sequence | VC-T-007; COM-T-017 | Verified portable software milestone |
+| 3 | Correlated PC/VC command acceptance/refusal, honest electrical status and matching WC/simulator producers | COM-T-017; VC-F-002/004; PC-T-005/007 | Verified portable/host-model milestone; target arbitration remains gated |
+
+No persistent boot-session authority, measured target latency, mechanical valve
+position or hydraulic isolation is inferred from these software tasks. The target
+remains inhibited without qualified storage, drivers and a transaction arbiter.
+Pause after these three tasks and their combined verification.
+
+Final combined evidence: Werror host **199/199**, ASan+UBSan **195/195** (four
+RTOS tests excluded), clean Arm build and current-source ELF resource gates
+**4/4**. This also reverified the preceding clean-checkpoint and host/UI work,
+including 37 Node watering cases with the real-server case enabled. Browser
+Playwright execution remains unverified. VC application flash is 14060/14336 B,
+only **276 B headroom**; no budget or hardware limit was relaxed. See
+[`docs/implementing.md`](../docs/implementing.md) for contracts, fixes and gates.
+Full-requirement statuses below remain unchanged. Batch complete; paused.
+
+| Rank | Task / Requirement Links | User Value / Functional Significance / MVP Relevance | Depends On | Execution State |
+| --- | --- | --- | --- | --- |
+| 1 | Nonblocking bounded HTTP and monotonic owner pacing: [COM-T-013](comm/technical.md), [WC-F-008](wc/functional.md), [SIM-T-011](sim/technical.md) | Critical / Critical / Essential: control must continue without cooperative browsers; polling must not accelerate watering | Existing serialized owner and safe STOP | Verified host milestone, 2026-11-16; target/trace gates remain |
+| 2 | Selected STOP distinct from global ABORT: [SYS-F-001](system/functional.md), [SYS-F-008](system/functional.md), [SYS-T-003](system/technical.md) | Critical / Critical / Essential: intervene without aborting unrelated work; global abort stays suspended | Rank 1 service boundary; durable operation owner | Verified host milestone, 2026-11-16; audited re-enable remains gated |
+| 3 | Owner-backed browser manual watering and CAS edits: [UI-F-016](webui/functional.md), [UI-F-018](webui/functional.md), [UI-T-007](webui/technical.md) | High / Critical / Essential: a usable configure/arm/start/read/stop flow with retained retry identity | Rank 2 typed operation controls | Verified Node/real-server milestone, 2026-11-16; Playwright/layout remain unverified |
+| 4 | Remaining core safety and deployment: SYS-F-006..008; SYS-T-001..009/017..020; WC-F-001..003/007..008; WC-T-001..004/010/013/017..022; PC/VC actuation, sensor, identity and protection; COM discovery, sessions and timing | Critical / Critical / Essential: qualify actual installed control, clocks, ownership, metering, caps, power and unattended execution | Verified software path; as-built facts, bench timing/hydraulic/media qualification; unresolved decisions remain gates | Next, not executed in this batch |
+| 5 | Remaining commissioning/readiness, product policy editors and diagnostics: WC-F-009..010; UI-F-001..002/005/008..009/014..019/025; UI-T-002/005..008/010; SYS-T-021 | High / High / Essential: setup, schedules/moisture and understandable inhibits on desktop/mobile | Rank 4 applicable authority/observability contracts; no implicit fallback policy | Not executed in this batch |
+| 6 | Recovery, maintenance, consumption/history and service: SYS-F-003..005/009/011; SYS-T-010..013; WC-F-004..006/011..012; remaining WC power/history; UI-F-003/013/020..024; UI-T-001/009; FLS persistence/export/import | High / High / MVP support: replenish/reconcile safely and explain requested/measured/uncertain water | Exclusive operation owner, ledger, qualified recovery and storage; recovery cannot clear revocation implicitly | Not executed in this batch |
+| 7 | Remaining SIM/FLT/FLS test fidelity, reproducibility and CI: SYS-F-010; SYS-T-014; all remaining simulator/fault/media tooling | Medium / High / Verification support: prove the preceding user outcomes and preserve failing evidence | Test each higher-ranked task alongside implementation; physical limits stay explicit | Not executed in this batch |
+
+Apply the first matching group to an outstanding requirement; unlisted supporting
+COM/PC/VC/system control requirements belong to rank 4, remaining product UI to
+rank 5, service/storage to rank 6, and developer tooling to rank 7. Implemented and
+deprecated requirements are not new work. Blocked requirements retain their gate
+regardless of rank. Optional polish and unapproved preferences follow essential
+work and are not selected by this ranking. Stop after the first three tasks.
+
+## Requirement Inventory
 
 | ID | status | changed | verify | task |
 | --- | --- | --- | --- | --- |
-| COM-F-001 | implemented | — | SC01-SC12 · test_discovery | — |
-| COM-T-001 | planned | — | GS-03 | GP-17 |
-| COM-T-002 | planned | — | GS-04 | GP-17 |
-| COM-T-003 | planned | — | GS-08 | GP-16 |
-| COM-T-004 | planned | — | GS-08 | GP-15 |
-| COM-T-005 | implemented | — | test_transport | — |
-| COM-T-006 | implemented | — | test_codec | — |
-| COM-T-007 | implemented | — | test_transport · test_discovery | — |
-| COM-T-008 | implemented | — | test_node_runtime · test_rs485_runtime | — |
-| COM-T-009 | implemented | — | test_bus_service · test_pc_status_poll | — |
-| COM-T-010 | implemented | — | test_node_identity | — |
-| COM-T-011 | implemented | — | check 6 COMM_LOAD | — |
-| COM-T-012 | implemented | — | test_http · test_wc_api | — |
-| COM-T-013 | planned | — | GS-40 | GP-26 |
-| COM-T-014 | planned | — | — | Task-3 |
-| FLT-T-001 | planned | — | GS-44 | GP-24 |
-| FLT-T-002 | implemented | — | S08 fault-injection tests · S07 tear matrix 0/4/8/12/16/18 | — |
-| FLT-T-003 | implemented | — | test_rs485_driver_faults | — |
-| FLT-T-004 | blocked | — | GS-23/GS-24 | GP-24/GP-21 |
-| FLS-T-001 | implemented | — | S07 tear-matrix tests 0/4/8/12/16/18 | — |
-| FLS-T-002 | implemented | — | S07 reopen-from-medium test | — |
-| FLS-T-003 | planned | — | GS-32 | GP-09 |
-| FLS-T-004 | planned | — | GS-33 | GP-10 |
-| FLS-T-005 | planned | — | GS-19 | GP-11 |
-| FLS-T-006 | planned | — | GS-35 | GP-27 |
-| FLS-T-007 | planned | — | GS-34/GS-35 | GP-28 |
-| FLS-T-008 | implemented | — | S15 wrap/SD-removal tests | — |
-| FLS-T-009 | implemented | — | config-service suite · manifest suite · region suite | — |
-| FLS-T-010 | implemented | — | operation-store suites · clock-store torn-position tests | — |
-| FLS-T-011 | implemented | — | test_sd_history | — |
-| FLS-T-012 | implemented | — | zone-persist tests | — |
-| PC-F-001 | planned | — | GS-29 | GP-30 |
-| PC-F-002 | implemented | — | SC16-SC22 | — |
-| PC-F-003 | implemented | — | fault-ack SC69 | — |
-| PC-T-001 | planned | — | GS-09/GS-22 | GP-20 |
-| PC-T-002 | planned | — | GS-25 | GP-20 |
-| PC-T-003 | planned | — | GS-26 | GP-20 |
-| PC-T-004 | implemented | — | test_pc | — |
-| PC-T-005 | implemented | — | test_pc · test_pc_node | — |
-| PC-T-006 | implemented | — | test_pc | — |
-| PC-T-007 | implemented | — | level round-trip tests | — |
-| PC-T-008 | planned | — | GS-01 | GP-33 |
-| SIM-F-001 | implemented | — | test_simui_topology | — |
-| SIM-F-002 | implemented | — | test_config · test_scenario | — |
-| SIM-F-003 | implemented | — | test_simui_topology · test_sim_vc_add_to_wc_zones | — |
-| SIM-F-004 | implemented | — | test_simui_topology | — |
-| SIM-F-005 | implemented | — | test_simui_topology | — |
-| SIM-F-006 | implemented | — | test_simui_topology | — |
-| SIM-F-007 | implemented | — | test_simui_topology | — |
-| SIM-F-008 | implemented | — | test_sim_speed | — |
-| SIM-F-009 | implemented | — | test_simui_api | — |
-| SIM-F-010 | implemented | — | test_physics | — |
-| SIM-F-011 | implemented | — | test_simui_topology | — |
-| SIM-T-001 | planned | — | GS-42 | GP-19 / GP-23 |
-| SIM-T-002 | planned | — | GS-42 | GP-22 |
-| SIM-T-003 | planned | — | GS-43 | GP-23 |
-| SIM-T-004 | planned | — | GS-45 | GP-36 |
-| SIM-T-005 | implemented | — | test_engine | — |
-| SIM-T-006 | implemented | — | test_physics | — |
-| SIM-T-007 | implemented | — | test_rs485_network | — |
-| SIM-T-008 | implemented | — | test_simui_wc_projection · test_wc_sim_bridge | — |
-| SIM-T-009 | implemented | — | test_file_media · test_sim_speed | — |
-| SYS-F-001 | planned | — | GS-07 | GP-18 |
-| SYS-F-002 | planned | — | GS-16 | GP-06/GP-34 |
-| SYS-F-003 | planned | — | GS-30 | GP-30 |
-| SYS-F-004 | planned | — | GS-31 | GP-31 |
-| SYS-F-005 | planned | — | GS-41 | GP-39 |
-| SYS-T-001 | blocked | — | GS-01/GS-02 | GP-04 |
-| SYS-T-002 | planned | — | GS-07/GS-12 | GP-18 |
-| SYS-T-003 | planned | — | GS-05/GS-06 | GP-18 |
-| SYS-T-004 | planned | — | GS-13/GS-16 | GP-06 |
-| SYS-T-005 | planned | — | GS-19 | GP-11 |
-| SYS-T-006 | planned | — | GS-23/GS-24 | GP-18/GP-21 |
-| SYS-T-007 | planned | — | GS-14/GS-25 | GP-21 |
-| SYS-T-008 | planned | — | GS-18/GS-32 | GP-09 |
-| SYS-T-009 | planned | — | GS-19/GS-33 | GP-10 |
-| SYS-T-010 | planned | — | GS-05/GS-34 | GP-27 |
-| SYS-T-011 | planned | — | GS-35/GS-36 | GP-27 |
-| SYS-T-012 | planned | — | GS-37 | GP-32 |
-| SYS-T-013 | planned | — | GS-17 | GP-34 |
-| SYS-T-014 | planned | — | GS-46 | GP-37 |
-| SYS-T-015 | implemented | — | test_units | — |
-| SYS-T-016 | implemented | — | test_time | — |
-| SYS-T-017 | implemented | — | s02-size-report.md · s19-resource-ledger.md | — |
-| VC-F-001 | implemented | — | test_vc | — |
-| VC-T-001 | implemented | — | test_vc | — |
-| VC-T-002 | implemented | — | test_vc | — |
-| VC-T-003 | implemented | — | test_node_identity | — |
-| VC-T-004 | planned | — | GS-08 | GP-14 |
-| WC-F-001 | planned | — | GS-09 | GP-07/GP-09 |
-| WC-F-002 | planned | — | GS-10/GS-11 | GP-08 |
-| WC-F-003 | planned | — | GS-15 | GP-07 |
-| WC-F-004 | planned | — | GS-20 | GP-39 |
-| WC-F-005 | planned | — | GS-20 | GP-40 |
-| WC-F-006 | planned | — | GS-29/GS-30 | GP-30 |
-| WC-T-001 | planned | — | GS-10/GS-14 | GP-08 |
-| WC-T-002 | planned | — | GS-13 | GP-08 |
-| WC-T-003 | planned | — | GS-12/GS-21 | GP-12 |
-| WC-T-004 | planned | — | GS-21 | GP-12 |
-| WC-T-005 | planned | — | GS-27 | GP-31 |
-| WC-T-006 | planned | — | GS-28 | GP-31 |
-| WC-T-007 | implemented | — | test_wc_coordinator | — |
-| WC-T-008 | implemented | — | test_dose_cycle · SC01-SC96 | — |
-| WC-T-009 | implemented | — | boot-readiness/cancel tests | — |
-| WC-T-010 | planned | — | — | GP-19 |
-| WC-T-011 | implemented | — | test_wc_api | — |
-| WC-T-012 | implemented | — | test_wc_persist | — |
-| WC-T-013 | planned | — | GS-14 | GP-21 |
-| WC-T-014 | planned | — | GS-39 | GP-25 |
-| WC-T-015 | planned | — | GS-31 | GP-31 |
-| WC-T-016 | implemented | — | test_provisioning | — |
-| UI-F-001 | planned | — | GS-38 | GP-29 |
-| UI-F-002 | planned | — | GS-39 | GP-29 |
-| UI-F-003 | planned | — | GS-38 | GP-39 |
-| UI-F-004 | implemented | — | test_wc_api | — |
-| UI-F-005 | implemented | — | test_wc_api | — |
-| UI-F-006 | implemented | — | test_wc_api | — |
-| UI-F-007 | implemented | — | test_wc_api | — |
-| UI-F-008 | implemented | — | test_wc_api | — |
-| UI-F-009 | implemented | — | test_wc_api | — |
-| UI-F-010 | implemented | — | test_wc_api | — |
-| UI-F-011 | implemented | — | test_wc_api | — |
-| UI-F-012 | implemented | — | test_wc_api | — |
-| UI-F-013 | implemented | — | test_wc_api | — |
-| UI-T-001 | planned | — | GS-34/GS-35 | GP-28 |
-| UI-T-002 | planned | — | GS-40 | GP-26 |
-| UI-T-003 | implemented | — | test_webui_serve | — |
-| UI-T-004 | implemented | — | test_cors · test_http | — |
-| UI-T-005 | planned | — | GS-38 | GP-35 |
-
-Total: 129 requirements.
+| [COM-F-001](comm/functional.md#L5) | planned | 2026-11-14 | SC01-SC12 · test_discovery (component references); COM-A04 (physical contention qualification pending) | — |
+| [COM-F-002](comm/functional.md#L22) | planned | — | Planned acceptance COM-A01: disconnect, duplicate and replace nodes during idle and watering; verify distinct inventory states, retained historical binding, stale age and no uncommissioned actuation. | — |
+| [COM-F-003](comm/functional.md#L34) | planned | — | Planned acceptance COM-A02: attach passive diagnostics during AUTO, attempt mutation without authority, and attempt simultaneous WC/diagnostic transmit; verify no duplicate start, no implicit mode change and an explicit refusal or authority conflict. | — |
+| [COM-T-001](comm/technical.md#L5) | planned | — | [GS-03](LEGACY-REFERENCES.md#gs-03) | [GP-17](../plans/gpt_plan.md#L484) |
+| [COM-T-002](comm/technical.md#L17) | planned | — | [GS-04](LEGACY-REFERENCES.md#gs-04) | [GP-17](../plans/gpt_plan.md#L484) |
+| [COM-T-003](comm/technical.md#L29) | planned | — | [GS-08](LEGACY-REFERENCES.md#gs-08) | [GP-16](../plans/gpt_plan.md#L470) |
+| [COM-T-004](comm/technical.md#L41) | planned | — | [GS-08](LEGACY-REFERENCES.md#gs-08) | [GP-15](../plans/gpt_plan.md#L457) |
+| [COM-T-005](comm/technical.md#L53) | implemented | — | test_transport | — |
+| [COM-T-006](comm/technical.md#L65) | implemented | — | test_codec | — |
+| [COM-T-007](comm/technical.md#L77) | planned | 2026-11-14 | test_transport · test_discovery (component references); COM-A04 (physical contention qualification pending) | — |
+| [COM-T-008](comm/technical.md#L93) | implemented | — | test_node_runtime · test_rs485_runtime | — |
+| [COM-T-009](comm/technical.md#L105) | implemented | — | test_bus_service · test_pc_status_poll | — |
+| [COM-T-010](comm/technical.md#L117) | implemented | — | test_node_identity | — |
+| [COM-T-011](comm/technical.md#L129) | implemented | — | check 6 COMM_LOAD | — |
+| [COM-T-012](comm/technical.md#L141) | implemented | — | test_http · test_wc_api | — |
+| [COM-T-013](comm/technical.md#L153) | planned | — | [GS-40](LEGACY-REFERENCES.md#gs-40) | [GP-26](../plans/gpt_plan.md#L610) |
+| [COM-T-014](comm/technical.md#L165) | planned | — | — | Task-3 |
+| [COM-T-015](comm/technical.md#L177) | planned | — | Planned acceptance COM-A03: interface review plus host tests for CCU reset, PSU reset, stale heartbeat and unauthorized role commands; no response shall invent valid telemetry or energize an unauthorized output. | — |
+| [COM-T-016](comm/technical.md#L189) | planned | — | Planned acceptance COM-A04: simultaneous default and maximum-node HELLO responses, identical address/serial, late reply, reboot mid-sweep and persistent contention; assert bounded termination, explicit unresolved nodes and no false complete inventory. | [GP-17](../plans/gpt_plan.md#L484) |
+| [COM-T-017](comm/technical.md#L201) | planned | — | Planned acceptance COM-A05: host/target golden byte vectors and mixed-version/role tests; duplicate START/RENEW, stale STOP, CRC-valid legacy actuation and unsupported diagnostic requests shall yield no extra actuation and an explicit compatible result or safe rejection. | — |
+| [COM-T-018](comm/technical.md#L213) | planned | — | Planned acceptance COM-A06: min/max and inconsistent profiles, saturated queues, lost responses and delayed service; measure bounded stop/freshness behavior against the selected profile, with target timing evidence required separately. | — |
+| [FLS-F-001](flash-sim/functional.md#L5) | planned | — | Planned acceptance FLS-A01: save/reopen/snapshot/clone, reboot retaining bytes, explicit erase, import truncated/incompatible image and inspect a failed commit; verify distinct results and no implicit re-arm or secret export. | [GP-10](../plans/gpt_plan.md#L386) |
+| [FLS-T-001](flash-sim/technical.md#L5) | implemented | — | S07 tear-matrix tests 0/4/8/12/16/18 | — |
+| [FLS-T-002](flash-sim/technical.md#L17) | implemented | — | S07 reopen-from-medium test | — |
+| [FLS-T-003](flash-sim/technical.md#L29) | planned | — | [GS-32](LEGACY-REFERENCES.md#gs-32) | [GP-09](../plans/gpt_plan.md#L372) |
+| [FLS-T-004](flash-sim/technical.md#L41) | planned | — | [GS-33](LEGACY-REFERENCES.md#gs-33) | [GP-10](../plans/gpt_plan.md#L386) |
+| [FLS-T-005](flash-sim/technical.md#L53) | implemented | 2026-11-15 | [GS-19](LEGACY-REFERENCES.md#gs-19); test_operation · test_operation_store · test_operation_compact · test_ccu_runtime · test_control_compaction_unit · test_control_compaction · test_host_owner_http | [GP-11](../plans/gpt_plan.md#L400) |
+| [FLS-T-006](flash-sim/technical.md#L71) | planned | — | [GS-35](LEGACY-REFERENCES.md#gs-35) | [GP-27](../plans/gpt_plan.md#L623) |
+| [FLS-T-007](flash-sim/technical.md#L83) | planned | — | [GS-34](LEGACY-REFERENCES.md#gs-34)/[GS-35](LEGACY-REFERENCES.md#gs-35) | [GP-28](../plans/gpt_plan.md#L637) |
+| [FLS-T-008](flash-sim/technical.md#L95) | implemented | — | S15 wrap/SD-removal tests | — |
+| [FLS-T-009](flash-sim/technical.md#L107) | implemented | — | config-service suite · manifest suite · region suite | — |
+| [FLS-T-010](flash-sim/technical.md#L119) | implemented | — | operation-store suites · clock-store torn-position tests | — |
+| [FLS-T-011](flash-sim/technical.md#L131) | implemented | — | test_sd_history | — |
+| [FLS-T-012](flash-sim/technical.md#L143) | implemented | — | zone-persist tests | — |
+| [FLS-T-013](flash-sim/technical.md#L155) | planned | 2026-11-14 | Planned acceptance FLS-A02: geometry/alignment/bit-transition limits per medium, absent versus permission-denied file, short/extra bytes, identity/layout mismatch and concurrent isolated runs; invalid image load leaves published state unchanged. Verified adapter milestone: test_file_media (17 cases), test_host_persist_startup; production namespaces and complete profile coverage pending (docs/implementing.md). | [GP-10](../plans/gpt_plan.md#L386) |
+| [FLS-T-014](flash-sim/technical.md#L167) | planned | 2026-11-14 | Planned acceptance FLS-A03: fail every required publication barrier and each relevant record write/erase boundary, reopen using only durable bytes, assert no false durable success, no mixed generation and no replay of interrupted watering. Verified adapter milestone: test_file_media (both-adapter required-barrier matrix with reopened bytes); integrated journal/product acknowledgement recovery pending (docs/implementing.md). | [GP-10](../plans/gpt_plan.md#L386) / [GP-11](../plans/gpt_plan.md#L400) |
+| [FLS-T-015](flash-sim/technical.md#L179) | planned | — | Planned acceptance FLS-A04: isolated CI matrix covering every listed condition with reopened-media and output assertions, bounded wall/virtual deadlines and retained failing images; unsupported hardware durability shall remain an explicit qualification gap. | [GP-10](../plans/gpt_plan.md#L386) / [GP-36](../plans/gpt_plan.md#L750) |
+| [FLT-F-001](fault-sim/functional.md#L5) | planned | — | Planned acceptance FLT-A01: schedule, apply, inspect and remove one supported fault per boundary family; submit unsupported target/mode and verify refusal, unchanged inputs and truthful timeline state. | [GP-24](../plans/gpt_plan.md#L580) |
+| [FLT-F-002](fault-sim/functional.md#L17) | planned | — | Planned acceptance FLT-A02: inject common rail/bus failure plus stuck valve, remove only one input and verify remaining hazard/inhibition; remove all and verify separate product recovery/re-arm and no resumed dose. | [GP-24](../plans/gpt_plan.md#L580) |
+| [FLT-T-001](fault-sim/technical.md#L5) | planned | — | [GS-44](LEGACY-REFERENCES.md#gs-44) | [GP-24](../plans/gpt_plan.md#L580) |
+| [FLT-T-002](fault-sim/technical.md#L17) | implemented | — | S08 fault-injection tests · S07 tear matrix 0/4/8/12/16/18 | — |
+| [FLT-T-003](fault-sim/technical.md#L29) | implemented | — | test_rs485_driver_faults | — |
+| [FLT-T-004](fault-sim/technical.md#L41) | blocked | — | [GS-23](LEGACY-REFERENCES.md#gs-23)/[GS-24](LEGACY-REFERENCES.md#gs-24) | [GP-24](../plans/gpt_plan.md#L580)/[GP-21](../plans/gpt_plan.md#L540) |
+| [FLT-T-005](fault-sim/technical.md#L53) | planned | — | Planned acceptance FLT-A03: concurrent runs with equal IDs, repeated seeded intermittent faults, overlapping overrides, reset with pending injection and isolated PC/VC reboot; compare canonical symptoms and prove no cross-run or unintended all-node reset. | [GP-24](../plans/gpt_plan.md#L580) |
+| [FLT-T-006](fault-sim/technical.md#L65) | planned | — | Planned acceptance FLT-A04: bypass a detector intentionally and verify the behavioral oracle fails although injection state is effective; unsupported VC pressure fault shall not become hardware-qualified evidence. | [GP-24](../plans/gpt_plan.md#L580) |
+| [PC-F-001](pc/functional.md#L5) | planned | — | [GS-29](LEGACY-REFERENCES.md#gs-29) | [GP-30](../plans/gpt_plan.md#L665) |
+| [PC-F-002](pc/functional.md#L17) | implemented | — | SC16-SC22 | — |
+| [PC-F-003](pc/functional.md#L29) | implemented | — | fault-ack SC69 | — |
+| [PC-F-004](pc/functional.md#L47) | planned | — | Planned mode/authority matrix: blank/corrupt/valid program, WC-controlled reset, diagnostic host attached and mode switch while active; exactly one owner, no unintended actuation. | [GP-01](../plans/gpt_plan.md#L264)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-F-005](pc/functional.md#L59) | planned | — | Planned acceptance: each outlet, partial stop, meter loss and reserve changeover; no requested volume substituted for missing measurements. | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-F-006](pc/functional.md#L71) | planned | — | Planned acceptance: alternating healthy pumps, one failed, both failed, low-flow caused by empty tank and resource boundary; no destructive retry on a shared hazard. | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-F-007](pc/functional.md#L83) | planned | — | Planned acceptance: all four outlets sequenced, operator stop in each stage, incorrect setup symptom, missing telemetry and maximum timeout produce explicit terminal outcomes. | [GP-30](../plans/gpt_plan.md#L665) |
+| [PC-F-008](pc/functional.md#L95) | planned | — | Planned read/write/readback tests in both modes; invalid limits rejected; active fault survives acknowledgement and selective service-counter reset. | [GP-20](../plans/gpt_plan.md#L526)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-F-009](pc/functional.md#L107) | planned | — | Planned waveform/state-table tests including 200/500 ms sharp, 100/1000 ms short, 100/100 ms frequent and one-second soft cycles; timing tolerance remains a target measurement parameter. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
+| [PC-T-001](pc/technical.md#L5) | planned | — | [GS-09](LEGACY-REFERENCES.md#gs-09)/[GS-22](LEGACY-REFERENCES.md#gs-22) | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-T-002](pc/technical.md#L17) | planned | — | [GS-25](LEGACY-REFERENCES.md#gs-25) | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-T-003](pc/technical.md#L29) | planned | — | [GS-26](LEGACY-REFERENCES.md#gs-26) | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-T-004](pc/technical.md#L41) | implemented | — | test_pc | — |
+| [PC-T-005](pc/technical.md#L53) | implemented | — | test_pc · test_pc_node | — |
+| [PC-T-006](pc/technical.md#L65) | implemented | — | test_pc | — |
+| [PC-T-007](pc/technical.md#L77) | implemented | — | level round-trip tests | — |
+| [PC-T-008](pc/technical.md#L89) | planned | — | [GS-01](LEGACY-REFERENCES.md#gs-01) | [GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-009](pc/technical.md#L107) | planned | — | Planned concurrent-command tests for every request class, STOP/protection at each transition and invalid output maps; at most one admitted hydraulic operation. | [GP-18](../plans/gpt_plan.md#L497)/[GP-20](../plans/gpt_plan.md#L526)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-010](pc/technical.md#L119) | planned | — | Planned boundary tests at 5% and above, PWM saturation, sensor latency/staleness and blocked path; stability/overshoot acceptance requires approved bench-derived CP-04 bounds. | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-T-011](pc/technical.md#L131) | planned | — | Planned pulse-train tests at zero, minimum, maximum, bounce and counter wrap; gravimetric dose error <= approved CP-03 envelope, including stop overshoot. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
+| [PC-T-012](pc/technical.md#L143) | planned | — | Planned fault matrix: common reference error, wet sensor trip, frozen pressure, absent flow, empty tank and blocked valve; no simulator fault label enters controller diagnosis. | [GP-20](../plans/gpt_plan.md#L526)/[GP-21](../plans/gpt_plan.md#L540)/[GP-34](../plans/gpt_plan.md#L722) |
+| [PC-T-013](pc/technical.md#L155) | planned | — | Planned capacity ledger for 128 KiB and power cuts at each record boundary; readback retains prior committed settings and conservative active-operation accounting. | [GP-09](../plans/gpt_plan.md#L372)/[GP-10](../plans/gpt_plan.md#L386)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-014](pc/technical.md#L167) | planned | — | Planned standalone tests: invalid RTC, backward/forward time jump, diagnostic attach, reset in delivery and missed occurrence; no duplicate or uncontrolled catch-up. | [GP-06](../plans/gpt_plan.md#L330)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-015](pc/technical.md#L179) | planned | — | Planned tests: dead-zone/full/empty level, missing echo, missing I2C device and stale conversion; units/validity round-trip without invented sensor values. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
+| [SIM-F-001](sim/functional.md#L15) | implemented | — | test_simui_topology | — |
+| [SIM-F-002](sim/functional.md#L48) | implemented | — | test_config · test_scenario | — |
+| [SIM-F-003](sim/functional.md#L60) | implemented | — | test_simui_topology · test_sim_vc_add_to_wc_zones | — |
+| [SIM-F-004](sim/functional.md#L83) | implemented | — | test_simui_topology | — |
+| [SIM-F-005](sim/functional.md#L95) | implemented | — | test_simui_topology | — |
+| [SIM-F-006](sim/functional.md#L107) | planned | 2026-11-14 | test_simui_topology (legacy component reference); UI-S05 and SIM-A01 (provenance qualification pending) | — |
+| [SIM-F-007](sim/functional.md#L119) | planned | 2026-11-14 | test_simui_topology (legacy component reference); UI-S01 and SIM-A01 (provenance qualification pending) | — |
+| [SIM-F-008](sim/functional.md#L131) | implemented | — | test_sim_speed | — |
+| [SIM-F-009](sim/functional.md#L147) | implemented | — | test_simui_api | — |
+| [SIM-F-010](sim/functional.md#L159) | planned | 2026-11-14 | test_physics · test_simui_topology (legacy component references); UI-S05/UI-S11 and SIM-A01 (hardware-observability qualification pending) | — |
+| [SIM-F-011](sim/functional.md#L171) | implemented | — | test_simui_topology | — |
+| [SIM-F-012](sim/functional.md#L183) | planned | — | Planned acceptance SIM-A01: browser walkthrough of every window/field in test-ui.md using WC, PC, line and VC selection; attempt read-only edits and verify product commands traverse the product path. | — |
+| [SIM-F-013](sim/functional.md#L195) | planned | — | Planned acceptance SIM-A02: replay a failing manual session headlessly at multiple pacing rates with identical ordered virtual observations; retaining media versus erasing it shall produce the documented distinct initial states. | — |
+| [SIM-F-014](sim/functional.md#L207) | planned | — | Planned acceptance SIM-A03: clean isolated campaign with at least 50 distinct behavioral cases across the coverage allocation; introduce one false expectation and one unsupported capability and verify non-success exit/report without silently reducing the count. | [GP-36](../plans/gpt_plan.md#L750) |
+| [SIM-F-015](sim/functional.md#L219) | planned | — | Planned acceptance SIM-A04: load all four fixtures, reject a 33rd product VC, show all 32 at maximum, distinguish the two defaults and run PC-only watering while proving no WC bus commands exist. | — |
+| [SIM-T-001](sim/technical.md#L5) | planned | — | [GS-42](LEGACY-REFERENCES.md#gs-42) | [GP-19](../plans/gpt_plan.md#L512) / [GP-23](../plans/gpt_plan.md#L567) |
+| [SIM-T-002](sim/technical.md#L17) | planned | — | [GS-42](LEGACY-REFERENCES.md#gs-42) | [GP-22](../plans/gpt_plan.md#L553) |
+| [SIM-T-003](sim/technical.md#L29) | planned | — | [GS-43](LEGACY-REFERENCES.md#gs-43) | [GP-23](../plans/gpt_plan.md#L567) |
+| [SIM-T-004](sim/technical.md#L41) | planned | — | [GS-45](LEGACY-REFERENCES.md#gs-45) | [GP-36](../plans/gpt_plan.md#L750) |
+| [SIM-T-005](sim/technical.md#L53) | implemented | — | test_engine | — |
+| [SIM-T-006](sim/technical.md#L65) | implemented | — | test_physics | — |
+| [SIM-T-007](sim/technical.md#L77) | implemented | — | test_rs485_network | — |
+| [SIM-T-008](sim/technical.md#L89) | implemented | — | test_simui_wc_projection · test_wc_sim_bridge | — |
+| [SIM-T-009](sim/technical.md#L101) | implemented | — | test_file_media · test_sim_speed | — |
+| [SIM-T-010](sim/technical.md#L113) | planned | — | Planned acceptance SIM-A05: trace browser/manual/scheduled/moisture commands through shared controller, wire, actuator and sensor paths; disconnect each adapter and verify natural failure instead of projection-created success. | [GP-19](../plans/gpt_plan.md#L512) / [GP-23](../plans/gpt_plan.md#L567) |
+| [SIM-T-011](sim/technical.md#L125) | planned | — | Planned acceptance SIM-A06: same seed/input at x1/x2/x10 and with different polling clients yields identical canonical virtual trace; test same-instant stop/renewal, civil clock jump, reset with pending action and stale browser mutation. | [GP-23](../plans/gpt_plan.md#L567) |
+| [SIM-T-012](sim/technical.md#L137) | planned | — | Planned acceptance SIM-A07: adapter inventory review, model-only pressure isolation, conservation residual over repeat cycles, sensor lag/invalidity and simultaneous replies; report the hardware evidence still required for every unqualified limit. | [GP-22](../plans/gpt_plan.md#L553) |
+| [SIM-T-013](sim/technical.md#L149) | planned | — | Planned acceptance SIM-A08: clean host-only build/campaign, two concurrent isolated runs, deliberate assertion failure, hang, stale-media contamination and missing-browser dependency; verify bounded non-success plus replay artifacts, with no claim that host pass proves target operation. | [GP-36](../plans/gpt_plan.md#L750) |
+| [SYS-F-001](system/functional.md#L5) | planned | — | [GS-07](LEGACY-REFERENCES.md#gs-07) | [GP-18](../plans/gpt_plan.md#L497) |
+| [SYS-F-002](system/functional.md#L17) | planned | — | [GS-16](LEGACY-REFERENCES.md#gs-16) | [GP-06](../plans/gpt_plan.md#L330)/[GP-34](../plans/gpt_plan.md#L722) |
+| [SYS-F-003](system/functional.md#L29) | planned | — | [GS-30](LEGACY-REFERENCES.md#gs-30) | [GP-30](../plans/gpt_plan.md#L665) |
+| [SYS-F-004](system/functional.md#L41) | planned | — | [GS-31](LEGACY-REFERENCES.md#gs-31) | [GP-31](../plans/gpt_plan.md#L678) |
+| [SYS-F-005](system/functional.md#L53) | planned | — | [GS-41](LEGACY-REFERENCES.md#gs-41) | [GP-39](../plans/gpt_plan.md#L791) |
+| [SYS-F-006](system/functional.md#L65) | planned | — | system/acceptance.md SA-01, SA-02, SA-03 (specified, not executed) | requirements-to-architecture |
+| [SYS-F-007](system/functional.md#L77) | planned | — | system/acceptance.md SA-03, SA-04 (specified, not executed) | requirements-to-architecture |
+| [SYS-F-008](system/functional.md#L89) | planned | — | system/acceptance.md SA-05, SA-06 (specified, not executed) | requirements-to-architecture |
+| [SYS-F-009](system/functional.md#L101) | planned | — | system/acceptance.md SA-07 (specified, not executed) | requirements-to-architecture |
+| [SYS-F-010](system/functional.md#L113) | planned | — | system/acceptance.md SA-12 (specified, not executed) | requirements-to-architecture |
+| [SYS-F-011](system/functional.md#L125) | planned | — | system/acceptance.md SA-08, SA-09 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-001](system/technical.md#L5) | blocked | — | [GS-01](LEGACY-REFERENCES.md#gs-01)/[GS-02](LEGACY-REFERENCES.md#gs-02) | [GP-04](../plans/gpt_plan.md#L303) |
+| [SYS-T-002](system/technical.md#L17) | planned | — | [GS-07](LEGACY-REFERENCES.md#gs-07)/[GS-12](LEGACY-REFERENCES.md#gs-12) | [GP-18](../plans/gpt_plan.md#L497) |
+| [SYS-T-003](system/technical.md#L29) | planned | 2026-11-14 | [GS-05](LEGACY-REFERENCES.md#gs-05)/[GS-06](LEGACY-REFERENCES.md#gs-06); test_operation_store · test_ccu_runtime · test_operation_api · test_host_owner_http (verified retained-key/owner and two-zone retry milestones; full remaining contracts pending; docs/implementing.md) | [GP-18](../plans/gpt_plan.md#L497) |
+| [SYS-T-004](system/technical.md#L41) | planned | — | [GS-13](LEGACY-REFERENCES.md#gs-13)/[GS-16](LEGACY-REFERENCES.md#gs-16) | [GP-06](../plans/gpt_plan.md#L330) |
+| [SYS-T-005](system/technical.md#L53) | planned | 2026-11-15 | [GS-19](LEGACY-REFERENCES.md#gs-19); test_operation_store · test_ccu_runtime · test_watering_loop · test_host_owner_http (verified same-writer policy/V5 reservation/settlement, rebase and restriction preservation; complete clean checkpoints and remaining wet-operation/target contracts pending; docs/implementing.md) | [GP-11](../plans/gpt_plan.md#L400) |
+| [SYS-T-006](system/technical.md#L65) | planned | 2026-11-15 | [GS-23](LEGACY-REFERENCES.md#gs-23)/[GS-24](LEGACY-REFERENCES.md#gs-24); test_wc_coordinator · test_ccu_runtime · test_host_owner_http (verified electrical-only ACK classification, qualified fresh quiet-flow observation and preserved uncertainty; full fault scope and installed hydraulic qualification pending; docs/implementing.md) | [GP-18](../plans/gpt_plan.md#L497)/[GP-21](../plans/gpt_plan.md#L540) |
+| [SYS-T-007](system/technical.md#L77) | planned | — | [GS-14](LEGACY-REFERENCES.md#gs-14)/[GS-25](LEGACY-REFERENCES.md#gs-25) | [GP-21](../plans/gpt_plan.md#L540) |
+| [SYS-T-008](system/technical.md#L89) | planned | 2026-11-14 | [GS-18](LEGACY-REFERENCES.md#gs-18)/[GS-32](LEGACY-REFERENCES.md#gs-32); test_config_service · test_ccu_runtime · test_watering_loop · test_wc_api_json (verified portable/validation milestones; production owner routing and full closure pending; docs/implementing.md) | [GP-09](../plans/gpt_plan.md#L372) |
+| [SYS-T-009](system/technical.md#L101) | planned | 2026-11-14 | [GS-19](LEGACY-REFERENCES.md#gs-19)/[GS-33](LEGACY-REFERENCES.md#gs-33); test_file_media · test_wc_config_faults · test_host_persist_startup (verified adapter/refusal milestones only; product per-response durable composition pending; docs/implementing.md) | [GP-10](../plans/gpt_plan.md#L386) |
+| [SYS-T-010](system/technical.md#L113) | planned | — | [GS-05](LEGACY-REFERENCES.md#gs-05)/[GS-34](LEGACY-REFERENCES.md#gs-34) | [GP-27](../plans/gpt_plan.md#L623) |
+| [SYS-T-011](system/technical.md#L125) | planned | — | [GS-35](LEGACY-REFERENCES.md#gs-35)/[GS-36](LEGACY-REFERENCES.md#gs-36) | [GP-27](../plans/gpt_plan.md#L623) |
+| [SYS-T-012](system/technical.md#L137) | planned | — | [GS-37](LEGACY-REFERENCES.md#gs-37) | [GP-32](../plans/gpt_plan.md#L692) |
+| [SYS-T-013](system/technical.md#L149) | planned | — | [GS-17](LEGACY-REFERENCES.md#gs-17) | [GP-34](../plans/gpt_plan.md#L722) |
+| [SYS-T-014](system/technical.md#L161) | planned | — | [GS-46](LEGACY-REFERENCES.md#gs-46) | [GP-37](../plans/gpt_plan.md#L764) |
+| [SYS-T-015](system/technical.md#L173) | implemented | — | test_units | — |
+| [SYS-T-016](system/technical.md#L185) | implemented | — | test_time | — |
+| [SYS-T-017](system/technical.md#L197) | planned | 2026-11-14 | s02-size-report.md · s19-resource-ledger.md (component evidence); system/acceptance.md SA-11 (complete-service qualification pending) | — |
+| [SYS-T-018](system/technical.md#L209) | planned | — | system/acceptance.md SA-10 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-019](system/technical.md#L221) | planned | — | system/acceptance.md SA-05, SA-11 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-020](system/technical.md#L233) | planned | — | system/acceptance.md SA-06, SA-10, SA-11 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-021](system/technical.md#L245) | planned | — | system/acceptance.md SA-13 (specified, not executed) | requirements-to-architecture |
+| [UI-F-001](webui/functional.md#L30) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-002](webui/functional.md#L42) | planned | — | [GS-39](LEGACY-REFERENCES.md#gs-39) | [GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-003](webui/functional.md#L54) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-39](../plans/gpt_plan.md#L791) |
+| [UI-F-004](webui/functional.md#L66) | implemented | — | test_wc_api | — |
+| [UI-F-005](webui/functional.md#L82) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-01 · UI-AC-10 (planned) | — |
+| [UI-F-006](webui/functional.md#L121) | implemented | — | test_wc_api | — |
+| [UI-F-007](webui/functional.md#L143) | implemented | — | test_wc_api | — |
+| [UI-F-008](webui/functional.md#L171) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-10 · UI-AC-12 (planned) | — |
+| [UI-F-009](webui/functional.md#L201) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-05 · UI-AC-15 (planned) | — |
+| [UI-F-010](webui/functional.md#L230) | implemented | — | test_wc_api | — |
+| [UI-F-011](webui/functional.md#L251) | implemented | — | test_wc_api | — |
+| [UI-F-012](webui/functional.md#L273) | implemented | — | test_wc_api | — |
+| [UI-F-013](webui/functional.md#L294) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-14 (planned) | — |
+| [UI-F-014](webui/functional.md#L339) | planned | — | UI-AC-01 · UI-AC-02 · UI-AC-03 (planned, screen-specification.md) | [GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-015](webui/functional.md#L355) | planned | — | UI-AC-04 · UI-AC-05 (planned) | [GP-07](../plans/gpt_plan.md#L344)/[GP-09](../plans/gpt_plan.md#L372) |
+| [UI-F-016](webui/functional.md#L374) | planned | — | UI-AC-06 · UI-AC-07 (planned) | [GP-07](../plans/gpt_plan.md#L344)/[GP-08](../plans/gpt_plan.md#L358)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-017](webui/functional.md#L392) | planned | — | UI-AC-07 (planned) | [GP-08](../plans/gpt_plan.md#L358)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-018](webui/functional.md#L408) | planned | — | UI-AC-08 · UI-AC-09 (planned) | [GP-18](../plans/gpt_plan.md#L497)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-019](webui/functional.md#L427) | planned | — | UI-AC-09 · UI-AC-10 (planned) | [GP-21](../plans/gpt_plan.md#L540)/[GP-26](../plans/gpt_plan.md#L610)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-020](webui/functional.md#L444) | planned | — | UI-AC-11 (planned) | [GP-12](../plans/gpt_plan.md#L415)/[GP-30](../plans/gpt_plan.md#L665)/[GP-31](../plans/gpt_plan.md#L678) |
+| [UI-F-021](webui/functional.md#L461) | planned | — | UI-AC-12 (planned) | [GP-27](../plans/gpt_plan.md#L623)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-022](webui/functional.md#L479) | planned | — | UI-AC-13 · UI-AC-14 (planned) | [GP-30](../plans/gpt_plan.md#L665)/[GP-32](../plans/gpt_plan.md#L692) |
+| [UI-F-023](webui/functional.md#L496) | planned | — | UI-AC-15 · UI-AC-16 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-39](../plans/gpt_plan.md#L791) |
+| [UI-F-024](webui/functional.md#L513) | planned | — | UI-AC-17 · UI-AC-18 (planned) | — |
+| [UI-F-025](webui/functional.md#L532) | planned | — | UI-AC-02 · UI-AC-03 · UI-AC-18 (planned) | [GP-29](../plans/gpt_plan.md#L650)/[GP-35](../plans/gpt_plan.md#L737) |
+| [UI-T-001](webui/technical.md#L9) | planned | — | [GS-34](LEGACY-REFERENCES.md#gs-34)/[GS-35](LEGACY-REFERENCES.md#gs-35) | [GP-28](../plans/gpt_plan.md#L637) |
+| [UI-T-002](webui/technical.md#L22) | planned | — | [GS-40](LEGACY-REFERENCES.md#gs-40) | [GP-26](../plans/gpt_plan.md#L610) |
+| [UI-T-003](webui/technical.md#L34) | implemented | — | test_webui_serve | — |
+| [UI-T-004](webui/technical.md#L46) | implemented | — | test_cors · test_http | — |
+| [UI-T-005](webui/technical.md#L58) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-35](../plans/gpt_plan.md#L737) |
+| [UI-T-006](webui/technical.md#L70) | planned | — | UI-AC-09 · UI-AC-10 · UI-AC-14 (planned) | [GP-25](../plans/gpt_plan.md#L593)/[GP-26](../plans/gpt_plan.md#L610)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-007](webui/technical.md#L88) | planned | — | UI-AC-05 · UI-AC-08 · UI-AC-15 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-25](../plans/gpt_plan.md#L593)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-008](webui/technical.md#L106) | planned | — | UI-AC-10 · UI-AC-12 (planned) | [GP-26](../plans/gpt_plan.md#L610)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-009](webui/technical.md#L128) | planned | — | UI-AC-12 · UI-AC-14 · UI-AC-16 (planned) | [GP-28](../plans/gpt_plan.md#L637)/[GP-32](../plans/gpt_plan.md#L692)/[GP-39](../plans/gpt_plan.md#L791) |
+| [UI-T-010](webui/technical.md#L146) | planned | — | UI-AC-17 · UI-AC-18 (planned) | — |
+| [VC-F-001](vc/functional.md#L5) | deprecated | 2026-11-14 | test_vc | — |
+| [VC-F-002](vc/functional.md#L27) | planned | — | Planned one-plant/group fixtures; opening one VC cannot address a subgroup; commanded/electrical/unsupported-position states remain separate in status. | [GP-14](../plans/gpt_plan.md#L443)/[GP-34](../plans/gpt_plan.md#L722) |
+| [VC-F-003](vc/functional.md#L39) | planned | — | Planned telemetry tests: unplug temperature, short/open soil input where detectable, stale ADC and uncalibrated light; report channel-specific unavailable/invalid states. | [GP-14](../plans/gpt_plan.md#L443)/[GP-34](../plans/gpt_plan.md#L722) |
+| [VC-F-004](vc/functional.md#L51) | planned | — | Planned detectability matrix: disconnected coil, shorted coil, stuck-open/stuck-closed mechanism, failed divider and absent supply; indistinguishable observations must not yield different certain diagnoses. | [GP-21](../plans/gpt_plan.md#L540)/[GP-34](../plans/gpt_plan.md#L722) |
+| [VC-F-005](vc/functional.md#L63) | planned | — | Planned waveform tests: 200 ms flash every two seconds for link loss, two-second startup ramp, one-second on/off fault; frequent pattern and soft curve need approved timing/tolerance. | [GP-34](../plans/gpt_plan.md#L722) |
+| [VC-T-001](vc/technical.md#L5) | implemented | — | test_vc | — |
+| [VC-T-002](vc/technical.md#L17) | implemented | — | test_vc | — |
+| [VC-T-003](vc/technical.md#L29) | implemented | — | test_node_identity | — |
+| [VC-T-004](vc/technical.md#L41) | planned | — | [GS-08](LEGACY-REFERENCES.md#gs-08) | [GP-14](../plans/gpt_plan.md#L443) |
+| [VC-T-005](vc/technical.md#L59) | planned | — | Planned ADC fixtures plus bench mapping of each detectable electrical fault; physically jammed valve with normal voltage must not produce a fabricated position result. | [GP-21](../plans/gpt_plan.md#L540)/[GP-34](../plans/gpt_plan.md#L722) |
+| [VC-T-006](vc/technical.md#L71) | planned | — | Planned tests: sample before warm-up, parasite voltage, short/open input, bad DS18B20 integrity, conversion timeout and light saturation; invalid channels never become moisture-policy evidence. | [GP-34](../plans/gpt_plan.md#L722) |
+| [VC-T-007](vc/technical.md#L83) | planned | — | Planned exact-boundary timer tests, delayed duplicate OPEN, UART blocked, reset while energized and power brownout; output off within approved target CP-11 bound. | [GP-14](../plans/gpt_plan.md#L443)/[GP-34](../plans/gpt_plan.md#L722) |
+| [VC-T-008](vc/technical.md#L95) | planned | — | Planned blank, torn, duplicate-serial/address and interrupted-provisioning tests; no wrong node energizes; exact erase geometry/endurance ledger required before deployment. | [GP-14](../plans/gpt_plan.md#L443)/[GP-17](../plans/gpt_plan.md#L484)/[GP-34](../plans/gpt_plan.md#L722) |
+| [VC-T-009](vc/technical.md#L107) | planned | — | Planned cadence/counter tests, reset during open interval and invalid-sensor precheck; report unsupported pre-energization coil discrimination rather than pass. | [GP-21](../plans/gpt_plan.md#L540)/[GP-34](../plans/gpt_plan.md#L722) |
+| [WC-F-001](wc/functional.md#L5) | planned | 2026-11-14 | [GS-09](LEGACY-REFERENCES.md#gs-09); test_config_service · test_ccu_runtime (verified four/eight-plant basis, 35-zone profile and advancing-time dispatch; production/physical qualification pending; docs/implementing.md) | [GP-07](../plans/gpt_plan.md#L344)/[GP-09](../plans/gpt_plan.md#L372) |
+| [WC-F-002](wc/functional.md#L17) | planned | 2026-11-14 | [GS-10](LEGACY-REFERENCES.md#gs-10)/[GS-11](LEGACY-REFERENCES.md#gs-11); test_ccu_runtime · test_watering_loop (verified typed policy/soil binding, retained state and OFF-enable milestones; production routing and durable policy recovery pending; docs/implementing.md) | [GP-08](../plans/gpt_plan.md#L358) |
+| [WC-F-003](wc/functional.md#L29) | planned | — | [GS-15](LEGACY-REFERENCES.md#gs-15) | [GP-07](../plans/gpt_plan.md#L344) |
+| [WC-F-004](wc/functional.md#L41) | planned | — | [GS-20](LEGACY-REFERENCES.md#gs-20) | [GP-39](../plans/gpt_plan.md#L791) |
+| [WC-F-005](wc/functional.md#L53) | planned | — | [GS-20](LEGACY-REFERENCES.md#gs-20) | [GP-40](../plans/gpt_plan.md#L804) |
+| [WC-F-006](wc/functional.md#L65) | planned | — | [GS-29](LEGACY-REFERENCES.md#gs-29)/[GS-30](LEGACY-REFERENCES.md#gs-30) | [GP-30](../plans/gpt_plan.md#L665) |
+| [WC-F-007](wc/functional.md#L83) | planned | — | Planned acceptance: default and 32-VC fixtures; missing PC, duplicate identity, unknown time and disconnected WiFi produce distinct readiness reasons; confirmation cannot override missing hydraulic prerequisites. | [GP-19](../plans/gpt_plan.md#L512)/[GP-21](../plans/gpt_plan.md#L540) |
+| [WC-F-008](wc/functional.md#L95) | planned | — | Planned acceptance: close all browsers and disconnect WiFi through a scheduled occurrence; eligible work executes once, invalid-time work does not start, STOP remains effective. | [GP-19](../plans/gpt_plan.md#L512)/[GP-34](../plans/gpt_plan.md#L722) |
+| [WC-F-009](wc/functional.md#L107) | planned | — | Planned acceptance: run each depth with an unreachable VC, failed PSU sample and unsupported valve-position check; retain per-check outcomes and never synthesize PASS. | [GP-21](../plans/gpt_plan.md#L540)/[GP-30](../plans/gpt_plan.md#L665) |
+| [WC-F-010](wc/functional.md#L119) | planned | — | Planned acceptance: replace a VC at the same address with a new serial; no old calibration or lifetime counter silently becomes the new device's verified data; reject inverted thresholds and incompatible revisions. | [GP-09](../plans/gpt_plan.md#L372)/[GP-21](../plans/gpt_plan.md#L540) |
+| [WC-F-011](wc/functional.md#L131) | planned | — | Planned acceptance: mains loss, stale PSU UART, missing temperature and storage failure each produce honest states; emergency stop precedes any storage wait. | [GP-31](../plans/gpt_plan.md#L678) |
+| [WC-F-012](wc/functional.md#L143) | planned | — | Planned acceptance: populate every approved series for the retention interval at maximum inventory; verify wrap/gaps and typed watering/event queries. A scalar-slot count alone is not acceptance. | [GP-11](../plans/gpt_plan.md#L400)/[GP-24](../plans/gpt_plan.md#L580) |
+| [WC-T-001](wc/technical.md#L5) | planned | — | [GS-10](LEGACY-REFERENCES.md#gs-10)/[GS-14](LEGACY-REFERENCES.md#gs-14) | [GP-08](../plans/gpt_plan.md#L358) |
+| [WC-T-002](wc/technical.md#L17) | planned | — | [GS-13](LEGACY-REFERENCES.md#gs-13) | [GP-08](../plans/gpt_plan.md#L358) |
+| [WC-T-003](wc/technical.md#L29) | planned | 2026-11-15 | [GS-12](LEGACY-REFERENCES.md#gs-12)/[GS-21](LEGACY-REFERENCES.md#gs-21); test_budget · test_operation_store · test_ccu_runtime · test_host_owner_http (verified V5 shared normal-irrigation reservation/settlement, caps and intervals; wet maintenance/test integration and full qualification pending; docs/implementing.md) | [GP-12](../plans/gpt_plan.md#L415) |
+| [WC-T-004](wc/technical.md#L41) | planned | 2026-11-15 | [GS-21](LEGACY-REFERENCES.md#gs-21); test_budget · test_operation_store · test_host_control_owner · test_host_owner_http (verified explicit initial inventory, protected reserve, unknown fence and no-refill reopen; level/geometry qualification and measured refill/reconciliation pending; docs/implementing.md) | [GP-12](../plans/gpt_plan.md#L415) |
+| [WC-T-005](wc/technical.md#L53) | planned | — | [GS-27](LEGACY-REFERENCES.md#gs-27) | [GP-31](../plans/gpt_plan.md#L678) |
+| [WC-T-006](wc/technical.md#L65) | planned | — | [GS-28](LEGACY-REFERENCES.md#gs-28) | [GP-31](../plans/gpt_plan.md#L678) |
+| [WC-T-007](wc/technical.md#L77) | implemented | — | test_wc_coordinator | — |
+| [WC-T-008](wc/technical.md#L89) | implemented | — | test_dose_cycle · SC01-SC96 | — |
+| [WC-T-009](wc/technical.md#L101) | implemented | — | boot-readiness/cancel tests | — |
+| [WC-T-010](wc/technical.md#L113) | planned | — | — | [GP-19](../plans/gpt_plan.md#L512) |
+| [WC-T-011](wc/technical.md#L125) | implemented | — | test_wc_api | — |
+| [WC-T-012](wc/technical.md#L137) | implemented | — | test_wc_persist | — |
+| [WC-T-013](wc/technical.md#L149) | planned | — | [GS-14](LEGACY-REFERENCES.md#gs-14) | [GP-21](../plans/gpt_plan.md#L540) |
+| [WC-T-014](wc/technical.md#L161) | planned | — | [GS-39](LEGACY-REFERENCES.md#gs-39) | [GP-25](../plans/gpt_plan.md#L593) |
+| [WC-T-015](wc/technical.md#L173) | planned | — | [GS-31](LEGACY-REFERENCES.md#gs-31) | [GP-31](../plans/gpt_plan.md#L678) |
+| [WC-T-016](wc/technical.md#L185) | implemented | — | test_provisioning | — |
+| [WC-T-017](wc/technical.md#L203) | planned | — | Planned component contract tests: independent resets/link cuts, stale replies and protection-versus-enable conflict; no cross-link state confusion. | [GP-31](../plans/gpt_plan.md#L678)/[GP-34](../plans/gpt_plan.md#L722) |
+| [WC-T-018](wc/technical.md#L215) | planned | — | Planned pin/peripheral ledger review plus target compile; gate display orientation, PSU timer conflicts and unmapped CCU supply control until schematic evidence exists. | [GP-01](../plans/gpt_plan.md#L264)/[GP-34](../plans/gpt_plan.md#L722) |
+| [WC-T-019](wc/technical.md#L227) | planned | — | Planned boundary tests at warning/trip/recovery limits, stale ADC and 1-Wire CRC/missing-device faults; measured target reaction <= approved CP-11/CP-12 bounds. | [GP-31](../plans/gpt_plan.md#L678)/[GP-34](../plans/gpt_plan.md#L722) |
+| [WC-T-020](wc/technical.md#L239) | planned | — | Planned acceptance: overload one rail while the other remains within limits; failed enable and repeated heartbeat loss cannot create unbounded restart cycles. Exact delays/retries require CP-12 approval. | [GP-31](../plans/gpt_plan.md#L678) |
+| [WC-T-021](wc/technical.md#L251) | planned | — | Planned stress tests: SD busy, NOR write, display refresh and maximum telemetry concurrently; bounded queue rejection and STOP service within approved timing budget. | [GP-19](../plans/gpt_plan.md#L512)/[GP-34](../plans/gpt_plan.md#L722) |
+| [WC-T-022](wc/technical.md#L263) | planned | — | Planned exact-size ledger and full-profile retention test; interrupt each publication/compaction boundary and recover the previous valid essential generation. | [GP-09](../plans/gpt_plan.md#L372)/[GP-10](../plans/gpt_plan.md#L386)/[GP-11](../plans/gpt_plan.md#L400) |

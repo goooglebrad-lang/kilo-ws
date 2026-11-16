@@ -111,6 +111,37 @@ static void test_u64_browser_safe(void)
     TEST_ASSERT_EQUAL_size_t(0, irr_u64_decimal(12345ull, buf, 3));
 }
 
+static void test_key_and_canonical_intent(void)
+{
+    irr_operation_request_t a = {0};
+    a.trigger = IRR_OP_TRIGGER_MANUAL;
+    a.zone_id = 1u;
+    a.requested_volume_ul = 50u;
+    a.window_close_us = IRR_TIME_NEVER;
+    a.expiry_us = 1000;
+    TEST_ASSERT_FALSE(irr_operation_client_key_valid(NULL));
+    TEST_ASSERT_FALSE(irr_operation_client_key_valid(&a.client_key));
+    a.derived_window = true;
+    TEST_ASSERT_FALSE(irr_operation_request_valid(&a));
+    a.client_key.bytes[15] = 1u;
+    TEST_ASSERT_TRUE(irr_operation_client_key_valid(&a.client_key));
+    TEST_ASSERT_TRUE(irr_operation_request_valid(&a));
+    irr_operation_request_t b = a;
+    b.window_start_us = 20;
+    b.window_close_us = 200;
+    b.expiry_us = 300;
+    TEST_ASSERT_TRUE(irr_operation_request_same_intent(&a, &b));
+    a.derived_window = b.derived_window = false;
+    TEST_ASSERT_FALSE(irr_operation_request_same_intent(&a, &b));
+    b = a;
+    b.expiry_us = 300;
+    TEST_ASSERT_TRUE(irr_operation_request_same_intent(&a, &b));
+    a.trigger = IRR_OP_TRIGGER_SCHEDULED;
+    a.derived_window = true;
+    TEST_ASSERT_FALSE(irr_operation_request_valid(&a));
+    TEST_ASSERT_FALSE(irr_operation_request_same_intent(NULL, &b));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -118,5 +149,6 @@ int main(void)
     RUN_TEST(test_operation_request_valid);
     RUN_TEST(test_phase_outcome_separate);
     RUN_TEST(test_u64_browser_safe);
+    RUN_TEST(test_key_and_canonical_intent);
     return UNITY_END();
 }

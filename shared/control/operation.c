@@ -9,6 +9,29 @@
 
 #include "shared/control/operation.h"
 
+bool irr_operation_client_key_valid(const irr_operation_client_key_t *key)
+{
+    if (key == NULL) return false;
+    for (size_t i = 0; i < sizeof(key->bytes); ++i)
+        if (key->bytes[i] != 0u) return true;
+    return false;
+}
+
+bool irr_operation_request_same_intent(const irr_operation_request_t *a,
+                                     const irr_operation_request_t *b)
+{
+    return a != NULL && b != NULL && a->trigger == b->trigger &&
+        a->zone_id == b->zone_id &&
+        a->expected_config_revision == b->expected_config_revision &&
+        a->requested_volume_ul == b->requested_volume_ul &&
+        a->civil_open_epoch_s == b->civil_open_epoch_s &&
+        a->civil_close_epoch_s == b->civil_close_epoch_s &&
+        a->derived_window == b->derived_window &&
+        ((a->derived_window && a->trigger == IRR_OP_TRIGGER_MANUAL) ||
+         (a->window_start_us == b->window_start_us &&
+          a->window_close_us == b->window_close_us));
+}
+
 /** @brief Validate an operation ID (non-zero). */
 bool irr_operation_id_valid(irr_operation_id_t id)
 {
@@ -48,6 +71,8 @@ bool irr_operation_request_valid(const irr_operation_request_t *r)
     if (!irr_operation_trigger_valid(r->trigger)) {
         return false;
     }
+    if (r->derived_window && (r->trigger != IRR_OP_TRIGGER_MANUAL ||
+        !irr_operation_client_key_valid(&r->client_key))) return false;
     if (!irr_zone_id_valid(r->zone_id)) {
         return false;
     }
@@ -62,7 +87,7 @@ bool irr_operation_request_valid(const irr_operation_request_t *r)
     if ((r->window_start_us < 0 && r->window_start_us != IRR_TIME_NEVER) ||
         (r->window_close_us < 0 && r->window_close_us != IRR_TIME_NEVER) ||
         r->expiry_us < 0 || r->expiry_us == IRR_TIME_NEVER) {
-        return false; /* an idempotency retry window is required */
+        return false; /* an admission deadline is required */
     }
     if (r->civil_open_epoch_s < 0 || r->civil_close_epoch_s < 0 ||
         (r->civil_close_epoch_s == 0 && r->civil_open_epoch_s != 0) ||

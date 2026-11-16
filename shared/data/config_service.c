@@ -80,7 +80,9 @@ static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
         (unsigned)in->policy > IRR_CONFIG_MOISTURE ||
         (unsigned)in->basis > IRR_CONFIG_PER_PLANT ||
         (unsigned)in->recurrence.kind > IRR_RECUR_MONTHLY ||
-        in->plant_count < 1u || in->plant_count > 4u) return false;
+        in->plant_count < 1u ||
+        (in->network == IRR_NETWORK_PYRAMID &&
+         (in->plant_count & (in->plant_count - 1u)) != 0u)) return false;
     memset(z, 0, sizeof(*z));
     z->id = in->id; z->pc_serial = in->pc_serial; z->vc_serial = in->vc_serial;
     z->soil_serial = in->soil_serial; z->outlet = in->outlet;
@@ -246,6 +248,59 @@ irr_config_status_t irr_config_service_recover(irr_config_service_t *s,
 }
 
 /** @brief Copy the current snapshot. */
+bool irr_config_snapshot_digest(const irr_config_snapshot_t *snapshot,
+                                uint8_t out[IRR_SHA256_BYTES])
+{
+    if (snapshot == NULL || out == NULL || !snapshot->valid || !snapshot->ready ||
+        snapshot->count > IRR_CONFIG_SERVICE_MAX_ZONES || snapshot->highwater == UINT64_MAX ||
+        snapshot->revision == UINT64_MAX ||
+        (snapshot->count != 0u && snapshot->revision == 0u)) return false;
+    irr_config_zone_t normalized;
+    for (uint32_t i = 0; i < snapshot->count; ++i) {
+        if (!normalize(&snapshot->zones[i], &normalized) ||
+            normalized.id > snapshot->highwater) return false;
+        for (uint32_t j = 0; j < i; ++j) {
+            if (snapshot->zones[i].id == snapshot->zones[j].id ||
+                binding_conflict(&snapshot->zones[i], &snapshot->zones[j])) return false;
+        }
+    }
+    irr_sha256_ctx_t hash;
+    static const uint8_t domain[] = {'I','R','R','C','F','G',1,0};
+    uint8_t metadata[20], payload[SIZE];
+    put(metadata, snapshot->revision, 8);
+    put(metadata + 8, snapshot->highwater, 8);
+    put(metadata + 16, snapshot->count, 4);
+    if (!irr_sha256_init(&hash) || !irr_sha256_update(&hash, domain, sizeof(domain)) ||
+        !irr_sha256_update(&hash, metadata, sizeof(metadata))) return false;
+    uint64_t previous = 0;
+    for (uint32_t i = 0; i < snapshot->count; ++i) {
+        const irr_config_zone_t *selected = NULL;
+        for (uint32_t j = 0; j < snapshot->count; ++j) {
+            const irr_config_zone_t *zone = &snapshot->zones[j];
+            if (zone->id > previous && (selected == NULL || zone->id < selected->id)) selected = zone;
+        }
+        if (selected == NULL || !normalize(selected, &normalized)) return false;
+        encode(payload, &normalized, snapshot->revision, false);
+        if (!irr_sha256_update(&hash, payload, sizeof(payload))) return false;
+        previous = selected->id;
+    }
+    return irr_sha256_final(&hash, out);
+}
+
+bool irr_config_checkpoint_digest(const irr_config_snapshot_t *snapshot,
+    const uint8_t qualification[IRR_SHA256_BYTES], uint8_t out[IRR_SHA256_BYTES])
+{
+    if (qualification == NULL || out == NULL) return false;
+    uint8_t any = 0, config[IRR_SHA256_BYTES];
+    for (size_t i = 0; i < IRR_SHA256_BYTES; ++i) any |= qualification[i];
+    if (any == 0 || !irr_config_snapshot_digest(snapshot, config)) return false;
+    irr_sha256_ctx_t hash;
+    static const uint8_t domain[] = {'I','R','R','-','C','L','E','A','N',1};
+    return irr_sha256_init(&hash) && irr_sha256_update(&hash, domain, sizeof(domain)) &&
+        irr_sha256_update(&hash, config, sizeof(config)) &&
+        irr_sha256_update(&hash, qualification, IRR_SHA256_BYTES) && irr_sha256_final(&hash, out);
+}
+
 bool irr_config_service_snapshot(const irr_config_service_t *s, irr_config_snapshot_t *out)
 {
     if (s == NULL || out == NULL || !s->snapshot.valid) return false;

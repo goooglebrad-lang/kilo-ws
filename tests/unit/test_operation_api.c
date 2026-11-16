@@ -1,0 +1,526 @@
+// Requirements: SYS-T-003, SYS-T-005
+#include "unity.h"
+#include <stdio.h>
+#include <string.h>
+#include "controllers/wc/api/operation_api.h"
+#include "controllers/wc/api/wc_api.h"
+
+static char response[2048];
+static size_t response_size;
+static bool ready, duplicate, stopped;
+static unsigned starts;
+static unsigned aborts, stops;
+static bool abort_available;
+static irr_wc_operation_abort_result_t abort_result;
+static irr_operation_store_status_t result;
+static irr_operation_view_t view;
+static irr_operation_key_t received_key;
+static irr_operation_store_identity_t identity;
+static bool identity_available;
+static unsigned identities;
+
+static int write_response(void *ctx, const uint8_t *data, size_t length)
+{
+    (void)ctx;
+    if (length >= sizeof(response) - response_size) return -1;
+    memcpy(response + response_size, data, length);
+    response_size += length;
+    response[response_size] = '\0';
+    return 0;
+}
+
+static bool owner_ready(void *ctx) { (void)ctx; return ready; }
+static bool owner_identity(void *ctx, irr_operation_store_identity_t *out)
+{
+    TEST_ASSERT_EQUAL_PTR(&identity, ctx);
+    ++identities;
+    *out = identity;
+    return identity_available;
+}
+static irr_operation_store_status_t owner_start(void *ctx, uint64_t zone, uint64_t revision,
+    const irr_operation_key_t *key, irr_operation_view_t *out, bool *is_duplicate)
+{
+    (void)ctx;
+    ++starts;
+    TEST_ASSERT_EQUAL_UINT64(17, zone);
+    TEST_ASSERT_EQUAL_UINT64(4, revision);
+    received_key = *key;
+    *out = view;
+    *is_duplicate = duplicate;
+    return result;
+}
+static bool owner_get(void *ctx, irr_operation_id_t id, irr_operation_view_t *out)
+{
+    (void)ctx;
+    if (id != view.id) return false;
+    *out = view;
+    return true;
+}
+static bool owner_stop(void *ctx, irr_operation_id_t id)
+{
+    (void)ctx;
+    ++stops;
+    stopped = id == view.id;
+    return stopped;
+}
+static bool owner_abort(void *ctx, irr_wc_operation_abort_result_t *out)
+{
+    TEST_ASSERT_EQUAL_PTR(&abort_result, ctx);
+    ++aborts;
+    *out = abort_result;
+    return abort_available;
+}
+static bool owner_budget(void *ctx, irr_budget_t *out,
+                         irr_operation_budget_profile_t *profile, bool *is_ready)
+{
+    (void)ctx;
+    memset(profile, 0, sizeof(*profile));
+    profile->id = 7;
+    profile->capacity_ul = UINT64_C(50000000);
+    profile->reserve_ul = UINT64_C(1000000);
+    profile->count = 1;
+    (void)irr_budget_init(out, profile->capacity_ul, profile->reserve_ul);
+    (void)irr_budget_reconcile_tank(out, UINT64_C(10000000));
+    *is_ready = ready;
+    if (!ready) { out->tank_known = false; out->uncertain = true; }
+    return true;
+}
+
+void setUp(void)
+{
+    (void)irr_wc_operation_set_source(NULL);
+    memset(&view, 0, sizeof(view));
+    view.id = UINT64_C(9007199254740993);
+    view.zone_id = 17;
+    view.effective_revision = 4;
+    view.phase = IRR_OP_PHASE_QUEUED;
+    view.requested_ul = UINT64_C(9007199254740995);
+    view.common_meter_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    view.estimated_destination_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    view.uncertain_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    ready = true; duplicate = false; stopped = false; starts = 0;
+    aborts = 0; stops = 0; abort_available = true;
+    memset(&abort_result, 0, sizeof(abort_result));
+    abort_result.dispatched = true;
+    abort_result.control_suspended = true;
+    abort_result.durable_result = IRR_OPERATION_STORE_OK;
+    result = IRR_OPERATION_STORE_OK;
+    memset(&identity, 0, sizeof(identity));
+    identity.bytes[0] = 0x01;
+    identity.bytes[1] = 0xab;
+    identity.bytes[15] = 0xff;
+    identity_available = true; identities = 0;
+}
+void tearDown(void) { (void)irr_wc_operation_set_source(NULL); }
+
+static void attach(void)
+{
+    irr_wc_operation_source_t source = {0};
+    source.ready = owner_ready; source.start = owner_start;
+    source.get = owner_get; source.stop = owner_stop; source.durable = true;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&source));
+}
+
+static void call(irr_http_handler_t handler, const char *body, const char *query)
+{
+    irr_http_request_t req;
+    memset(&req, 0, sizeof(req));
+    if (body) { req.body_len = strlen(body); memcpy(req.body, body, req.body_len); }
+    if (query) snprintf(req.query, sizeof(req.query), "%s", query);
+    irr_http_stream_t stream = {NULL, NULL, write_response};
+    irr_http_response_t resp = {&stream, false, false};
+    response_size = 0; response[0] = '\0';
+    handler(&req, &resp);
+}
+
+static const char *valid = "{\"zone_id\":\"17\",\"expected_revision\":\"4\","
+    "\"idempotency_key\":\"0123456789abcdef0123456789abcdef\"}";
+
+static void test_keyed_start_and_duplicate_outcomes_are_lossless(void)
+{
+    attach();
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"9007199254740993\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"requested_ul\":\"9007199254740995\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"common_meter_ul\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"new_admission\":true"));
+    TEST_ASSERT_EQUAL_HEX8(0x01, received_key.bytes[0]);
+    TEST_ASSERT_EQUAL_HEX8(0xef, received_key.bytes[15]);
+    duplicate = true;
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"duplicate\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"new_admission\":false"));
+}
+
+static void test_strict_start_rejects_invalid_input_before_owner(void)
+{
+    static const char *invalid[] = {
+        "{}", "[]", "null", "{\"zone_id\":\"17\"}",
+        "{\"zone_id\":17,\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789abcdef0123456789abcdef\"}",
+        "{\"zone_id\":\"017\",\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789abcdef0123456789abcdef\"}",
+        "{\"zone_id\":\"18446744073709551616\",\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789abcdef0123456789abcdef\"}",
+        "{\"zone_id\":\"17\",\"expected_revision\":\"4\",\"idempotency_key\":\"00000000000000000000000000000000\"}",
+        "{\"zone_id\":\"17\",\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789ABCDEF0123456789ABCDEF\"}",
+        "{\"zone_id\":\"17\",\"zone_id\":\"17\",\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789abcdef0123456789abcdef\"}",
+        "{\"zone_id\":\"17\",\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789abcdef0123456789abcdef\",\"pump\":1}",
+        "{\"zone_id\":\"17\",\"expected_revision\":\"4\",\"idempotency_key\":\"0123456789abcdef0123456789abcdef\"}x"
+    };
+    attach();
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        call(irr_wc_operation_start, invalid[i], NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, starts);
+    char prefix[256];
+    for (size_t length = 0; length < strlen(valid); ++length) {
+        memcpy(prefix, valid, length); prefix[length] = '\0';
+        call(irr_wc_operation_start, prefix, NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, starts);
+}
+
+static void test_lifecycle_readback_and_failed_source_replacement(void)
+{
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    attach();
+    irr_wc_operation_source_t incomplete = {0};
+    TEST_ASSERT_FALSE(irr_wc_operation_set_source(&incomplete));
+    TEST_ASSERT_TRUE(irr_wc_operation_attached());
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"new_admission\":false"));
+    call(irr_wc_operation_get, NULL, "id=9007199254740992");
+    TEST_ASSERT_NOT_NULL(strstr(response, "404"));
+    const char *bad[] = {"", "id=0", "id=01", "id=-1", "id=18446744073709551616", "id=1&id=2", "other=1"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        call(irr_wc_operation_get, NULL, bad[i]);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    }
+    ready = false;
+    result = IRR_OPERATION_STORE_ERR_SUSPENDED;
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "409"));
+    TEST_ASSERT_EQUAL_UINT32(1, starts);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"ready\":false"));
+    result = IRR_OPERATION_STORE_OK;
+    duplicate = true;
+    view.phase = IRR_OP_PHASE_TERMINAL;
+    view.outcome = IRR_OP_OUTCOME_UNCERTAIN;
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"duplicate\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"new_admission\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"ready\":false"));
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"ready\":false"));
+}
+
+static void test_owner_errors_do_not_claim_admission(void)
+{
+    const irr_operation_store_status_t errors[] = {
+        IRR_OPERATION_STORE_ERR_CONFLICT, IRR_OPERATION_STORE_ERR_STORAGE,
+        IRR_OPERATION_STORE_ERR_FULL, IRR_OPERATION_STORE_ERR_SUSPENDED
+    };
+    const char *statuses[] = {"409", "503", "507", "409"};
+    attach();
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
+        result = errors[i];
+        call(irr_wc_operation_start, valid, NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, statuses[i]));
+        TEST_ASSERT_NULL(strstr(response, "\"new_admission\":true"));
+    }
+}
+
+static void test_stop_remains_available_without_storage_readiness(void)
+{
+    attach(); ready = false;
+    call(irr_wc_operation_stop, "{\"id\":\"9007199254740993\"}", NULL);
+    TEST_ASSERT_TRUE(stopped);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"completion\":\"pending\""));
+    call(irr_wc_operation_stop, "{\"id\":\"1\",\"id\":\"2\"}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    call(irr_wc_operation_stop, "{\"id\":\"1\"}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "404"));
+}
+
+static void test_budget_readback_never_invents_measured_inventory(void)
+{
+    call(irr_wc_budget_get, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    irr_wc_operation_source_t input = {0};
+    input.ready = owner_ready; input.start = owner_start; input.get = owner_get;
+    input.stop = owner_stop; input.budget = owner_budget; input.durable = true;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&input));
+    call(irr_wc_budget_get, NULL, "unexpected=1");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    call(irr_wc_budget_get, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"source\":\"durable_ledger\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"inventory_ul\":\"10000000\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"spendable_ul\":\"9000000\""));
+    ready = false;
+    call(irr_wc_budget_get, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"inventory_ul\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"uncertain\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"spendable_ul\":\"0\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"ready\":false"));
+}
+
+static void attach_abort(void)
+{
+    irr_wc_operation_source_t input = {0};
+    input.ctx = &abort_result;
+    input.ready = owner_ready; input.start = owner_start; input.get = owner_get;
+    input.stop = owner_stop; input.abort = owner_abort; input.durable = true;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&input));
+}
+
+static void test_abort_requires_strict_empty_object_before_dispatch(void)
+{
+    const char *invalid[] = {
+        "", "[]", "null", "{", "}", "{,}", "{}x", "{}{}", "{\"id\":\"1\"}",
+        "{\"id\":\"1\",\"id\":\"1\"}", "{\"resume\":true}", "{\"force\":true}",
+        "{\"\\u0069d\":\"1\"}", "{\"\":null}"
+    };
+    attach_abort();
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        call(irr_wc_operation_abort, invalid[i], NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    }
+    call(irr_wc_operation_abort, "{}", "id=1");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    TEST_ASSERT_EQUAL_UINT32(0, aborts);
+    call(irr_wc_operation_abort, " \t{ \r\n } \n", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_EQUAL_UINT32(1, aborts);
+}
+
+static void test_abort_optional_callback_and_atomic_source_replacement(void)
+{
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "abort_unavailable"));
+    attach();
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "abort_unavailable"));
+    attach_abort();
+    irr_wc_operation_source_t invalid = {0};
+    invalid.abort = owner_abort;
+    TEST_ASSERT_FALSE(irr_wc_operation_set_source(&invalid));
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    attach(); /* Complete replacement clears the optional callback too. */
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "abort_unavailable"));
+    TEST_ASSERT_EQUAL_UINT32(1, aborts);
+}
+
+static void test_repeated_abort_reports_owner_diagnostics_not_completion(void)
+{
+    attach_abort(); ready = false;
+    abort_result.recovery_required = true;
+    abort_result.recovery_commands_pending = true;
+    for (unsigned i = 0; i < 2; ++i) {
+        call(irr_wc_operation_abort, "{}", NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+        TEST_ASSERT_NOT_NULL(strstr(response, "\"abort_requested\":true"));
+        TEST_ASSERT_NOT_NULL(strstr(response, "\"completion\":\"pending\""));
+        TEST_ASSERT_NOT_NULL(strstr(response, "\"control_suspended\":true"));
+        TEST_ASSERT_NOT_NULL(strstr(response, "\"recovery_required\":true"));
+        TEST_ASSERT_NOT_NULL(strstr(response, "\"recovery_commands_pending\":true"));
+        TEST_ASSERT_NOT_NULL(strstr(response, "\"ready\":false"));
+        TEST_ASSERT_NULL(strstr(response, "isolation"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(2, aborts);
+    TEST_ASSERT_EQUAL_UINT32(0, starts);
+    TEST_ASSERT_EQUAL_UINT32(0, stops);
+    abort_result.durable_result = IRR_OPERATION_STORE_ERR_STORAGE;
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "abort_incomplete"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"abort_requested\":true"));
+    abort_result.dispatched = false;
+    abort_result.control_suspended = false;
+    abort_result.durable_result = IRR_OPERATION_STORE_OK;
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"abort_requested\":false"));
+    abort_available = false;
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "abort_unavailable"));
+    TEST_ASSERT_NULL(strstr(response, "\"abort_requested\":true"));
+}
+
+static void test_stop_ids_are_strict_and_independent_from_abort(void)
+{
+    const char *invalid[] = {
+        "{}", "{\"id\":1}", "{\"id\":\"0\"}", "{\"id\":\"01\"}",
+        "{\"id\":\"+1\"}", "{\"id\":\"-1\"}", "{\"id\":\"18446744073709551616\"}",
+        "{\"id\":\"1\",\"id\":\"1\"}", "{\"id\":\"1\",\"all\":true}",
+        "{\"operation_id\":\"1\"}", "{\"id\":\"1\"}x"
+    };
+    attach_abort();
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        call(irr_wc_operation_stop, invalid[i], NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, stops);
+    view.id = UINT64_MAX;
+    call(irr_wc_operation_stop, "{\"id\":\"18446744073709551615\"}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_TRUE(stopped);
+    call(irr_wc_operation_stop, "{\"id\":\"18446744073709551614\"}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "404"));
+    TEST_ASSERT_EQUAL_UINT32(0, aborts);
+    call(irr_wc_operation_abort, "{}", NULL);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, view.id);
+    TEST_ASSERT_EQUAL_UINT32(2, stops);
+    call(irr_wc_operation_get, NULL, "id=18446744073709551615");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+}
+
+static void test_routes_keep_typed_stop_and_abort_distinct(void)
+{
+    size_t count = 0;
+    const irr_http_route_t *routes = irr_wc_api_routes(&count);
+    unsigned matched = 0;
+    attach_abort();
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(routes[i].method, "POST")) continue;
+        if (!strcmp(routes[i].path, "/api/v1/operations/abort")) {
+            TEST_ASSERT_TRUE(routes[i].handler == irr_wc_operation_abort);
+            ++matched;
+        } else if (!strcmp(routes[i].path, "/api/v1/operations/stop")) {
+            TEST_ASSERT_TRUE(routes[i].handler == irr_wc_operation_stop);
+            ++matched;
+        } else if (!strcmp(routes[i].path, "/api/v1/watering/stop")) {
+            call(routes[i].handler, "{\"vc_serial\":\"VC-0001\"}", NULL);
+            TEST_ASSERT_NOT_NULL(strstr(response, "409"));
+            TEST_ASSERT_NOT_NULL(strstr(response, "operation_id_required"));
+            TEST_ASSERT_NOT_NULL(strstr(response, "/api/v1/operations/stop"));
+            ++matched;
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(3, matched);
+    TEST_ASSERT_EQUAL_UINT32(0, aborts);
+    TEST_ASSERT_EQUAL_UINT32(0, stops);
+}
+
+static void attach_identity(void)
+{
+    irr_wc_operation_source_t input = {0};
+    input.ctx = &identity;
+    input.ready = owner_ready; input.start = owner_start; input.get = owner_get;
+    input.stop = owner_stop; input.identity = owner_identity; input.durable = true;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&input));
+}
+
+static void test_authority_and_actual_view_key_are_lossless(void)
+{
+    attach_identity();
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "{\"identity\":\"01ab00000000000000000000000000ff\"}"));
+    /* Deliberately differ from the request: only the returned owner view is evidence. */
+    memset(view.client_key.bytes, 0xcd, sizeof(view.client_key.bytes));
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"client_key\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"authority\":\"01ab00000000000000000000000000ff\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"effective_revision\":\"4\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"zone_id\":\"17\""));
+    duplicate = true;
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"duplicate\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"client_key\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\""));
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"client_key\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"authority\":\"01ab00000000000000000000000000ff\""));
+    TEST_ASSERT_EQUAL_UINT32(0, stops);
+    TEST_ASSERT_EQUAL_UINT32(0, aborts);
+}
+
+static void test_authority_missing_failed_or_zero_is_never_fabricated(void)
+{
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "identity_unavailable"));
+    attach();
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"authority\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"client_key\":\"00000000000000000000000000000000\""));
+    attach_identity();
+    identity_available = false;
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NULL(strstr(response, "\"identity\":"));
+    call(irr_wc_operation_start, valid, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"authority\":null"));
+    identity_available = true;
+    memset(&identity, 0, sizeof(identity));
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "identity_unavailable"));
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"authority\":null"));
+}
+
+static void test_authority_query_route_and_atomic_source_replacement(void)
+{
+    attach_identity();
+    const char *queries[] = {"id=1", "identity=", "unknown=1", "id=1&id=1"};
+    for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); ++i) {
+        call(irr_wc_operation_authority, NULL, queries[i]);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, identities);
+    irr_wc_operation_source_t invalid = {0};
+    invalid.identity = owner_identity;
+    TEST_ASSERT_FALSE(irr_wc_operation_set_source(&invalid));
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    size_t count = 0;
+    const irr_http_route_t *routes = irr_wc_api_routes(&count);
+    unsigned matched = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!strcmp(routes[i].method, "GET") &&
+            !strcmp(routes[i].path, "/api/v1/operations/authority")) {
+            TEST_ASSERT_TRUE(routes[i].handler == irr_wc_operation_authority);
+            ++matched;
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, matched);
+    attach();
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "identity_unavailable"));
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"authority\":null"));
+    TEST_ASSERT_EQUAL_UINT32(1, identities);
+    TEST_ASSERT_EQUAL_UINT32(0, starts);
+    TEST_ASSERT_EQUAL_UINT32(0, stops);
+    TEST_ASSERT_EQUAL_UINT32(0, aborts);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_keyed_start_and_duplicate_outcomes_are_lossless);
+    RUN_TEST(test_strict_start_rejects_invalid_input_before_owner);
+    RUN_TEST(test_lifecycle_readback_and_failed_source_replacement);
+    RUN_TEST(test_owner_errors_do_not_claim_admission);
+    RUN_TEST(test_stop_remains_available_without_storage_readiness);
+    RUN_TEST(test_budget_readback_never_invents_measured_inventory);
+    RUN_TEST(test_abort_requires_strict_empty_object_before_dispatch);
+    RUN_TEST(test_abort_optional_callback_and_atomic_source_replacement);
+    RUN_TEST(test_repeated_abort_reports_owner_diagnostics_not_completion);
+    RUN_TEST(test_stop_ids_are_strict_and_independent_from_abort);
+    RUN_TEST(test_routes_keep_typed_stop_and_abort_distinct);
+    RUN_TEST(test_authority_and_actual_view_key_are_lossless);
+    RUN_TEST(test_authority_missing_failed_or_zero_is_never_fabricated);
+    RUN_TEST(test_authority_query_route_and_atomic_source_replacement);
+    return UNITY_END();
+}

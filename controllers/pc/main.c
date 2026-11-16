@@ -20,6 +20,7 @@
 
 #include "controllers/pc/pc_controller.h"
 #include "controllers/pc/pc_node.h"
+#include "controllers/pc/pc_target_inputs.h"
 #include "hal/include/uart_driver.h"
 #include "hal/mcu/codec_exercise.h"
 #include "hal/mcu/link_exercise.h"
@@ -103,28 +104,6 @@ static irr_time_us monotonic_us(void)
 }
 
 /**
- * @brief Fill a PC input sample with the current bring-up placeholder values.
- * @param in   Inputs structure to fill.
- * @param now  Current monotonic time.
- */
-static void fill_inputs(irr_pc_inputs_t *in, irr_time_us now)
-{
-    memset(in, 0, sizeof(*in));
-    in->pressure_in_pa.value = 0;
-    in->pressure_in_pa.quality = IRR_QUALITY_VALID;
-    in->pressure_out_pa.value = 0;
-    in->pressure_out_pa.quality = IRR_QUALITY_VALID;
-    in->flow_lps.value = 0;
-    in->flow_lps.quality = IRR_QUALITY_UNSUPPORTED;
-    in->tank_level.value = 1000;
-    in->tank_level.quality = IRR_QUALITY_VALID;
-    in->flow_sensor_ok = false;
-    in->isolation_available = true;
-    in->isolation_verified = true;
-    in->now_us = now;
-}
-
-/**
  * @brief PC application task: boot self-checks, then 1 ms control loop.
  * @param pvParameters  Unused FreeRTOS task parameter.
  */
@@ -148,6 +127,7 @@ static void vApplicationTask(void *pvParameters)
     (void)ui_ok;
 
     irr_pc_config_default(&cfg);
+    cfg.ul_per_pulse = 0; /* No commissioned meter calibration on this target. */
     irr_pc_init(&g_pc, &cfg);
     (void)irr_pc_reset(&g_pc, 0); /* fresh OFF state: always permitted */
     g_pc_ctx.core = &g_pc;
@@ -174,7 +154,7 @@ static void vApplicationTask(void *pvParameters)
             irr_pc_inputs_t in;
             irr_pc_outputs_t out;
             irr_node_tick(&g_node, now);
-            fill_inputs(&in, now);
+            irr_pc_target_fill_inputs(&in, now);
             irr_pc_step(&g_pc, &in, &out);
 
             /* Feed local runtime state to the control modules. */

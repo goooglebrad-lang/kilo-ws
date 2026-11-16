@@ -12,6 +12,121 @@ the new blocks.
 - `Task N` executable tasks → new IDs.
 - `F-*` audit findings → new IDs (the `blocked`/`planned` owner).
 
+## Feedback And Readiness Milestones (2026-11-16)
+
+COM-T-017/018, SYS-T-004/007/018, WC-T-010/013 and WC-F-007 now also have verified
+bounded software contributions: WC bus adapter/command-operation correlation,
+wire-only simulator PC status, current owner clock projection, truthful unsupported
+target PC inputs, zero-calibration refusal and pure scoped readiness diagnostics
+with browser inhibits that preserve safety controls and retained identity.
+See `../docs/implementing.md`, `../docs/API.md`, `test_wc_bus_adapter`,
+`test_bus_service`, `test_rs485_network`, `test_rs485_driver_faults`,
+`test_ccu_runtime`, `test_control_run_api`, `test_wc_api_json`, `test_pc`,
+`test_config_apply`, `test_host_owner_http` and `webui/tests/watering.node.cjs`.
+Final Werror200/200, ASan+UBSan196/196 (RTOS excluded), Node48/48 including real
+server and clean Arm ELF4/4 pass. Readiness does not claim complete eligibility.
+Full statuses remain unchanged; target drivers/media, persistent session authority,
+measured timing, hydraulic proof and actual browser execution remain open. This
+supersedes historical direct-core simulator feedback and cached clock-status
+evidence, not the remaining physical qualification gates.
+
+## Configuration Implementation Milestones (2026-11-14)
+
+| Requirement | Code and focused verification | Remaining closure |
+| --- | --- | --- |
+| SYS-T-008 | Typed owner plus launched configuration HTTP/paged media/CAS, guarded legacy paths; `test_configuration_api`, `test_host_control_owner`, `test_host_owner_http` | Arbitrary legacy migration, every exposed setting consumer, full typed UI and target composition |
+| WC-F-001 | Typed group/basis projection; 35-zone and four/eight-plant arithmetic; launched HTTP actual network PC outputs | Complete product editor/migration and physical split/meter qualification |
+| WC-F-002 | Exactly one policy, explicit soil binding, retained state and same-owner OFF enable; launched single-owner simulator | Final policy review fixes, full policy epochs/recovery and target qualification |
+| SYS-T-009 | Required file/SD barriers, network candidate fencing, explicit launch modes, per-response typed owner media and actual SIGKILL/reopen | Remaining non-zone settings/history owners, complete checkpoint/settlement and target geometry/durability |
+| FLS-T-013 | Strict image load, namespace alias checks, actual-inode locks and isolated process state | Complete per-medium fidelity and target-profile qualification |
+| FLS-T-014 | Required publication barriers, reopened bytes and launched typed HTTP commit/SIGKILL recovery | Complete policy/journal maintenance recovery and physical target media qualification |
+| SYS-T-003 | V4 retained keys, owner-first lookup, verified two-zone global revision and actual keyed HTTP retries | Complete protocol/client/session integration and remaining full contract |
+| SYS-T-005 | Same-writer claim/moisture/V5 shared-reservation records, durable settlement/rebase and safe restriction-edit refusal | Full clean checkpoints, remaining wet-operation/target contracts and coordinated restriction changes |
+| WC-T-003 | V5 normal-irrigation shared reservation, caps/intervals, all16-slot replay and actual HTTP settlement/no-double-charge | Wet maintenance/self-test paths and complete qualification |
+| WC-T-004 | Explicit initial inventory/protected reserve, unknown-water fence, no automatic refill on normal reopen | Qualified level/geometry, measured refill and audited unknown-water reconciliation |
+| SYS-T-006 | Electrical-only VC ACK, qualified fresh post-stop quiet Hall observation and preserved unknown terminal evidence | Full sensor/communication fault scope and installed hydraulic qualification |
+| FLS-T-005 | Implemented host-simulation journal contract: keyed/V5 ledger/policy replay, retained IDs, guards, bounded export and verified offline atomic publication | Broader GP-11 clean-close/re-enable tasks and physical/target storage qualification are not claimed by this scoped status |
+
+Executed intermediate commands/results and limits are recorded in
+`../docs/implementing.md`. These are **partial milestones**: requirement status
+remains planned, and Evidence remains empty. The launched configuration milestone
+passed 190/190 host tests before the operation batch; earlier 186/182/resource
+results are historical. After review corrections, final merged host 191/191,
+ASan+UBSan 187/187 and clean ELF-remeasured firmware gates 4/4 passed. Subsequent
+ledger/isolation/export correction gates pass host192/192, ASan+UBSan188/188 and
+fresh ELF-remeasured firmware4/4. Subsequent verified offline publication gates pass
+host194/194, ASan+UBSan190/190 and fresh firmware4/4. Exact input
+hash/commands/sizes are in implementing log. Counts and bounded review do not prove
+complete requirement closure.
+The original completion gates in
+`../plans/configuration-control-implementation-plan.md` still apply. Follow-on
+SYS-T-009/FLS-T-013/FLS-T-014 work is scoped in
+`../plans/host-persistence-implementation-plan.md`; no full closure is implied.
+
+### Verified MVP And Node Safety Milestone (2026-11-16)
+
+COM-T-017/018, VC-T-007, VC-F-002/004, PC-T-005/007 and SYS-T-019/020 now have
+portable/host-model evidence for bounded RX, retained partial TX, protective STOP
+under backpressure, identified finite VC permits, replay fencing and correlated
+wire acceptance/refusal. Target producers compile with the new catalog but do not
+consume unqualified status as progress. No persistent boot-session or physical
+isolation claim is made. Tests: `test_codec`, `test_node_runtime`,
+`test_rs485_runtime`, `test_pc_node`, `test_vc`, `test_rs485_network`,
+`test_rs485_driver_faults` and SC06 exercises.
+
+The same final matrix reverified prior COM-T-013/WC-F-008/SIM-T-011,
+SYS-F-001/008/SYS-T-003, UI-F-016/018/UI-T-007 host milestones and clean checkpoints:
+Werror199/199, ASan+UBSan195/195 (RTOS excluded), current-source Arm ELF gates4/4.
+Registered Node coverage is 37/37 with zero skipped, including actual owner HTTP.
+See `../docs/implementing.md` for scope, source hash and the VC 276-byte flash
+headroom. Playwright/layout and target/physical/session authority gates remain
+open. Full requirement statuses are unchanged; the bounded batch is complete.
+
+### Qualified Clean Checkpoint Milestone (2026-11-15)
+
+SYS-T-005/SYS-T-009/FLS-T-005 now also have verified portable and explicitly
+qualified host-model CLOSE/cold OPEN, canonical configuration/qualification binding,
+session-bound quiescence, durable CLOSED revocation and v2 compaction compatibility.
+`test_clean_control_http` checks three cold cycles with actual delivery, retained
+IDs/keys/ledger, desired-disabled explicit enable and unqualified-profile refusal.
+Final Werror197/197, ASan+UBSan193/193 (RTOS excluded), clean Arm ELF gates4/4 pass.
+See `../plans/clean-control-checkpoint-plan.md` and `../docs/implementing.md`.
+The older remaining-closure entries above are historical for this host slice;
+complete target/physical qualification, other state domains and migration remain
+open. Full requirement statuses are unchanged.
+
+## Source-Driven Expansion (2026-11-14)
+
+Legacy mappings below are preserved. [SOURCE-COVERAGE.md](SOURCE-COVERAGE.md)
+adds the original-input mapping, including `SRC-SYS`, `SRC-WC`, `SRC-PC`,
+`SRC-VC`, `SRC-UI`, `SRC-SIM` and `SRC-SIMUI`. These are source keys, not retired
+implementation tasks. `DEC-*` identifies source contradictions; `PREF-*` identifies
+unapproved user choices in [DECISIONS.md](DECISIONS.md).
+
+| Requirement family | Source/derivation | Acceptance context |
+| --- | --- | --- |
+| SYS-F-006..SYS-F-011 | System source profiles, setup, watering, maintenance, development, service | system/acceptance.md SA-01..SA-14 |
+| SYS-T-018..SYS-T-021 | Fixed hardware, explicit ownership, measurable gates, passwordless local boundary | system/acceptance.md; system/fault-matrix.md |
+| SYS-T-017 (refined) | Complete-service fit not established by existing component size gates | SA-11; docs/resource-budgets.md; DEC-12 |
+| WC-F-007..WC-F-012; WC-T-017..WC-T-022 | WC/system commissioning, CCU/PSU boundaries, power, replacement, retention | wc/design-context.md and each Verify field |
+| PC-F-004..PC-F-009; PC-T-009..PC-T-015 | PC source hydraulics, modes, regulation, sensing and FRAM | pc/design-context.md PC-A01..PC-A09 |
+| VC-F-002..VC-F-005; VC-T-005..VC-T-009 | VC source actuation, sensors, identity, indications and detectability | vc/design-context.md detectability/acceptance matrix |
+| VC-F-001 (deprecated by VC-F-004) | Sensed-position claim unsupported by fixed hardware | VC-F-004; DEC-06; legacy test_vc reference retained |
+| COM-F-002..COM-F-003; COM-T-015..COM-T-018 | System/controller communication, identity, authority and private PSU link | comm/design-context.md; COM-A01..COM-A06 in Verify fields |
+| COM-F-001; COM-T-007 (status refined) | Component discovery tests do not prove collision-safe physical discovery | COM-T-016; COM-A04; DEC-03 |
+| SIM-F-012..SIM-F-015; SIM-T-010..SIM-T-013 | sim/system/simui sources and production/model boundary | sim/design-context.md; sim/test-ui.md; SIM-A01..SIM-A08 |
+| SIM-F-006; SIM-F-007; SIM-F-010 (refined) | Fixed VC has no pressure sensor; pressure at VC location is model-only truth | SIM-F-012; SIM-T-012; UI-S01/UI-S05/UI-S11 |
+| FLT-F-001..FLT-F-002; FLT-T-005..FLT-T-006 | Fault injection provenance, scenario lifecycle and observability | fault-sim/design-context.md; FLT-A01..FLT-A04 |
+| FLS-F-001; FLS-T-013..FLS-T-015 | File-backed media geometry, durability and error modeling | flash-sim/design-context.md; FLS-A01..FLS-A04 |
+| UI-F-014..UI-F-025; UI-T-006..UI-T-010 | Consolidated UI source, original sketches, fixed display/keys, source system functions | webui/screen-specification.md W00..W23, L00..L08, UI-AC-01..UI-AC-18 |
+| UI-F-005; UI-F-008; UI-F-009; UI-F-013 (refined) | Truthful gauges/sensor capability, real topology commissioning, distinct WC-CCU/PSU update targets | UI-F-015; UI-F-021; UI-F-022; DEC-04..DEC-07 |
+
+Subsystem additions retain their own source `Origin`, stable-ID `Trace` and
+specified `Verify` targets. `Verify` denotes the intended test/procedure; only
+`Evidence` on an implemented requirement denotes existing supporting results.
+Analogue references (`OS-*`, `ESP-*`, `SIP-*`, `AR-V*`) are research-local evidence
+and candidate tests, not implemented requirements or authorization to change scope.
+
 ## GR-01…GR-48 → new ID
 
 | Old | New ID | | Old | New ID |

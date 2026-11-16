@@ -57,6 +57,11 @@ void pack_msg(irr_msg_type_t type, uint8_t *payload, uint8_t *payload_len)
  */
 void Rs485Network::resync(const SimTopology &topo)
 {
+    model_session_.qualified = false;
+    model_session_.bootstrap_zero = false;
+    model_configured_ = false;
+    model_reset_witness_ = false;
+    model_dispatched_ = false;
     pcs_.clear();
     vcs_.clear();
     ran_ = false;
@@ -66,7 +71,7 @@ void Rs485Network::resync(const SimTopology &topo)
     wc_fault_buzzer_ = topo.wc.fault_buzzer;
     crc_errors_ = 0;
     retries_ = 0;
-    last_valid_response_us_ = 0;
+    last_valid_response_us_ = -1;
     last_valid_response_age_us_ = -1;
     last_step_us_ = 0;
     std::memset(&bus_, 0, sizeof(bus_));
@@ -142,16 +147,18 @@ void Rs485Network::resync(const SimTopology &topo)
     irr_bus_byte_link_init(&master_link_, &master_link_ctx_, &bus_,
                            IRR_LINK_ADDR_MASTER);
     irr_master_init(&master_, &master_link_, IRR_LINK_ADDR_MASTER);
+    bool all_pc_reset = true;
     for (PcNode &pc : pcs_) {
         if (pc.address == 0) {
             pc.present = false;
+            all_pc_reset = false;
             continue;
         }
         (void)irr_bus_add_node(&bus_, pc.address);
         irr_pc_config_t pcfg;
         irr_pc_config_default(&pcfg);
         irr_pc_init(&pc.core, &pcfg);
-        (void)irr_pc_reset(&pc.core, 0); /* fresh OFF state: always permitted */
+        if (!irr_pc_reset(&pc.core, 0)) all_pc_reset = false;
         pc.node_ctx.core = &pc.core;
         pc.node_ctx.serial = pc.serial;
         const PcState &ps = topo.pcs[(size_t)(&pc - pcs_.data())];
@@ -179,6 +186,73 @@ void Rs485Network::resync(const SimTopology &topo)
                       &vc.node_ctx);
     }
     ran_ = true;
+    model_reset_witness_ = all_pc_reset; /* queues cleared and core reset witnessed */
+}
+
+bool Rs485Network::configureModelSessions(bool qualified, uint64_t generation,
+                                         irr_time_us quiet_us, irr_time_us max_age_us)
+{
+    if (!qualified || !ran_ || !model_reset_witness_ || model_configured_ ||
+        model_dispatched_ || last_step_us_ != 0 || generation == 0 ||
+        generation == previous_model_generation_ || quiet_us <= 0 ||
+        quiet_us == IRR_TIME_NEVER || max_age_us <= 0 || max_age_us == IRR_TIME_NEVER ||
+        pcs_.size() != 1 || !pcs_[0].present || pcs_[0].address == 0) return false;
+    model_session_ = ModelSessionEvidence{};
+    model_session_.pc_serial = pcs_[0].serial | UINT32_C(0x80000000);
+    model_session_.generation = generation;
+    model_session_.qualified = true;
+    previous_model_generation_ = generation;
+    model_configured_ = true;
+    model_quiet_us_ = quiet_us;
+    model_max_age_us_ = max_age_us;
+    model_first_sample_us_ = IRR_TIME_NEVER;
+    return true;
+}
+
+void Rs485Network::observeModelSession(const SimTopology &topo, int64_t now_us)
+{
+    if (!model_configured_ || !model_session_.qualified) return;
+    const PcNode &pc = pcs_[0];
+    const PcState *ps = findPcState(topo, pc.pc_id);
+    const bool sampled = model_session_.sampled_us != IRR_TIME_NEVER;
+    const bool off = !pc.out.pump_on && !pc.out.valve_open;
+    if (topo.pcs.size() != 1 || ps == nullptr ||
+        pc_serial_from_string(ps->serial) != pc.serial || topo.wc.fault_rs485 ||
+        !pc.present || pc.address == 0 || pc.fault_rs485 || pc.fault_leak ||
+        pc.fault_config_storage || pc.fault_pump || pc.fault_valve ||
+        pc.fault_water_meter || pc.fault_flow || pc.fault_pressure_diff ||
+        pc.faults.overrun || pc.faults.teardrop || pc.faults.de_turnaround_ticks ||
+        pc.faults.adc_latency_ticks || !pc.in.flow_sensor_ok ||
+        pc.out.fault != IRR_PC_FAULT_NONE || now_us < 0 || now_us == IRR_TIME_NEVER ||
+        (sampled && (now_us <= model_session_.sampled_us ||
+            now_us - model_session_.sampled_us > model_max_age_us_ ||
+            pc.in.flow_pulses < model_session_.flow_pulses)) ||
+        (!model_dispatched_ && (!off || pc.core.active_operation_id != 0 ||
+            pc.in.flow_pulses != 0))) {
+        model_session_.qualified = false;
+        model_session_.bootstrap_zero = false;
+        return;
+    }
+    if (!sampled) model_first_sample_us_ = pc.in.now_us;
+    model_session_.sampled_us = pc.in.now_us;
+    model_session_.flow_pulses = pc.in.flow_pulses;
+    model_session_.bootstrap_zero = !model_dispatched_ && sampled && off &&
+        now_us - model_first_sample_us_ >= model_quiet_us_;
+}
+
+bool Rs485Network::pcModelSession(uint32_t serial, irr_time_us now_us,
+                                 ModelSessionEvidence *out)
+{
+    if (out == nullptr || !model_configured_ ||
+        (serial | UINT32_C(0x80000000)) != model_session_.pc_serial) return false;
+    if (model_session_.sampled_us != IRR_TIME_NEVER &&
+        (now_us < model_session_.sampled_us || now_us == IRR_TIME_NEVER ||
+         now_us - model_session_.sampled_us > model_max_age_us_)) {
+        model_session_.qualified = false;
+        model_session_.bootstrap_zero = false;
+    }
+    *out = model_session_;
+    return true;
 }
 
 /** @brief Run HELLO/HELLO_ACK discovery and assign bus addresses. */
@@ -347,6 +421,7 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
     if (!ran_) {
         return;
     }
+    wc_fault_rs485_ = topo.wc.fault_rs485;
     const int64_t dt_us = (last_step_us_ == 0) ? 0 : (now_us - last_step_us_);
     last_step_us_ = now_us;
 
@@ -409,9 +484,10 @@ void Rs485Network::step(const SimTopology &topo, int64_t now_us)
         crc_errors_ += pc.node.rx_errors;
     }
 
-    if (last_valid_response_us_ > 0) {
+    if (last_valid_response_us_ >= 0) {
         last_valid_response_age_us_ = now_us - last_valid_response_us_;
     }
+    observeModelSession(topo, now_us);
 }
 
 /** @brief Copy sensor values and validity from topology into a VC node. */
@@ -463,16 +539,13 @@ void Rs485Network::copySensors(VcNode &vc, const VcState &vs)
 void Rs485Network::buildInputs(VcNode &vc, const VcState &vs, int64_t now_us)
 {
     std::memset(&vc.in, 0, sizeof(vc.in));
-    const bool energized = (vc.core.state == IRR_VC_STATE_OPENING ||
-                            vc.core.state == IRR_VC_STATE_OPEN);
-    vc.in.feedback_supported = true;
-    vc.in.open_feedback = energized;
-    vc.in.closed_feedback = !energized;
+    /* Fixed VC hardware has no mechanical position feedback. */
+    vc.in.feedback_supported = false;
 
     const bool valid = !vs.fault_valve;
-    vc.in.coil_current_ma.value = valid ? 200 : 0;
+    vc.in.coil_current_ma.value = 0;
     vc.in.coil_current_ma.scale = 0;
-    vc.in.coil_current_ma.quality = valid ? IRR_QUALITY_VALID : IRR_QUALITY_INVALID;
+    vc.in.coil_current_ma.quality = IRR_QUALITY_UNSUPPORTED;
     vc.in.coil_current_ma.timestamp_us = now_us;
     vc.in.coil_ok = valid;
 
@@ -488,16 +561,12 @@ void Rs485Network::buildInputs(VcNode &vc, const VcState &vs, int64_t now_us)
 /** @brief Advance a VC core one step using the current inputs. */
 void Rs485Network::advance(VcNode &vc, int64_t now_us)
 {
-    const bool energized = (vc.core.state == IRR_VC_STATE_OPENING ||
-                            vc.core.state == IRR_VC_STATE_OPEN);
-    std::memset(&vc.in, 0, sizeof(vc.in));
-    vc.in.feedback_supported = true;
-    vc.in.open_feedback = energized;
-    vc.in.closed_feedback = !energized;
-    vc.in.coil_current_ma.value = 200;
-    vc.in.coil_current_ma.quality = IRR_QUALITY_VALID;
-    vc.in.coil_current_ma.timestamp_us = now_us;
-    vc.in.coil_ok = true;
+    /* Preserve sampled electrical faults; never manufacture position evidence. */
+    vc.in.feedback_supported = false;
+    vc.in.open_feedback = false;
+    vc.in.closed_feedback = false;
+    vc.in.coil_current_ma.quality = IRR_QUALITY_UNSUPPORTED;
+    vc.in.coil_ok = !vc.fault_valve;
     vc.in.supply_mv.value = 5000;
     vc.in.supply_mv.quality = IRR_QUALITY_VALID;
     vc.in.supply_mv.timestamp_us = now_us;
@@ -506,55 +575,108 @@ void Rs485Network::advance(VcNode &vc, int64_t now_us)
     irr_vc_step(&vc.core, &vc.in, &vc.out);
 }
 
-/** @brief Send a bare VC command frame and drive the bus to dispatch. */
-bool Rs485Network::sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us)
+/** @brief Serialize a bounded request/reply exchange over the half-duplex bus. */
+bool Rs485Network::exchange(irr_node_t &node, uint8_t address,
+                            const DriverFaults &faults, const irr_msg_t &request,
+                            irr_msg_type_t response_type, int64_t now_us,
+                            irr_msg_t *response, uint32_t device_id)
 {
-    /* Inter-frame idle gap so listeners reset their RX buffers (and the node's
-     * stream parser re-synchronizes) before the new frame. */
-    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
+    const auto service_listeners = [&]() {
+        for (auto &pc : pcs_) if (pc.present) irr_node_tick(&pc.node, now_us);
+        for (auto &vc : vcs_) if (vc.present) irr_node_tick(&vc.node, now_us);
+    };
+    const auto settled = [&]() {
+        if (!irr_bus_idle(&bus_) || bus_.idle_ticks < 2 || master_.parser.len != 0 ||
+            master_link_.rx_available(master_link_.ctx) != 0) return false;
+        for (auto &pc : pcs_)
+            if (pc.present && (pc.node.pending || pc.node.parser.len != 0 ||
+                pc.link.rx_available(pc.link.ctx) != 0)) return false;
+        for (auto &vc : vcs_)
+            if (vc.present && (vc.node.pending || vc.node.parser.len != 0 ||
+                vc.link.rx_available(vc.link.ctx) != 0)) return false;
+        return true;
+    };
+    /* A previous timeout leaves its response owned by the node. Drain it and
+     * finalize every listener's parser before another target may transmit. */
+    for (int i = 0; i < 300 && !settled(); ++i) {
         irr_bus_step(&bus_);
+        service_listeners();
+        irr_msg_t ignored{};
+        (void)irr_master_receive(&master_, &ignored);
     }
-
-    if (!irr_master_send(&master_, vc.address, type)) {
+    if (!settled()) {
         retries_++;
         return false;
     }
-
-    /* Drive the wire and the target node until it dispatches the command. */
-    uint32_t before = vc.node.rx_frames;
-    bool overrun = vc.faults.overrun;
-    bool overrun_injected = false;
-    int de_delay = (int)vc.faults.de_turnaround_ticks;
-    for (int i = 0; i < 100 && vc.node.rx_frames == before; i++) {
-        irr_bus_step(&bus_);
-        if (de_delay > 0) {
-            de_delay--; /* slave has not turned DE around yet */
-            continue;
+    uint16_t session = 0, seq = 0;
+    if (!irr_master_send_msg_token(&master_, address, &request, &session, &seq)) {
+        retries_++;
+        return false;
+    }
+    bool overrun = faults.overrun;
+    unsigned de_delay = faults.de_turnaround_ticks;
+    const bool tx_fault = node.tx_fault;
+    for (int i = 0; i < 300; ++i) {
+        irr_bus_node_t *sender = irr_bus_node(&bus_, address);
+        if (faults.teardrop && sender != nullptr && sender->tx_active &&
+            sender->tx_len > 0 && sender->tx_pos + 1u >= sender->tx_len) {
+            irr_bus_abort_tx(&bus_, address);
         }
-        irr_bus_node_t *bn = irr_bus_node(&bus_, vc.address);
-        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
-            vc.node.parser.len = sizeof(vc.node.parser.buf);
-            vc.node.parser.idle = 0u; /* force the real overflow path */
+        irr_bus_step(&bus_);
+        node.tx_fault = tx_fault || de_delay > 0;
+        service_listeners();
+        if (node.pending && de_delay > 0) --de_delay;
+        node.tx_fault = tx_fault;
+        if (overrun && sender != nullptr && sender->tx_active &&
+            master_link_.rx_available(master_link_.ctx) > 0) {
+            master_.parser.len = sizeof(master_.parser.buf);
+            master_.parser.idle = 0;
             overrun = false;
-            overrun_injected = true;
         }
-        irr_node_tick(&vc.node, now_us);
-        if (vc.faults.teardrop && bn != nullptr && bn->tx_active &&
-            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
-            irr_bus_abort_tx(&bus_, vc.address);
+        irr_msg_t reply{};
+        irr_master_rx_meta_t meta{};
+        if (irr_master_receive_meta(&master_, &reply, &meta) &&
+            meta.src == address && meta.dst == IRR_LINK_ADDR_MASTER &&
+            meta.session == session && meta.seq == seq && reply.type == response_type) {
+            if (response_type == IRR_MSG_TELEMETRY &&
+                reply.u.telemetry.device_id != device_id) continue;
+            if (response_type == IRR_MSG_COMMAND_RESULT) {
+                uint64_t op = 0;
+                switch (request.type) {
+                case IRR_MSG_OPEN: op = request.u.vc_open.operation_id; break;
+                case IRR_MSG_CLOSE: op = request.u.vc_close.operation_id; break;
+                case IRR_MSG_VC_RENEW: op = request.u.vc_renew.operation_id; break;
+                case IRR_MSG_PC_START: op = request.u.pc_start.operation_id; break;
+                case IRR_MSG_PC_STOP: op = request.u.pc_stop.operation_id; break;
+                case IRR_MSG_PC_RENEW: op = request.u.pc_renew.operation_id; break;
+                default: break;
+                }
+                /* STOP_ALL is unscoped: its returned operation is observation,
+                 * not a request tuple. All scoped commands require exact ID. */
+                if (reply.u.command_result.command != request.type ||
+                    (request.type != IRR_MSG_STOP_ALL &&
+                     reply.u.command_result.operation_id != op)) continue;
+            }
+            last_valid_response_us_ = now_us;
+            last_valid_response_age_us_ = 0;
+            if (response != nullptr) *response = reply;
+            return true;
         }
     }
-    if (overrun_injected) {
-        /* Idle gap: let the parser discard the torn frame and resync. */
-        irr_node_tick(&vc.node, now_us);
-        irr_node_tick(&vc.node, now_us);
-    }
-    if (vc.node.rx_frames <= before) {
-        retries_++;
-        return false;
-    }
-    last_valid_response_us_ = now_us;
-    return true;
+    /* Timeout is uncertain; the node retains all queued/partial TX state. */
+    retries_++;
+    return false;
+}
+
+bool Rs485Network::sendCommand(VcNode &vc, const irr_msg_t &msg, int64_t now_us)
+{
+    model_dispatched_ = true;
+    model_session_.bootstrap_zero = false;
+    irr_msg_t reply{};
+    const bool matched = exchange(vc.node, vc.address, vc.faults, msg,
+                                  IRR_MSG_COMMAND_RESULT, now_us, &reply);
+    advance(vc, now_us);
+    return matched && reply.u.command_result.result <= 1;
 }
 
 /**
@@ -563,14 +685,52 @@ bool Rs485Network::sendCommand(VcNode &vc, irr_msg_type_t type, int64_t now_us)
 bool Rs485Network::applyOpen(uint32_t serial, int64_t now_us)
 {
     VcNode *vc = findBySerial(serial);
-    if (vc == nullptr || vc->address == 0) {
-        return false;
+    if (vc == nullptr) return false;
+    if (vc->local_operation_id == 0) {
+        if (next_local_operation_id_ == UINT64_MAX) return false;
+        vc->local_operation_id = ++next_local_operation_id_;
     }
-    if (!sendCommand(*vc, IRR_MSG_OPEN, now_us)) {
+    return applyOpen(serial, vc->local_operation_id, kLeaseUs, kLeaseUs, now_us);
+}
+
+bool Rs485Network::applyOpen(uint32_t serial, uint64_t operation_id,
+                            int64_t lease_us, int64_t max_total_us, int64_t now_us)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || vc->address == 0 || lease_us <= 0 || max_total_us <= 0)
         return false;
-    }
-    advance(*vc, now_us);
-    return vc->out.valve_open;
+    irr_msg_t msg{};
+    msg.type = IRR_MSG_OPEN;
+    msg.u.vc_open.operation_id = operation_id;
+    msg.u.vc_open.lease_us = (uint64_t)lease_us;
+    msg.u.vc_open.max_total_us = (uint64_t)max_total_us;
+    if (vc->open_intent.operation_id != operation_id)
+        vc->open_intent = msg.u.vc_open;
+    return sendCommand(*vc, msg, now_us);
+}
+
+bool Rs485Network::applyOpen(uint32_t serial, uint64_t operation_id, int64_t now_us)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || operation_id == IRR_OPERATION_ID_NONE ||
+        vc->open_intent.operation_id != operation_id) return false;
+    irr_msg_t msg{};
+    msg.type = IRR_MSG_OPEN;
+    msg.u.vc_open = vc->open_intent;
+    return sendCommand(*vc, msg, now_us);
+}
+
+bool Rs485Network::applyRenew(uint32_t serial, uint64_t operation_id,
+                             uint32_t renewal_seq, uint32_t permit_ms, int64_t now_us)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || vc->address == 0) return false;
+    irr_msg_t msg{};
+    msg.type = IRR_MSG_VC_RENEW;
+    msg.u.vc_renew.operation_id = operation_id;
+    msg.u.vc_renew.renewal_seq = renewal_seq;
+    msg.u.vc_renew.permit_ms = permit_ms;
+    return sendCommand(*vc, msg, now_us);
 }
 
 /**
@@ -579,60 +739,55 @@ bool Rs485Network::applyOpen(uint32_t serial, int64_t now_us)
 bool Rs485Network::applyClose(uint32_t serial, int64_t now_us)
 {
     VcNode *vc = findBySerial(serial);
-    if (vc == nullptr || vc->address == 0) {
-        return false;
-    }
-    if (!sendCommand(*vc, IRR_MSG_CLOSE, now_us)) {
-        return false;
-    }
-    advance(*vc, now_us);
-    return !vc->out.valve_open;
+    if (vc == nullptr) return false;
+    const bool accepted = vc->local_operation_id == 0 ? applyVcStopAll(serial, now_us) :
+        applyClose(serial, vc->local_operation_id, now_us);
+    if (accepted) vc->local_operation_id = 0;
+    return accepted;
+}
+
+bool Rs485Network::applyClose(uint32_t serial, uint64_t operation_id, int64_t now_us)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || vc->address == 0) return false;
+    irr_msg_t msg{};
+    msg.type = IRR_MSG_CLOSE;
+    msg.u.vc_close.operation_id = operation_id;
+    return sendCommand(*vc, msg, now_us);
+}
+
+bool Rs485Network::applyVcStopAll(uint32_t serial, int64_t now_us)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || vc->address == 0) return false;
+    irr_msg_t msg{};
+    msg.type = IRR_MSG_STOP_ALL;
+    return sendCommand(*vc, msg, now_us);
+}
+
+bool Rs485Network::readVcStatus(uint32_t serial, int64_t now_us,
+                              irr_msg_status_ack_t *out)
+{
+    VcNode *vc = findBySerial(serial);
+    if (vc == nullptr || vc->address == 0 || out == nullptr) return false;
+    irr_msg_t request{}, reply{};
+    request.type = IRR_MSG_STATUS;
+    if (!exchange(vc->node, vc->address, vc->faults, request,
+                  IRR_MSG_STATUS_ACK, now_us, &reply)) return false;
+    *out = reply.u.status_ack;
+    return true;
 }
 
 /** @brief Send a PC command message and drive the bus to dispatch. */
 bool Rs485Network::sendPcCommand(PcNode &pc, const irr_msg_t &msg,
                                  int64_t now_us)
 {
-    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
-        irr_bus_step(&bus_);
-    }
-    if (!irr_master_send_msg(&master_, pc.address, &msg)) {
-        retries_++;
-        return false;
-    }
-    uint32_t before = pc.node.rx_frames;
-    bool overrun = pc.faults.overrun;
-    bool overrun_injected = false;
-    int de_delay = (int)pc.faults.de_turnaround_ticks;
-    for (int i = 0; i < 100 && pc.node.rx_frames == before; i++) {
-        irr_bus_step(&bus_);
-        if (de_delay > 0) {
-            de_delay--;
-            continue;
-        }
-        irr_bus_node_t *bn = irr_bus_node(&bus_, pc.address);
-        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
-            pc.node.parser.len = sizeof(pc.node.parser.buf);
-            pc.node.parser.idle = 0u;
-            overrun = false;
-            overrun_injected = true;
-        }
-        irr_node_tick(&pc.node, now_us);
-        if (pc.faults.teardrop && bn != nullptr && bn->tx_active &&
-            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
-            irr_bus_abort_tx(&bus_, pc.address);
-        }
-    }
-    if (overrun_injected) {
-        irr_node_tick(&pc.node, now_us);
-        irr_node_tick(&pc.node, now_us);
-    }
-    if (pc.node.rx_frames <= before) {
-        retries_++;
-        return false;
-    }
-    last_valid_response_us_ = now_us;
-    return true;
+    model_dispatched_ = true;
+    model_session_.bootstrap_zero = false;
+    if (pc.fault_rs485) return false;
+    irr_msg_t reply{};
+    return exchange(pc.node, pc.address, pc.faults, msg, IRR_MSG_COMMAND_RESULT,
+                    now_us, &reply) && reply.u.command_result.result <= 1;
 }
 
 /**
@@ -653,6 +808,10 @@ bool Rs485Network::applyPcStart(uint32_t serial, uint8_t valve_index,
     m.u.pc_start.operation_id = operation_id;
     m.u.pc_start.valve_index = valve_index;
     m.u.pc_start.volume_ul = volume_ul;
+    if (now_us < 0 || deadline_us <= now_us || permit_us <= now_us ||
+        deadline_us == IRR_TIME_NEVER || permit_us == IRR_TIME_NEVER ||
+        (deadline_us - now_us) / 1000 > UINT32_MAX ||
+        (permit_us - now_us) / 1000 > UINT32_MAX) return false;
     m.u.pc_start.timeout_ms = (uint32_t)((deadline_us - now_us) / 1000);
     m.u.pc_start.permit_ms = (uint32_t)((permit_us - now_us) / 1000);
     return sendPcCommand(*pc, m, now_us);
@@ -706,86 +865,96 @@ bool Rs485Network::readPcLevel(uint32_t serial, int64_t now_us,
     if (pc == nullptr || pc->address == 0) {
         return false;
     }
-    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
-        irr_bus_step(&bus_);
-    }
-    if (!irr_master_send(&master_, pc->address, IRR_MSG_TELEMETRY)) {
-        return false;
-    }
-    bool overrun = pc->faults.overrun;
-    int de_delay = (int)pc->faults.de_turnaround_ticks;
-    for (int i = 0; i < 200; i++) {
-        irr_bus_step(&bus_);
-        if (de_delay > 0) {
-            de_delay--;
-            continue;
-        }
-        irr_bus_node_t *bn = irr_bus_node(&bus_, pc->address);
-        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
-            pc->node.parser.len = sizeof(pc->node.parser.buf);
-            pc->node.parser.idle = 0u;
-            overrun = false;
-        }
-        irr_node_tick(&pc->node, now_us);
-        if (pc->faults.teardrop && bn != nullptr && bn->tx_active &&
-            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
-            irr_bus_abort_tx(&bus_, pc->address);
-        }
-        irr_msg_t m;
-        if (irr_master_receive(&master_, &m) && m.type == IRR_MSG_TELEMETRY) {
-            if (m.u.telemetry.quality != IRR_QUALITY_VALID) {
-                return false; /* stale level is not a valid reading */
-            }
-            if (level_ml != nullptr) {
-                *level_ml = m.u.telemetry.value;
-            }
-            last_valid_response_us_ = now_us;
-            return true;
-        }
-    }
-    retries_++;
-    return false;
+    if (pc->fault_rs485) return false;
+    irr_msg_t request{}, reply{};
+    request.type = IRR_MSG_TELEMETRY;
+    if (!exchange(pc->node, pc->address, pc->faults, request,
+                  IRR_MSG_TELEMETRY, now_us, &reply, pc->serial) ||
+        reply.u.telemetry.quality != IRR_QUALITY_VALID) return false;
+    if (level_ml != nullptr) *level_ml = reply.u.telemetry.value;
+    return true;
 }
 
-/**
- * @brief Read the PC core's delivery state for the coordinator feedback loop.
- *                        microliters.
- */
+bool Rs485Network::readPcStatus(uint32_t serial, int64_t now_us,
+                                irr_msg_pc_status_ack_t *out)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr || !pc->present || pc->address == 0 ||
+        pc->fault_rs485 || wc_fault_rs485_ || out == nullptr) return false;
+    irr_msg_t request{}, reply{};
+    request.type = IRR_MSG_PC_STATUS;
+    if (!exchange(pc->node, pc->address, pc->faults, request,
+                  IRR_MSG_PC_STATUS_ACK, now_us, &reply)) return false;
+    const auto &status = reply.u.pc_status_ack;
+    if (status.state > IRR_PC_STATE_FAULT || status.fault > IRR_PC_FAULT_ISOLATION ||
+        status.dose_complete > 1 || status.dose_validity > IRR_VALIDITY_UNKNOWN)
+        return false;
+    *out = reply.u.pc_status_ack;
+    return true;
+}
+
+/** @brief Wire-only operational feedback; raw Hall remains model-only. */
 bool Rs485Network::pcFeedback(uint32_t serial, uint64_t operation_id,
                               bool *terminal, bool *fault,
                               bool *dose_complete, uint64_t *dose_ul,
                               irr_validity_t *dose_validity)
 {
-    PcNode *pc = findPcBySerial(serial);
-    if (pc == nullptr || !irr_operation_id_valid(operation_id) ||
-        pc->core.active_operation_id != (irr_operation_id_t)operation_id) {
+    irr_msg_pc_status_ack_t status{};
+    if (!irr_operation_id_valid(operation_id) ||
+        !readPcStatus(serial, last_step_us_, &status) ||
+        status.operation_id != operation_id) {
         return false;
     }
     if (terminal != nullptr) {
-        *terminal = (pc->out.state == IRR_PC_STATE_STOPPED ||
-                     pc->out.state == IRR_PC_STATE_FAULT);
+        *terminal = (status.state == IRR_PC_STATE_STOPPED ||
+                     status.state == IRR_PC_STATE_FAULT);
     }
     if (fault != nullptr) {
-        *fault = (pc->out.state == IRR_PC_STATE_FAULT ||
-                  pc->out.fault != IRR_PC_FAULT_NONE);
+        *fault = (status.state == IRR_PC_STATE_FAULT ||
+                  status.fault != IRR_PC_FAULT_NONE);
     }
     if (dose_complete != nullptr) {
-        *dose_complete = pc->out.dose_complete;
+        *dose_complete = status.dose_complete && status.fault == IRR_PC_FAULT_NONE &&
+                         status.state != IRR_PC_STATE_FAULT;
     }
-    uint64_t measured_ul = IRR_OPERATION_VOLUME_UNKNOWN;
-    irr_validity_t validity = irr_pc_measured_dose(&pc->core, &measured_ul);
     if (dose_ul != nullptr) {
-        *dose_ul = measured_ul;
+        *dose_ul = status.dose_validity == IRR_VALIDITY_VALID ?
+            status.dose_ul : IRR_OPERATION_VOLUME_UNKNOWN;
     }
     if (dose_validity != nullptr) {
-        *dose_validity = validity;
+        *dose_validity = (irr_validity_t)status.dose_validity;
     }
     return true;
 }
 
-/**
- * @brief Read a VC's observed soil moisture over the wire (TELEMETRY).
- */
+bool Rs485Network::pcFlowCounter(uint32_t serial, uint64_t operation_id,
+                                 uint64_t *pulses, irr_time_us *sampled_us,
+                                 irr_validity_t *validity)
+{
+    PcNode *pc = findPcBySerial(serial);
+    if (pc == nullptr || !irr_operation_id_valid(operation_id) ||
+        pc->core.active_operation_id != operation_id || pulses == nullptr ||
+        sampled_us == nullptr || validity == nullptr) return false;
+    *pulses = pc->in.flow_pulses;
+    *sampled_us = pc->in.now_us;
+    *validity = pc->in.flow_sensor_ok ? IRR_VALIDITY_VALID : IRR_VALIDITY_INVALID;
+    return true;
+}
+
+/** @brief Read actual PC output pins from the simulated controller core. */
+bool Rs485Network::pcOutputs(uint32_t serial, irr_pc_outputs_t *out) const
+{
+    if (out == nullptr) return false;
+    for (const PcNode &pc : pcs_) {
+        if (pc.serial == serial || (pc.serial | UINT32_C(0x80000000)) == serial) {
+            *out = pc.out;
+            return true;
+        }
+    }
+    return false;
+}
+
+/** @brief Read a VC's observed soil moisture over the wire (TELEMETRY). */
 bool Rs485Network::vcMoisturePct(uint32_t serial, int64_t now_us, int64_t *pct)
 {
     VcNode *vc = findBySerial(serial);
@@ -831,52 +1000,12 @@ bool Rs485Network::vcMoistureTelemetry(uint32_t serial, int64_t now_us,
 bool Rs485Network::readTelemetry(VcNode &vc, int64_t now_us,
                                  irr_msg_telemetry_t *out)
 {
-    for (int i = 0; i < 2 && irr_bus_idle(&bus_); i++) {
-        irr_bus_step(&bus_);
-    }
-    uint16_t session = 0, seq = 0;
-    if (!irr_master_send_token(&master_, vc.address, IRR_MSG_TELEMETRY,
-                               &session, &seq)) {
-        return false;
-    }
-    bool overrun = vc.faults.overrun;
-    int de_delay = (int)vc.faults.de_turnaround_ticks;
-    for (int i = 0; i < 200; i++) {
-        irr_bus_step(&bus_);
-        if (de_delay > 0) {
-            de_delay--;
-            continue;
-        }
-        irr_bus_node_t *bn = irr_bus_node(&bus_, vc.address);
-        if (overrun && bn != nullptr && bn->rx_pos > 0u) {
-            vc.node.parser.len = sizeof(vc.node.parser.buf);
-            vc.node.parser.idle = 0u;
-            overrun = false;
-        }
-        irr_node_tick(&vc.node, now_us);
-        if (vc.faults.teardrop && bn != nullptr && bn->tx_active &&
-            bn->tx_len > 0u && bn->tx_pos + 1u >= bn->tx_len) {
-            irr_bus_abort_tx(&bus_, vc.address);
-        }
-        irr_msg_t m;
-        irr_master_rx_meta_t meta;
-        if (irr_master_receive_meta(&master_, &m, &meta) &&
-            meta.dst == IRR_LINK_ADDR_MASTER && meta.src == vc.address &&
-            meta.session == session && meta.seq == seq &&
-            m.type == IRR_MSG_TELEMETRY && m.u.telemetry.device_id == vc.serial) {
-            if (out != nullptr) {
-                *out = m.u.telemetry;
-            }
-            last_valid_response_us_ = now_us;
-            return true;
-        }
-    }
-    if (vc.faults.overrun) {
-        irr_node_tick(&vc.node, now_us);
-        irr_node_tick(&vc.node, now_us);
-    }
-    retries_++;
-    return false;
+    irr_msg_t request{}, reply{};
+    request.type = IRR_MSG_TELEMETRY;
+    if (!exchange(vc.node, vc.address, vc.faults, request,
+                  IRR_MSG_TELEMETRY, now_us, &reply, vc.serial)) return false;
+    if (out != nullptr) *out = reply.u.telemetry;
+    return true;
 }
 
 /** @brief Build a PC core's inputs from its topology state. */
@@ -1105,7 +1234,7 @@ void Rs485Network::resetStats(bool reset_pumps, bool reset_diagnostics)
     if (reset_diagnostics) {
         crc_errors_ = 0;
         retries_ = 0;
-        last_valid_response_us_ = 0;
+        last_valid_response_us_ = -1;
         last_valid_response_age_us_ = -1;
     }
 }

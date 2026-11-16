@@ -29,11 +29,34 @@ extern "C" {
 /**
  * @brief Initialise the simulator API and load the configured topology.
  *
- * @note Resets the world, faults, watering runtime and sensor ring. Loads the
+ * @note Resets the world, faults and sensor ring only before owner attachment. Loads the
  *       fixture selected by @ref irr_sim_api_set_fixture_path; a missing or
  *       invalid file falls back to the default topology.
  */
 void irr_sim_api_init(void);
+
+/** Explicit synthetic HOST-MODEL reset proof opt-in, after init and before attach.
+ * The caller supplies profile authorization and a fresh nonzero OS nonce.
+ * No wire HELLO or real-hardware qualification is implied. No HTTP proof input.
+ * Bounds must be positive finite microseconds. A fault invalidates the model
+ * generation until full initialization with a new nonce; attachment is sticky.
+ */
+bool irr_sim_api_configure_model_sessions(bool qualified, uint64_t generation,
+                                         irr_time_us quiet_us, irr_time_us max_age_us);
+
+/**
+ * @brief Attach a borrowed host C++ irr::wc::CcuRuntime pointer.
+ *
+ * Call on the owner thread after simulator initialization and before integrated
+ * ticking or command handling. The owner and its media must outlive all simulator
+ * use (normally process lifetime). Attachment never commissions, arms, seeds a
+ * plan or establishes clock authority. NULL and replacement are rejected;
+ * reattaching the same pointer is idempotent. There is no detach/reset escape.
+ * Unsupported or truncated physical inventories are rejected. Without an owner,
+ * inspection and physical test UI remain available, but product watering cannot
+ * start. Simulator init/reset/fixture replacement cannot reset an attached owner.
+ */
+bool irr_sim_api_attach_runtime(void *runtime);
 
 /**
  * @brief Set the topology fixture path (default "configs/simui_topology.json").
@@ -89,8 +112,8 @@ void irr_sim_api_world_read(irr_wc_world_t *out);
  * @brief Mutate the first PC's pump and propagate the topology.
  *
  * @param run  true to run the pump, false to stop it.
- * @return     true on success; false when there is no PC, or when starting the
- *             pump with more than one PC or an unsupported watering configuration.
+ * @return     false for starts: product pump starts require owner admission.
+ *             Stops request owner abort when attached, or stop physical test state.
  *
  * @note Host-only sim <-> WC bridge (S27).
  */
@@ -101,9 +124,9 @@ bool irr_sim_api_world_set_pump(bool run);
  *
  * @param valve_id  One-based line/valve index.
  * @param open      true to open, false to close.
- * @return          true on success; false for an unknown valve id, when there is
- *                  no PC, or when opening with more than one PC or an unsupported
- *                  watering configuration.
+ * @return          false for opens: product valve opens require owner admission.
+ *                  Closes request owner abort when attached, or close physical
+ *                  test state. Unknown valve IDs are rejected.
  *
  * @note Host-only sim <-> WC bridge (S27); a failed id is mapped to 404 by the
  *       WC API.
@@ -167,11 +190,12 @@ bool irr_sim_api_world_reset_stats(uint32_t scope);
  *
  * @param op         Watering operation (START/STOP/ABORT).
  * @param serial     Target VC serial.
- * @param volume_ul  Requested volume in microlitres; 0 selects the default.
+ * @param volume_ul  Requested volume in microlitres; 0 selects the owner's dose.
  * @return           true when the command was accepted, false otherwise (no
  *                   runtime, unsupported/pending configuration, or unknown serial).
  *
- * @note START requires a supported, fully-synced configuration.
+ * @note START requires the attached owner's commissioned effective plan and
+ *       readiness. STOP/ABORT use owner.abortAll(), not direct core mutation.
  */
 bool irr_sim_api_world_watering_cmd(uint8_t op, uint32_t serial, uint64_t volume_ul);
 
@@ -215,8 +239,8 @@ typedef void (*irr_sim_watering_cfg_fn)(irr_wc_watering_cfg_t *out);
  *
  * @param fn  Callback to install, or NULL to clear it.
  *
- * @note The merged server wires this to @c irr_wc_api_get_watering_cfg, keeping
- *       irr_sim_api free of an irr_wc_api link dependency.
+ * @note Legacy UI hook, retained as a no-op. Configuration must be committed to
+ *       the attached owner; this callback cannot create watering authority.
  */
 void irr_sim_api_set_watering_cfg_source(irr_sim_watering_cfg_fn fn);
 

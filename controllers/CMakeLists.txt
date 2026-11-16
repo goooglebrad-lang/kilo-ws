@@ -14,6 +14,7 @@ add_library(irr_vc STATIC
     vc/vc_node.c
 )
 add_library(irr_wc_ccu STATIC
+    wc/ccu/bus_adapter.c
     wc/ccu/wc_coordinator.cpp
     wc/ccu/check_coordinator.cpp
     wc/ccu/check_run_c_api.cpp
@@ -27,6 +28,9 @@ add_library(irr_wc_psu STATIC
 
 add_library(irr_wc_api STATIC
     wc/api/wc_api.c
+    wc/api/configuration_api.c
+    wc/api/operation_api.c
+    wc/api/control_run_api.c
 )
 
 target_include_directories(irr_pc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -323,6 +323,7 @@ struct DeliveryRequest {
     uint64_t volume_ul = 0;           /**< requested volume in microlitres */
     irr_time_us deadline = 0;         /**< absolute delivery deadline */
     irr_time_us pc_permit_us = 0;     /**< PC permit duration */
+    bool permit_until_deadline = false; /**< opt-in pre-dispatch cap, not a fixed grant */
     irr_operation_trigger_t trigger = IRR_OP_TRIGGER_MANUAL; /**< operation trigger */
     uint32_t expected_config_revision = 0; /**< expected config revision */
     irr_operation_id_t operation_id = IRR_OPERATION_ID_NONE; /**< durable operation id */
@@ -331,6 +332,8 @@ struct DeliveryRequest {
     irr_time_us window_close_us = IRR_TIME_NEVER; /**< watering-window close instant */
     int64_t civil_open_epoch_s = 0;  /**< civil window open epoch seconds */
     int64_t civil_close_epoch_s = 0; /**< civil window close epoch seconds */
+    irr_operation_client_key_t client_key{}; /**< explicit client retry identity */
+    bool derived_window = false; /**< manual timing derived by owner */
 };
 
 /**
@@ -383,12 +386,39 @@ struct WcCommand {
  */
 class WateringCoordinator {
 public:
+    static constexpr size_t kMaxPcScopes = 4;
+    /* Trusted adapter input, not inferred from ACK, identity, profile or op ID.
+     * bootstrap_zero means this session's qualified producer actually observed
+     * stopped outputs and zero flow, not merely an idle software state. */
+    struct FreshSessionEvidence {
+        uint32_t pc_serial = 0;
+        uint64_t domain = 0;
+        uint64_t generation = 0;
+        irr_time_us sampled_us = IRR_TIME_NEVER;
+        bool qualified = false;
+        bool bootstrap_zero = false;
+        uint64_t flow_pulses = 0;
+    };
+    struct QuiescenceCertificate {
+        FreshSessionEvidence session{};
+        irr_time_us observed_us = IRR_TIME_NEVER;
+        uint64_t pulses = 0;
+        uint8_t basis = 0;
+        bool valid = false;
+    };
+    bool noteFreshSession(const FreshSessionEvidence &evidence);
+    bool quiescenceCertificate(uint32_t pc_serial, irr_time_us now,
+                               QuiescenceCertificate &out);
+    void invalidateQuiescence();
     /**
      * @brief Feedback observed for the current tick.
      */
     struct Feedback {
         bool vc_open_ack = false;      /**< destination VC reported open */
         bool vc_closed_ack = false;    /**< destination VC reported closed */
+        uint64_t common_flow_pulses = 0; /**< cumulative common Hall counter, not dose */
+        irr_validity_t common_flow_validity = IRR_VALIDITY_UNKNOWN;
+        irr_time_us common_flow_sampled_us = IRR_TIME_NEVER;
         bool pc_terminal = false;      /**< PC reached STOPPED/FAULT */
         bool pc_fault = false;         /**< PC reported a latched fault */
         bool pc_dose_complete = false; /**< PC reported the dose complete */
@@ -425,6 +455,10 @@ public:
      * @param store  Operation store, or NULL.
      * @return       true when attached or already the same store.
      */
+    /** Explicit commissioning before storage attachment or work; no default proof. */
+    bool configureFlowObservation(irr_time_us quiet_us, irr_time_us max_age_us,
+                                  bool meter_qualified);
+
     bool attachOperationStore(irr_operation_store_t *store) {
         if (store == nullptr) return false;
         if (store_ != nullptr) return store_ == store;
@@ -457,6 +491,7 @@ public:
      */
     bool enqueue(const DeliveryRequest &request, irr_time_us now_us,
                  irr_operation_id_t *admitted_id = nullptr);
+    irr_operation_store_status_t lastAdmissionStatus() const { return last_admission_status_; }
     /* Legacy no-time form: rejected when a durable store is attached. */
     /**
      * @brief Legacy no-time admission form.
@@ -632,6 +667,13 @@ public:
 
 private:
     friend class CcuRuntime;
+    enum class FlowQuiet { Pending, Proven, Unknown };
+    void noteStopConfirmed(irr_time_us now);
+    FlowQuiet observeFlowQuiet(irr_time_us now, const Feedback &fb, bool electrical_confirmed);
+    friend class WateringLoop;
+    irr_operation_store_t *operationStore() const { return store_; }
+    using AdmissionBarrier = bool (*)(void *, const DeliveryRequest &, irr_time_us, uint64_t &);
+    void setAdmissionBarrier(AdmissionBarrier fn, void *ctx) { admission_barrier_ = fn; admission_ctx_ = ctx; }
     /**
      * @brief Cancel queued work and abort the active operation.
      * @param now_us  Current monotonic instant.
@@ -763,6 +805,8 @@ private:
     bool pc_started_ = false; /**< active delivery started its PC */
     irr_operation_id_t next_operation_id_ = 1; /**< monotonic, never reused */
     irr_operation_store_t *store_ = nullptr; /**< attached operation store */
+    AdmissionBarrier admission_barrier_ = nullptr;
+    void *admission_ctx_ = nullptr;
     bool active_dispatch_intent_ = false; /**< dispatch intent recorded */
     bool active_dose_complete_ = false;   /**< dose completion observed */
     bool active_pc_fault_ = false;       /* fault observed for this operation */
@@ -774,6 +818,27 @@ private:
     irr_time_us vc_close_requested_us_ = IRR_TIME_NEVER; /**< first VC-close request */
     uint64_t active_measured_ul_ = 0; /**< highest measured volume */
     bool active_measured_observed_ = false; /**< a measurement was observed */
+    bool common_meter_qualified_ = false; /**< explicit commissioning, not sample validity */
+    bool flow_observation_configured_ = false;
+    irr_time_us flow_quiet_us_ = 0;
+    irr_time_us flow_max_age_us_ = 0;
+    irr_time_us flow_stop_confirmed_us_ = IRR_TIME_NEVER;
+    irr_time_us flow_electrical_confirmed_us_ = IRR_TIME_NEVER;
+    irr_time_us flow_last_sampled_us_ = IRR_TIME_NEVER;
+    irr_time_us flow_quiet_started_us_ = IRR_TIME_NEVER;
+    uint64_t flow_last_pulses_ = 0;
+    bool flow_failed_ = false;
+    QuiescenceCertificate quiescence_[kMaxPcScopes]{};
+    /* Per-PC/domain dispatch high-water marks survive target session changes. */
+    struct DispatchedSession {
+        uint32_t pc_serial = 0;
+        uint64_t domain = 0;
+        uint64_t generation = 0;
+    } dispatched_sessions_[kMaxPcScopes]{};
+    bool bootstrap_history_full_ = false;
+    bool quiescence_contradiction_ = false;
+    bool admissions_frozen_ = false;
+    irr_operation_store_status_t last_admission_status_ = IRR_OPERATION_STORE_ERR_STATE;
     uint8_t active_isolation_quality_ = (uint8_t)IRR_ISOLATION_NONE; /**< achieved isolation */
 
     uint64_t accounted_ul_[kMaxDestinations] = {0}; /**< accounted volume per destination */

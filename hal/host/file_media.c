@@ -8,13 +8,14 @@
 #define _GNU_SOURCE 1
 #include "hal/host/file_media.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#define IRR_FILE_TMP_SUFFIX ".tmp"
+#define IRR_FILE_TMP_SUFFIX ".tmp.XXXXXX"
 #define IRR_FILE_PATH_MAX 1024
 
 /**
@@ -23,18 +24,19 @@
 void irr_file_media_init(irr_file_media_t *fm, irr_media_t *media,
                          const char *path)
 {
+    if (fm == NULL) {
+        return;
+    }
     fm->media = media;
     fm->path = path;
 }
 
 /**
- * @brief Best-effort sync of the directory containing @p path.
- *
- * Makes an atomic rename durable; failures are ignored.
+ * @brief Required directory publication barrier, including close errors.
  *
  * @param path  File whose parent directory should be synced.
  */
-static void fsync_parent_dir(const char *path)
+static int fsync_parent_dir(const char *path)
 {
     char dir[IRR_FILE_PATH_MAX];
     const char *slash = strrchr(path, '/');
@@ -45,16 +47,27 @@ static void fsync_parent_dir(const char *path)
     } else {
         size_t n = (size_t)(slash - path);
         if (n >= sizeof(dir)) {
-            return;
+            return -1;
         }
         memcpy(dir, path, n);
         dir[n] = '\0';
     }
     int dfd = open(dir, O_RDONLY | O_DIRECTORY);
-    if (dfd >= 0) {
-        (void)fsync(dfd);
-        close(dfd);
+    if (dfd < 0) {
+        return -1;
     }
+    int result = fsync(dfd);
+    if (close(dfd) != 0) {
+        result = -1;
+    }
+    return result == 0 ? 0 : -1;
+}
+
+static int valid_binding(const irr_file_media_t *fm)
+{
+    return fm != NULL && fm->media != NULL && fm->path != NULL &&
+           fm->path[0] != '\0' && fm->media->backing != NULL &&
+           fm->media->size != 0u && fm->media->ops == NULL;
 }
 
 /**
@@ -70,13 +83,13 @@ int irr_file_media_load(irr_file_media_t *fm)
     size_t n;
     uint8_t *tmp;
 
-    if (fm == NULL || fm->media == NULL || fm->path == NULL) {
+    if (!valid_binding(fm)) {
         return -1;
     }
 
     f = fopen(fm->path, "rb");
     if (f == NULL) {
-        return 1; /* no file yet: caller keeps the erased backing */
+        return errno == ENOENT ? 1 : -1;
     }
 
     /* Load into a temporary buffer and publish only after a complete,
@@ -88,12 +101,15 @@ int irr_file_media_load(irr_file_media_t *fm)
         return -1;
     }
     n = fread(tmp, 1u, fm->media->size, f);
-    if (ferror(f) || n != (size_t)fm->media->size) {
+    if (n != (size_t)fm->media->size || fgetc(f) != EOF || ferror(f)) {
         free(tmp);
         fclose(f);
         return -1; /* truncated or unreadable: torn image */
     }
-    fclose(f);
+    if (fclose(f) != 0) {
+        free(tmp);
+        return -1;
+    }
 
     memcpy(fm->media->backing, tmp, fm->media->size);
     free(tmp);
@@ -103,9 +119,8 @@ int irr_file_media_load(irr_file_media_t *fm)
 /**
  * @brief Save @c media->backing to the backing file.
  *
- * @note Writes a sibling temp file, fsyncs it, renames it atomically over the
- *       target and syncs the parent directory, so a crash never leaves a
- *       truncated live image (F19).
+ * @note Publishes a complete sibling image by rename, then requires the parent
+ *       directory barrier. An error after rename does not imply rollback.
  */
 int irr_file_media_save(irr_file_media_t *fm)
 {
@@ -113,18 +128,23 @@ int irr_file_media_save(irr_file_media_t *fm)
     size_t n;
     char tmp[IRR_FILE_PATH_MAX];
 
-    if (fm == NULL || fm->media == NULL || fm->path == NULL) {
+    if (!valid_binding(fm)) {
         return -1;
     }
-    if (strlen(fm->path) + sizeof(IRR_FILE_TMP_SUFFIX) >= sizeof(tmp)) {
+    if (strlen(fm->path) > sizeof(tmp) - sizeof(IRR_FILE_TMP_SUFFIX)) {
         return -1;
     }
     snprintf(tmp, sizeof(tmp), "%s%s", fm->path, IRR_FILE_TMP_SUFFIX);
 
-    /* Write to a sibling temp file, fsync it, then atomically rename over the
-     * target, so a crash never leaves a truncated live image (F19). */
-    f = fopen(tmp, "wb");
+    /* Never truncate the live image or share a temporary path with another save. */
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        return -1;
+    }
+    f = fdopen(fd, "wb");
     if (f == NULL) {
+        (void)close(fd);
+        (void)remove(tmp);
         return -1;
     }
     n = fwrite(fm->media->backing, 1u, fm->media->size, f);
@@ -146,6 +166,5 @@ int irr_file_media_save(irr_file_media_t *fm)
         remove(tmp);
         return -1;
     }
-    fsync_parent_dir(fm->path);
-    return 0;
+    return fsync_parent_dir(fm->path);
 }

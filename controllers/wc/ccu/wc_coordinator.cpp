@@ -460,7 +460,9 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request)
 bool WateringCoordinator::enqueue(const DeliveryRequest &request,
                                   irr_time_us now_us, irr_operation_id_t *admitted_id)
 {
+    last_admission_status_ = IRR_OPERATION_STORE_ERR_STATE;
     if (admitted_id != nullptr) *admitted_id = IRR_OPERATION_ID_NONE;
+    if (admissions_frozen_) return false;
     if (request.destination < 0 || request.destination >= kMaxDestinations) {
         return false;
     }
@@ -475,6 +477,8 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
         return false;
     }
     if (!irr_operation_trigger_valid(request.trigger) ||
+        (admission_barrier_ != nullptr && request.trigger != IRR_OP_TRIGGER_MANUAL &&
+         request.trigger != IRR_OP_TRIGGER_SCHEDULED && request.trigger != IRR_OP_TRIGGER_MOISTURE) ||
         (request.trigger == IRR_OP_TRIGGER_SCHEDULED && request.civil_close_epoch_s == 0) ||
         request.volume_ul == 0 || request.volume_ul == IRR_OPERATION_VOLUME_UNKNOWN ||
         request.valve_index > IRR_ZONE_PHYSICAL_OUTLET_MAX || request.pc_permit_us <= 0 ||
@@ -493,6 +497,7 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
     const ZoneBinding *zone = nullptr;
     if (store_ != nullptr) {
         if (!store_->ready) {
+            last_admission_status_ = store_->status;
             return false; /* fail closed: no durable admission, no queued work */
         }
         zone = commissioning_.zoneForDestination(request.destination);
@@ -507,18 +512,50 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
         admission.request.expiry_us = request.deadline;
         admission.request.civil_open_epoch_s = request.civil_open_epoch_s;
         admission.request.civil_close_epoch_s = request.civil_close_epoch_s;
+        admission.request.client_key = request.client_key;
+        admission.request.derived_window = request.derived_window;
         admission.binding = zone->target;
-        /* No shared budget authority is connected here yet. Preserve zero
-         * reservation evidence instead of claiming the request was reserved. */
         if (admission.request.expiry_us == IRR_TIME_NEVER ||
             admission.request.expiry_us <= now_us) {
             return false; /* no usable idempotency/dispatch window */
         }
-        if (irr_operation_store_admit(store_, &admission, now_us, &operation_id,
-                                      nullptr) != IRR_OPERATION_STORE_OK) {
+        if (irr_operation_client_key_valid(&request.client_key)) {
+            irr_operation_store_entry_t retained{};
+            const auto found = irr_operation_store_lookup_key(store_, &admission.request, &retained);
+            if (found == IRR_OPERATION_STORE_OK) {
+                last_admission_status_ = IRR_OPERATION_STORE_DUPLICATE;
+                return false; /* never publish a retry to FIFO */
+            }
+            if (found != IRR_OPERATION_STORE_ERR_KEY_NOT_RETAINED) {
+                last_admission_status_ = found;
+                return false;
+            }
+        }
+        /* Preflight the shared ledger before persisting any local occurrence
+         * claim or moisture debit. Only ADMIT allocates/reserves the real ID. */
+        last_admission_status_ = irr_operation_store_check_budget(store_, &admission, now_us);
+        if (last_admission_status_ != IRR_OPERATION_STORE_OK)
+            return false;
+        last_admission_status_ = IRR_OPERATION_STORE_ERR_STATE;
+        uint64_t local_policy_debit = 0;
+        if (admission_barrier_ != nullptr &&
+            !admission_barrier_(admission_ctx_, request, now_us, local_policy_debit)) return false;
+        const auto admitted = irr_operation_store_admit(store_, &admission, now_us, &operation_id,
+                                                        nullptr);
+        if (admitted != IRR_OPERATION_STORE_OK) {
+            last_admission_status_ = admitted;
+            if (admitted != IRR_OPERATION_STORE_DUPLICATE && admission_barrier_ != nullptr) {
+                /* A policy claim/debit may already be durable. Never guess a
+                 * rollback or let queued outputs escape the failed boundary. */
+                store_fenced_ = true;
+                irr_operation_store_suspend_run(store_);
+            }
             return false;
         }
     } else {
+        uint64_t reserved = 0;
+        if (admission_barrier_ != nullptr &&
+            !admission_barrier_(admission_ctx_, request, now_us, reserved)) return false;
         if (next_operation_id_ == IRR_OPERATION_ID_NONE) return false;
         operation_id = next_operation_id_++;
     }
@@ -530,6 +567,7 @@ bool WateringCoordinator::enqueue(const DeliveryRequest &request,
     pc_of_destination_[request.destination] = request.pc_serial;
     queue_count_++;
     if (admitted_id != nullptr) *admitted_id = operation_id;
+    last_admission_status_ = IRR_OPERATION_STORE_OK;
     return true;
 }
 
@@ -558,7 +596,7 @@ bool WateringCoordinator::windowFeasible(const DeliveryRequest &request,
         }
     }
     return start < request.deadline && request.pc_permit_us > 0 &&
-           request.pc_permit_us <= request.deadline - start;
+           (request.permit_until_deadline || request.pc_permit_us <= request.deadline - start);
 }
 
 /**
@@ -598,6 +636,97 @@ void WateringCoordinator::beginActive(const DeliveryRequest &request)
     active_measured_ul_ = 0;
     active_measured_observed_ = false;
     active_isolation_quality_ = (uint8_t)IRR_ISOLATION_NONE;
+    flow_stop_confirmed_us_ = IRR_TIME_NEVER;
+    flow_electrical_confirmed_us_ = IRR_TIME_NEVER;
+    flow_last_sampled_us_ = IRR_TIME_NEVER;
+    flow_quiet_started_us_ = IRR_TIME_NEVER;
+    flow_last_pulses_ = 0;
+    flow_failed_ = false;
+}
+
+bool WateringCoordinator::configureFlowObservation(irr_time_us quiet_us, irr_time_us max_age_us,
+                                                   bool meter_qualified)
+{
+    if ((store_ != nullptr && store_->journal.media != nullptr) || active() || hasQueuedWork()) return false;
+    if (quiet_us <= 0 || quiet_us == IRR_TIME_NEVER || max_age_us <= 0 ||
+        max_age_us == IRR_TIME_NEVER || quiet_us >= IRR_TIME_NEVER - max_age_us) return false;
+    if (flow_observation_configured_)
+        return flow_quiet_us_ == quiet_us && flow_max_age_us_ == max_age_us &&
+               common_meter_qualified_ == meter_qualified;
+    flow_observation_configured_ = true;
+    flow_quiet_us_ = quiet_us;
+    flow_max_age_us_ = max_age_us;
+    common_meter_qualified_ = meter_qualified;
+    return true;
+}
+
+void WateringCoordinator::noteStopConfirmed(irr_time_us now)
+{
+    if (!active_stop_confirmed_) flow_stop_confirmed_us_ = now;
+    active_stop_confirmed_ = true;
+}
+
+WateringCoordinator::FlowQuiet WateringCoordinator::observeFlowQuiet(
+    irr_time_us now, const Feedback &fb, bool electrical_confirmed)
+{
+    if (!flow_observation_configured_ || !common_meter_qualified_ ||
+        !active_stop_confirmed_) return FlowQuiet::Unknown;
+    if (electrical_confirmed && flow_electrical_confirmed_us_ == IRR_TIME_NEVER)
+        flow_electrical_confirmed_us_ = now;
+    const auto fail = [this]() {
+        flow_failed_ = true;
+        inhibitUnconfirmedStopScope();
+        return FlowQuiet::Unknown;
+    };
+    if (flow_failed_) return FlowQuiet::Unknown;
+    if (now < 0 || now == IRR_TIME_NEVER || now < flow_stop_confirmed_us_) return fail();
+    if (flow_electrical_confirmed_us_ != IRR_TIME_NEVER) {
+        const irr_time_us bound = irr_time_add_us(flow_electrical_confirmed_us_, flow_quiet_us_ + flow_max_age_us_);
+        if (bound == IRR_TIME_NEVER || now >= bound) return fail();
+    }
+    const irr_time_us sample = fb.common_flow_sampled_us;
+    for (const auto &certificate : quiescence_) {
+        const auto &session = certificate.session;
+        if (session.pc_serial != active_.pc_serial || session.domain == 0) continue;
+        if (!session.qualified || session.sampled_us > now) return fail();
+        if (fb.common_flow_validity == IRR_VALIDITY_VALID &&
+            (session.sampled_us != sample || session.flow_pulses != fb.common_flow_pulses))
+            return FlowQuiet::Pending;
+    }
+    if (fb.common_flow_validity != IRR_VALIDITY_VALID) {
+        if (fb.common_flow_validity != IRR_VALIDITY_UNKNOWN) return fail();
+    } else if (sample < 0 || sample == IRR_TIME_NEVER || sample > now) {
+        return fail();
+    } else if (sample >= flow_stop_confirmed_us_) {
+        if (flow_last_sampled_us_ != IRR_TIME_NEVER &&
+            (sample < flow_last_sampled_us_ || fb.common_flow_pulses != flow_last_pulses_ ||
+             sample - flow_last_sampled_us_ > flow_max_age_us_))
+            return fail(); /* includes increment, wrap and conflicting repeats */
+        if (now - sample <= flow_max_age_us_) {
+            const bool advancing = flow_last_sampled_us_ == IRR_TIME_NEVER || sample > flow_last_sampled_us_;
+            if (advancing) {
+                flow_last_sampled_us_ = sample;
+                flow_last_pulses_ = fb.common_flow_pulses;
+            }
+            if (electrical_confirmed && sample >= flow_electrical_confirmed_us_) {
+                if (flow_quiet_started_us_ == IRR_TIME_NEVER) flow_quiet_started_us_ = sample;
+                else if (sample - flow_quiet_started_us_ >= flow_quiet_us_) {
+                    for (auto &certificate : quiescence_) {
+                        if (certificate.session.pc_serial != active_.pc_serial ||
+                            !certificate.session.qualified || quiescence_contradiction_ ||
+                            certificate.session.sampled_us != sample ||
+                            certificate.session.flow_pulses != fb.common_flow_pulses) continue;
+                        certificate.observed_us = sample;
+                        certificate.pulses = fb.common_flow_pulses;
+                        certificate.basis = IRR_OPERATION_STORE_QUIESCENCE_STOP_FLOW;
+                        certificate.valid = true;
+                    }
+                    return FlowQuiet::Proven;
+                }
+            }
+        }
+    }
+    return FlowQuiet::Pending;
 }
 
 /**
@@ -697,6 +826,32 @@ void WateringCoordinator::inhibitUnconfirmedStopScope()
 bool WateringCoordinator::recordDispatchIntent(irr_operation_phase_t phase,
                                                irr_time_us now)
 {
+    invalidateQuiescence();
+    QuiescenceCertificate *scope = nullptr;
+    for (auto &certificate : quiescence_)
+        if (certificate.session.pc_serial == active_.pc_serial) scope = &certificate;
+    if (scope == nullptr)
+        for (auto &certificate : quiescence_)
+            if (certificate.session.pc_serial == 0) { scope = &certificate; break; }
+    if (scope != nullptr) {
+        scope->session.pc_serial = active_.pc_serial;
+        scope->basis = 0;
+        DispatchedSession *history = nullptr;
+        for (auto &entry : dispatched_sessions_) {
+            if (entry.pc_serial == active_.pc_serial && entry.domain == scope->session.domain) {
+                history = &entry; break;
+            }
+            if (history == nullptr && entry.pc_serial == 0) history = &entry;
+        }
+        if (history != nullptr) {
+            history->pc_serial = active_.pc_serial;
+            history->domain = scope->session.domain;
+            if (scope->session.generation > history->generation)
+                history->generation = scope->session.generation;
+        } else bootstrap_history_full_ = true; /* Bounded memory fails closed, not forgetful. */
+    } else {
+        bootstrap_history_full_ = true;
+    }
     if (store_ == nullptr) {
         return true;
     }
@@ -744,7 +899,10 @@ bool WateringCoordinator::recordTerminal(irr_operation_outcome_t outcome,
     const bool unresolved_flow =
         (pc_started_ && !active_stop_confirmed_) ||
         (active_dispatch_intent_ && !active_terminal_meter_valid_) ||
+        (active_dispatch_intent_ && isolation_quality != (uint8_t)IRR_ISOLATION_HYDRAULIC) ||
         (vc_opened_ && isolation_quality == (uint8_t)IRR_ISOLATION_NONE);
+    if (active_dispatch_intent_ && isolation_quality != (uint8_t)IRR_ISOLATION_HYDRAULIC)
+        outcome = IRR_OP_OUTCOME_UNCERTAIN;
 
     irr_operation_result_t result{};
     result.id = active_.operation_id;
@@ -761,6 +919,7 @@ bool WateringCoordinator::recordTerminal(irr_operation_outcome_t outcome,
         result.uncertain_ul = IRR_OPERATION_VOLUME_UNKNOWN;
     }
     result.finished_us = now;
+    result.meter_qualified = common_meter_qualified_ && active_terminal_meter_valid_;
     if (irr_operation_store_finish(store_, &result, nullptr) !=
         IRR_OPERATION_STORE_OK) {
         /* The terminal outcome is not durable. Stop admitting or dispatching
@@ -911,7 +1070,8 @@ void WateringCoordinator::abortActive()
  */
 void WateringCoordinator::abortAll(irr_time_us now)
 {
-    irr_operation_store_suspend_run(store_);
+    invalidateQuiescence();
+    (void)irr_operation_store_suspend_run_durable(store_, now);
     stopForSafety(now);
 }
 
@@ -920,8 +1080,8 @@ void WateringCoordinator::abortAll(irr_time_us now)
  */
 void WateringCoordinator::stopForSafety(irr_time_us now)
 {
-    cancelQueued(now); /* cancel queued work so it cannot resume (F01) */
     abortActive();
+    cancelQueued(now); /* failures cannot leave the active phase eligible */
 }
 
 /**
@@ -945,6 +1105,7 @@ void WateringCoordinator::reconcileReconnect(uint32_t serial, irr_time_us now)
  */
 void WateringCoordinator::inhibitDestination(int destination)
 {
+    invalidateQuiescence();
     if (destination < 0 || destination >= kMaxDestinations) {
         return;
     }
@@ -992,6 +1153,7 @@ bool WateringCoordinator::pcScopeInhibited(uint32_t pc_serial) const
  */
 void WateringCoordinator::inhibitAllDestinations()
 {
+    invalidateQuiescence();
     for (int i = 0; i < kMaxDestinations; i++) {
         inhibited_[i] = true;
     }
@@ -1039,8 +1201,140 @@ WcCommand WateringCoordinator::openVc(const DeliveryRequest &r, irr_time_us now)
 /**
  * @brief Advance one sequencing step.
  */
+void WateringCoordinator::invalidateQuiescence()
+{
+    for (auto &certificate : quiescence_) certificate.valid = false;
+}
+
+bool WateringCoordinator::noteFreshSession(const FreshSessionEvidence &e)
+{
+    if (e.pc_serial == 0 || !flow_observation_configured_ || !common_meter_qualified_) return false;
+    const auto *device = commissioning_.find(e.pc_serial);
+    if (device == nullptr || device->retired || device->role != DeviceRole::Pc) return false;
+    QuiescenceCertificate *slot = nullptr;
+    for (auto &certificate : quiescence_) {
+        if (certificate.session.pc_serial == e.pc_serial) { slot = &certificate; break; }
+        if (slot == nullptr && certificate.session.pc_serial == 0) slot = &certificate;
+    }
+    if (slot == nullptr) return false;
+    const auto old = slot->session;
+    if (!e.qualified || e.domain == 0 || e.generation == 0 ||
+        e.sampled_us < 0 || e.sampled_us == IRR_TIME_NEVER) {
+        slot->valid = false;
+        slot->session.qualified = false;
+        if (active_.pc_serial == e.pc_serial) {
+            flow_failed_ = true;
+            active_terminal_meter_valid_ = false;
+            stopForSafety(old.sampled_us == IRR_TIME_NEVER ? 0 : old.sampled_us);
+        }
+        return false;
+    }
+    const bool same = old.domain == e.domain && old.generation == e.generation;
+    bool known_dispatch = bootstrap_history_full_;
+    for (auto &entry : dispatched_sessions_) {
+        if (entry.pc_serial != e.pc_serial) continue;
+        if (entry.domain == 0) { entry.domain = e.domain; entry.generation = e.generation; }
+        if (entry.domain == e.domain && e.generation <= entry.generation) known_dispatch = true;
+    }
+    if ((old.domain == e.domain && e.generation < old.generation) ||
+        (old.sampled_us != IRR_TIME_NEVER && e.sampled_us < old.sampled_us)) {
+        slot->valid = false;
+        quiescence_contradiction_ = true;
+        admissions_frozen_ = true;
+        stopForSafety(e.sampled_us);
+        return false;
+    }
+    if (!same) {
+        slot->valid = false;
+        slot->basis = 0;
+        if (active_.pc_serial == e.pc_serial) {
+            const bool interrupted = pc_started_ || flow_stop_confirmed_us_ != IRR_TIME_NEVER;
+            active_stop_confirmed_ = false;
+            active_terminal_meter_valid_ = false;
+            flow_stop_confirmed_us_ = IRR_TIME_NEVER;
+            flow_electrical_confirmed_us_ = IRR_TIME_NEVER;
+            flow_last_sampled_us_ = IRR_TIME_NEVER;
+            flow_quiet_started_us_ = IRR_TIME_NEVER;
+            flow_last_pulses_ = 0;
+            /* Keep existing failure and STOP/CLOSE deadlines bounded. */
+            if (interrupted && active() && phase_ != DeliveryPhase::Done) {
+                flow_failed_ = true;
+                active_pc_fault_ = true;
+                active_dose_complete_ = false;
+                stopForSafety(e.sampled_us);
+            }
+        }
+    }
+    const bool contradiction = same && old.sampled_us != IRR_TIME_NEVER &&
+        (e.sampled_us < old.sampled_us ||
+         (e.sampled_us == old.sampled_us && e.flow_pulses != old.flow_pulses) ||
+         (slot->basis != 0 && e.flow_pulses != slot->pulses));
+    if (contradiction) {
+        slot->valid = false;
+        quiescence_contradiction_ = true;
+        admissions_frozen_ = true;
+        if (active_.pc_serial == e.pc_serial) {
+            flow_failed_ = true;
+            active_terminal_meter_valid_ = false;
+            stopForSafety(e.sampled_us);
+        }
+        return false;
+    }
+    const bool renew = same && slot->valid &&
+        e.sampled_us > old.sampled_us && e.flow_pulses == slot->pulses &&
+        e.sampled_us >= slot->observed_us &&
+        e.sampled_us - slot->observed_us <= flow_max_age_us_ &&
+        e.sampled_us - old.sampled_us <= flow_max_age_us_;
+    if (same && slot->valid && e.sampled_us - slot->observed_us > flow_max_age_us_)
+        slot->valid = false;
+    slot->session = e;
+    if (renew) slot->observed_us = e.sampled_us;
+    if (e.bootstrap_zero && !known_dispatch && !quiescence_contradiction_ &&
+        (!same || slot->basis == 0 || slot->valid)) {
+        slot->observed_us = e.sampled_us;
+        slot->pulses = e.flow_pulses;
+        slot->basis = IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP;
+        slot->valid = true;
+    }
+    return true;
+}
+
+bool WateringCoordinator::quiescenceCertificate(uint32_t pc, irr_time_us now,
+                                               QuiescenceCertificate &out)
+{
+    out = QuiescenceCertificate{};
+    for (auto &certificate : quiescence_) {
+        if (certificate.session.pc_serial != pc) continue;
+        if (quiescence_contradiction_ || !certificate.valid || !certificate.session.qualified || now < 0 ||
+            now == IRR_TIME_NEVER || certificate.observed_us > now ||
+            certificate.session.sampled_us > now ||
+            now - certificate.observed_us > flow_max_age_us_ ||
+            now - certificate.session.sampled_us > flow_max_age_us_ || pcScopeInhibited(pc)) {
+            certificate.valid = false;
+            return false;
+        }
+        out = certificate;
+        return true;
+    }
+    return false;
+}
+
 WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t civil_epoch_s)
 {
+    for (auto &certificate : quiescence_) {
+        if (!certificate.valid) continue;
+        if (now < 0 || now == IRR_TIME_NEVER || certificate.observed_us > now ||
+            certificate.session.sampled_us > now ||
+            now - certificate.observed_us > flow_max_age_us_ ||
+            now - certificate.session.sampled_us > flow_max_age_us_ ||
+            fb.pc_fault || fb.vc_open_ack ||
+            (fb.common_flow_validity == IRR_VALIDITY_VALID &&
+             fb.common_flow_sampled_us >= certificate.observed_us &&
+             (fb.common_flow_sampled_us > now ||
+              fb.common_flow_pulses != certificate.pulses)) ||
+            (fb.common_flow_validity != IRR_VALIDITY_VALID &&
+             fb.common_flow_validity != IRR_VALIDITY_UNKNOWN)) certificate.valid = false;
+    }
     const bool recovery_required = store_ != nullptr && irr_operation_store_recovery_required(store_);
     if (store_ != nullptr && (recovery_required || irr_operation_store_control_suspended(store_))) {
         /* Missing startup media is not itself a historical hydraulic fault.
@@ -1054,6 +1348,18 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
         queue_count_--;
         beginActive(next);
         phase_ = DeliveryPhase::PrepareVc;
+    }
+
+    if (active_.permit_until_deadline &&
+        (phase_ == DeliveryPhase::PrepareVc || phase_ == DeliveryPhase::AwaitVcAck ||
+         phase_ == DeliveryPhase::StartPc)) {
+        /* Setup/queue time consumes the original budget. Never enlarge a grant,
+         * move a deadline, or change a permit after PC dispatch. Invalid/expired
+         * instants leave no grant and are rejected by the phase's safety gates. */
+        irr_time_us end = active_.deadline;
+        if (active_.window_close_us < end) end = active_.window_close_us;
+        if (now < 0 || now == IRR_TIME_NEVER || end <= now) active_.pc_permit_us = 0;
+        else if (active_.pc_permit_us > end - now) active_.pc_permit_us = end - now;
     }
 
     switch (phase_) {
@@ -1212,15 +1518,19 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
             /* A terminal without a completion report is ambiguous: the PC may
              * have faulted early. Record uncertainty, never success. The pump
              * stop itself is confirmed, so isolation need not inhibit the PC. */
-            active_stop_confirmed_ = true;
+            noteStopConfirmed(now);
+            (void)observeFlowQuiet(now, fb, false);
             if (r.vc_serial == 0) {
+                const auto flow = observeFlowQuiet(now, fb, true);
+                if (flow == FlowQuiet::Pending) { phase_ = DeliveryPhase::Isolating; return WcCommand{}; }
                 noteMeasuredVolume(fb);
                 if (active_measured_observed_) {
                     accounted_ul_[r.destination] += active_measured_ul_;
                 }
                 /* Confirmed PC terminal is electrical evidence only, never
                  * hydraulic/mechanical isolation of a VC-less line. */
-                active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+                active_isolation_quality_ = (uint8_t)(flow == FlowQuiet::Proven
+                    ? IRR_ISOLATION_HYDRAULIC : IRR_ISOLATION_ELECTRICAL);
                 (void)recordTerminal(IRR_OP_OUTCOME_UNCERTAIN, now,
                                      active_isolation_quality_);
                 phase_ = DeliveryPhase::Done;
@@ -1266,13 +1576,17 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
         }
         notePcStopRequested(now);
         if (fb.pc_terminal) {
-            active_stop_confirmed_ = true;
+            noteStopConfirmed(now);
+            (void)observeFlowQuiet(now, fb, false);
             if (r.vc_serial == 0) {
+                const auto flow = observeFlowQuiet(now, fb, true);
+                if (flow == FlowQuiet::Pending) { phase_ = DeliveryPhase::Isolating; return WcCommand{}; }
                 noteMeasuredVolume(fb);
                 if (active_measured_observed_) {
                     accounted_ul_[r.destination] += active_measured_ul_;
                 }
-                active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+                active_isolation_quality_ = (uint8_t)(flow == FlowQuiet::Proven
+                    ? IRR_ISOLATION_HYDRAULIC : IRR_ISOLATION_ELECTRICAL);
                 (void)recordTerminal(
                     (active_dose_complete_ && !active_pc_fault_)
                         ? IRR_OP_OUTCOME_SUCCESS
@@ -1317,11 +1631,20 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
             active_pc_fault_ = true;
             active_dose_complete_ = false;
         }
-        if (fb.vc_closed_ack && supervisor_.reachable(r.vc_serial)) {
+        if (active_stop_confirmed_) (void)observeFlowQuiet(now, fb, false);
+        if ((r.vc_serial == 0 && active_stop_confirmed_) ||
+            (vc_close_requested_us_ != IRR_TIME_NEVER &&
+             (fb.vc_closed_ack || flow_electrical_confirmed_us_ != IRR_TIME_NEVER) &&
+             supervisor_.reachable(r.vc_serial))) {
+            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+            const auto flow = observeFlowQuiet(now, fb, true);
+            if (flow == FlowQuiet::Pending)
+                return r.vc_serial == 0 ? stopPc(r) : WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
             if (active_measured_observed_) {
                 accounted_ul_[r.destination] += active_measured_ul_;
             }
-            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
+            if (flow == FlowQuiet::Proven)
+                active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
             if (pc_started_ && !active_stop_confirmed_) {
                 /* Valve closure does not prove the pump stopped. Keep the
                  * shared PC scope inhibited until explicit reconciliation. */
@@ -1371,7 +1694,7 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
          * it immediately: an unconfirmed pump stop must not prevent VC close. */
         if (pc_started_ && !active_stop_confirmed_) {
             if (fb.pc_terminal) {
-                active_stop_confirmed_ = true;
+                noteStopConfirmed(now);
             } else {
                 notePcStopRequested(now);
                 if (!pcStopWaitExhausted(now)) {
@@ -1379,12 +1702,13 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
                 }
             }
         }
+        if (active_stop_confirmed_) (void)observeFlowQuiet(now, fb, false);
         /* Then close the VC if this delivery opened one. A closed feedback that
          * predates the close command is not confirmation. */
         if (r.vc_serial != 0 && vc_opened_) {
             const bool close_issued =
                 vc_close_requested_us_ != IRR_TIME_NEVER;
-            if (!close_issued || !fb.vc_closed_ack ||
+            if (!close_issued || (!fb.vc_closed_ack && active_isolation_quality_ < IRR_ISOLATION_ELECTRICAL) ||
                 !supervisor_.reachable(r.vc_serial)) {
                 if (!supervisor_.reachable(r.vc_serial)) {
                     /* Uncertain closure: inhibit the destination (SC70). */
@@ -1402,12 +1726,17 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
                 }
                 return WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
             }
-            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
+            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
         }
         /* Stop may have timed out rather than been confirmed. Do not allow new
          * work on the shared PC while the pump state is unknown. */
         if (r.vc_serial == 0 && pc_started_ && active_stop_confirmed_)
             active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+        const auto flow = active_isolation_quality_ >= IRR_ISOLATION_ELECTRICAL
+            ? observeFlowQuiet(now, fb, true) : FlowQuiet::Unknown;
+        if (flow == FlowQuiet::Pending)
+            return r.vc_serial == 0 ? stopPc(r) : WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+        if (flow == FlowQuiet::Proven) active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
         if (pc_started_ && !active_stop_confirmed_) {
             inhibitUnconfirmedStopScope();
         }
@@ -1437,7 +1766,7 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
          * or valve close was ever observed. */
         if (pc_started_ && !active_stop_confirmed_) {
             if (fb.pc_terminal) {
-                active_stop_confirmed_ = true;
+                noteStopConfirmed(now);
             } else {
                 notePcStopRequested(now);
                 if (!pcStopWaitExhausted(now)) {
@@ -1445,10 +1774,11 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
                 }
             }
         }
+        if (active_stop_confirmed_) (void)observeFlowQuiet(now, fb, false);
         if (r.vc_serial != 0 && vc_opened_) {
             const bool close_issued =
                 vc_close_requested_us_ != IRR_TIME_NEVER;
-            if (!close_issued || !fb.vc_closed_ack ||
+            if (!close_issued || (!fb.vc_closed_ack && active_isolation_quality_ < IRR_ISOLATION_ELECTRICAL) ||
                 !supervisor_.reachable(r.vc_serial)) {
                 if (!supervisor_.reachable(r.vc_serial)) {
                     inhibitDestination(r.destination);
@@ -1463,9 +1793,16 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
                 }
             } else {
                 active_isolation_quality_ =
-                    (uint8_t)IRR_ISOLATION_HYDRAULIC;
+                    (uint8_t)IRR_ISOLATION_ELECTRICAL;
             }
         }
+        if (r.vc_serial == 0 && pc_started_ && active_stop_confirmed_)
+            active_isolation_quality_ = (uint8_t)IRR_ISOLATION_ELECTRICAL;
+        const auto flow = active_isolation_quality_ >= IRR_ISOLATION_ELECTRICAL
+            ? observeFlowQuiet(now, fb, true) : FlowQuiet::Unknown;
+        if (flow == FlowQuiet::Pending)
+            return r.vc_serial == 0 ? stopPc(r) : WcCommand{WcCmdKind::VcClose, r.vc_serial, 0};
+        if (flow == FlowQuiet::Proven) active_isolation_quality_ = (uint8_t)IRR_ISOLATION_HYDRAULIC;
         if (pc_started_ && !active_stop_confirmed_) {
             inhibitUnconfirmedStopScope();
         }

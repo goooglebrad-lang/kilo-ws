@@ -43,9 +43,11 @@ static void send_response(irr_node_t *node, const irr_link_frame_t *req,
     size_t plen = 0;
 
     if (irr_msg_pack(out, payload, sizeof(payload), &plen) != IRR_CODEC_OK) {
+        node->tx_errors++;
         return;
     }
     if (plen > sizeof(node->txbuf)) {
+        node->tx_errors++;
         return;
     }
 
@@ -61,10 +63,12 @@ static void send_response(irr_node_t *node, const irr_link_frame_t *req,
     size_t len = 0;
     if (irr_link_frame_pack(&resp, node->txbuf, sizeof(node->txbuf), &len) !=
         IRR_LINK_OK) {
+        node->tx_errors++;
         return;
     }
 
     node->txlen = len;
+    node->txpos = 0u;
     node->pending = true;
 }
 
@@ -90,6 +94,20 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
 
     node->rx_frames++;
 
+    /* Backpressure must not prevent protection, but cannot reserve another ACK. */
+    if (node->pending) {
+        if (node->apply != NULL &&
+            (in.type == IRR_MSG_STOP_ALL || in.type == IRR_MSG_PC_STOP ||
+             in.type == IRR_MSG_CLOSE)) {
+            memset(&out, 0, sizeof(out));
+            (void)node->apply(node->ctx, &in, &out, now_us);
+            node->protective_unacknowledged++;
+        } else {
+            node->rx_rejected++;
+        }
+        return;
+    }
+
     /* Generic address rebinding is handled by the runtime, not the role. */
     if (in.type == IRR_MSG_SET_ADDRESS) {
         node->addr = in.u.set_address.address;
@@ -113,29 +131,52 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
     }
 }
 
-/** @brief Service one beat: drain RX, dispatch frames and transmit a response. */
+/** @brief Service one bounded RX beat and attempt one response write. */
 void irr_node_tick(irr_node_t *node, irr_time_us now_us)
 {
     bool got_byte = false;
+    bool rx_stalled = false;
     irr_link_frame_t frame;
 
-    while (node->link->rx_available(node->link->ctx) != 0u) {
+    for (size_t i = 0u; i < IRR_NODE_RX_BUDGET; i++) {
+        if (node->link->rx_available(node->link->ctx) == 0u) {
+            break;
+        }
         uint8_t b = 0u;
-        (void)node->link->rx_read(node->link->ctx, &b, 1u);
+        size_t count = node->link->rx_read(node->link->ctx, &b, 1u);
+        if (count != 1u) {
+            rx_stalled = true;
+            if (count > 1u) {
+                node->rx_errors++;
+                irr_stream_parser_init(&node->parser, IRR_NODE_IDLE_GAP);
+            }
+            break;
+        }
         got_byte = true;
         if (irr_stream_parser_feed(&node->parser, b, &frame) == IRR_STREAM_FRAME) {
             dispatch(node, &frame, now_us);
         }
     }
 
-    if (!got_byte) {
+    if (!got_byte && !rx_stalled) {
         if (irr_stream_parser_tick(&node->parser, &frame) == IRR_STREAM_FRAME) {
             dispatch(node, &frame, now_us);
         }
     }
 
-    if (node->pending && node->link->idle(node->link->ctx)) {
-        (void)node->link->tx(node->link->ctx, node->txbuf, node->txlen);
-        node->pending = false;
+    if (node->pending && !node->tx_fault && node->link->idle(node->link->ctx)) {
+        size_t remaining = node->txlen - node->txpos;
+        size_t count = node->link->tx(node->link->ctx,
+                                      node->txbuf + node->txpos, remaining);
+        if (count > remaining) {
+            node->tx_errors++;
+            node->tx_fault = true;
+            return;
+        }
+        node->txpos += count;
+        if (node->txpos == node->txlen) {
+            node->pending = false;
+            node->tx_frames++;
+        }
     }
 }

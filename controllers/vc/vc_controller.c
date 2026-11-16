@@ -63,7 +63,14 @@ void irr_vc_boot(irr_vc_t *vc, uint32_t address, uint32_t boot_count)
     vc->cycles_this_boot = 0u;
     vc->open_us_this_boot = 0u;
     vc->lease_expiry_us = 0;
+    vc->open_started_us = 0;
     vc->identify_until_us_set = false;
+    vc->operation_id = 0;
+    vc->hard_deadline_us = 0;
+    vc->initial_lease_us = 0;
+    vc->max_total_us = 0;
+    vc->renewal_seq = 0;
+    vc->renewal_lease_us = 0;
 }
 
 /**
@@ -79,12 +86,156 @@ void irr_vc_reset(irr_vc_t *vc)
     /* Per-boot counters persist across a fault reset. */
 }
 
-/**
- * @brief Deliver an addressed command.
- */
+static void account_energized(irr_vc_t *vc, irr_time_us now_us)
+{
+    if (vc->open_started_us >= 0 && now_us > vc->open_started_us) {
+        if (vc->state == IRR_VC_STATE_OPENING || vc->state == IRR_VC_STATE_OPEN) {
+            uint64_t total = vc->open_us_this_boot +
+                (uint64_t)(now_us - vc->open_started_us);
+            vc->open_us_this_boot = total < vc->open_us_this_boot
+                                   ? UINT64_MAX : total;
+        }
+        vc->open_started_us = now_us;
+    }
+}
+
+static void close_valve(irr_vc_t *vc, irr_time_us now_us)
+{
+    /* Count the output held until this command, not inferred mechanical time. */
+    account_energized(vc, now_us);
+    if (vc->state == IRR_VC_STATE_OPENING || vc->state == IRR_VC_STATE_OPEN) {
+        vc->state = IRR_VC_STATE_CLOSING;
+        vc->transition_started_us = now_us;
+    }
+    vc->lease_expiry_us = 0;
+}
+
+void irr_vc_expire(irr_vc_t *vc, irr_time_us now_us)
+{
+    if (vc->lease_expiry_us != 0 &&
+        (now_us >= vc->lease_expiry_us ||
+         (vc->operation_id != 0 && now_us >= vc->hard_deadline_us))) {
+        close_valve(vc, now_us);
+    }
+}
+
+static bool valid_duration(uint64_t duration, irr_time_us now_us)
+{
+    return now_us >= 0 && duration != 0 &&
+           duration <= (uint64_t)(INT64_MAX - now_us);
+}
+
+irr_vc_result_t irr_vc_open_op(irr_vc_t *vc, uint32_t target,
+    uint64_t operation_id, uint64_t lease_us, uint64_t max_total_us,
+    irr_time_us now_us)
+{
+    irr_vc_expire(vc, now_us);
+    if (target != vc->address || operation_id == 0 ||
+        !valid_duration(lease_us, now_us) ||
+        !valid_duration(max_total_us, now_us)) {
+        return IRR_VC_RESULT_INVALID;
+    }
+    if (operation_id < vc->operation_id) {
+        return IRR_VC_RESULT_STALE;
+    }
+    if (operation_id == vc->operation_id) {
+        if (vc->initial_lease_us == 0) {
+            return IRR_VC_RESULT_STALE; /* CLOSE arrived before OPEN. */
+        }
+        if (lease_us != vc->initial_lease_us || max_total_us != vc->max_total_us) {
+            return IRR_VC_RESULT_CONFLICT;
+        }
+        return vc->lease_expiry_us != 0 ? IRR_VC_RESULT_DUPLICATE
+                                        : IRR_VC_RESULT_STALE;
+    }
+    if (vc->state == IRR_VC_STATE_FAULT) {
+        return IRR_VC_RESULT_FAULT;
+    }
+    if (vc->lease_expiry_us != 0 || vc->state != IRR_VC_STATE_IDLE) {
+        return IRR_VC_RESULT_CONFLICT;
+    }
+    vc->operation_id = operation_id;
+    vc->initial_lease_us = lease_us;
+    vc->max_total_us = max_total_us;
+    vc->hard_deadline_us = now_us + (irr_time_us)max_total_us;
+    vc->lease_expiry_us = now_us + (irr_time_us)(lease_us < max_total_us
+                                                ? lease_us : max_total_us);
+    vc->renewal_seq = 0;
+    vc->renewal_lease_us = 0;
+    account_energized(vc, now_us);
+    vc->state = IRR_VC_STATE_OPENING;
+    vc->transition_started_us = now_us;
+    return IRR_VC_RESULT_APPLIED;
+}
+
+irr_vc_result_t irr_vc_renew_op(irr_vc_t *vc, uint32_t target,
+    uint64_t operation_id, uint32_t renewal_seq, uint64_t lease_us,
+    irr_time_us now_us)
+{
+    irr_vc_expire(vc, now_us);
+    if (target != vc->address || operation_id == 0 || renewal_seq == 0 ||
+        !valid_duration(lease_us, now_us)) {
+        return IRR_VC_RESULT_INVALID;
+    }
+    if (operation_id != vc->operation_id || vc->lease_expiry_us == 0) {
+        return IRR_VC_RESULT_STALE;
+    }
+    if (vc->state == IRR_VC_STATE_FAULT) {
+        return IRR_VC_RESULT_FAULT;
+    }
+    if (renewal_seq < vc->renewal_seq) {
+        return IRR_VC_RESULT_STALE;
+    }
+    if (renewal_seq == vc->renewal_seq) {
+        return lease_us == vc->renewal_lease_us ? IRR_VC_RESULT_DUPLICATE
+                                               : IRR_VC_RESULT_CONFLICT;
+    }
+    irr_time_us expiry = now_us + (irr_time_us)lease_us;
+    vc->lease_expiry_us = expiry < vc->hard_deadline_us
+                         ? expiry : vc->hard_deadline_us;
+    vc->renewal_seq = renewal_seq;
+    vc->renewal_lease_us = lease_us;
+    return IRR_VC_RESULT_APPLIED;
+}
+
+irr_vc_result_t irr_vc_close_op(irr_vc_t *vc, uint32_t target,
+    uint64_t operation_id, irr_time_us now_us)
+{
+    irr_vc_expire(vc, now_us);
+    if (target != vc->address || operation_id == 0 || now_us < 0) {
+        return IRR_VC_RESULT_INVALID;
+    }
+    if (operation_id != vc->operation_id) {
+        if (operation_id > vc->operation_id && vc->lease_expiry_us == 0 &&
+            vc->state == IRR_VC_STATE_IDLE) {
+            /* A reordered CLOSE may fence an unseen OPEN, but never replaces
+             * an unrelated live operation or clears a fault. */
+            vc->operation_id = operation_id;
+            vc->initial_lease_us = 0;
+            vc->max_total_us = 0;
+            vc->hard_deadline_us = 0;
+            vc->renewal_seq = 0;
+            vc->renewal_lease_us = 0;
+            return IRR_VC_RESULT_APPLIED;
+        }
+        return IRR_VC_RESULT_STALE;
+    }
+    if (vc->lease_expiry_us == 0) {
+        return IRR_VC_RESULT_DUPLICATE;
+    }
+    close_valve(vc, now_us);
+    return IRR_VC_RESULT_APPLIED;
+}
+
+/** Local unkeyed API retained for existing fixtures, never wire actuation. */
 bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
                     irr_time_us arg, irr_time_us now_us)
 {
+    irr_vc_expire(vc, now_us);
+    if (now_us < 0 || (vc->operation_id != 0 &&
+        (cmd == IRR_VC_CMD_OPEN || cmd == IRR_VC_CMD_RENEW))) {
+        return false;
+    }
     /* Addressed only: commands for another VC are ignored. */
     if (target != vc->address) {
         return false;
@@ -93,15 +244,15 @@ bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
     switch (cmd) {
     case IRR_VC_CMD_OPEN:
         /* A malformed (zero/negative) lease is rejected. */
-        if (arg <= 0) {
+        if (arg <= 0 || !valid_duration((uint64_t)arg, now_us)) {
             return false;
         }
         if (vc->state == IRR_VC_STATE_FAULT) {
             return false;
         }
+        account_energized(vc, now_us);
         vc->state = IRR_VC_STATE_OPENING;
         vc->transition_started_us = now_us;
-        vc->open_started_us = now_us;
         vc->lease_expiry_us = now_us + arg;
         return true;
 
@@ -109,17 +260,13 @@ bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
         if (vc->state == IRR_VC_STATE_FAULT) {
             return false;
         }
-        if (vc->state == IRR_VC_STATE_OPENING ||
-            vc->state == IRR_VC_STATE_OPEN) {
-            vc->state = IRR_VC_STATE_CLOSING;
-            vc->transition_started_us = now_us;
-        }
-        vc->lease_expiry_us = 0;
+        close_valve(vc, now_us);
         return true;
 
     case IRR_VC_CMD_RENEW:
         /* Stale/duplicate renewal: rejected once the lease has lapsed (SC63). */
-        if (arg <= 0 || vc->lease_expiry_us == 0) {
+        if (arg <= 0 || !valid_duration((uint64_t)arg, now_us) ||
+            vc->lease_expiry_us == 0) {
             return false;
         }
         if (now_us >= vc->lease_expiry_us) {
@@ -134,19 +281,11 @@ bool irr_vc_command(irr_vc_t *vc, uint32_t target, irr_vc_command_kind_t cmd,
         return true;
 
     case IRR_VC_CMD_STOP:
-        if (vc->state == IRR_VC_STATE_FAULT) {
-            return false;
-        }
-        if (vc->state == IRR_VC_STATE_OPENING ||
-            vc->state == IRR_VC_STATE_OPEN) {
-            vc->state = IRR_VC_STATE_CLOSING;
-            vc->transition_started_us = now_us;
-        }
-        vc->lease_expiry_us = 0;
+        close_valve(vc, now_us);
         return true;
 
     case IRR_VC_CMD_IDENTIFY:
-        vc->identify_until_us = now_us + vc->cfg.identify_window_us;
+        vc->identify_until_us = irr_time_add_us(now_us, vc->cfg.identify_window_us);
         vc->identify_until_us_set = true;
         return true;
 
@@ -173,11 +312,7 @@ void irr_vc_step(irr_vc_t *vc, const irr_vc_inputs_t *in, irr_vc_outputs_t *out)
     bool energized = (vc->state == IRR_VC_STATE_OPENING ||
                       vc->state == IRR_VC_STATE_OPEN);
 
-    /* Accumulate energized time while the valve is driven. */
-    if (energized && now >= vc->open_started_us) {
-        vc->open_us_this_boot += (uint64_t)(now - vc->open_started_us);
-    }
-    vc->open_started_us = now;
+    account_energized(vc, now);
 
     /* Bounded LED identification window. */
     if (vc->identify_until_us_set) {
@@ -201,15 +336,8 @@ void irr_vc_step(irr_vc_t *vc, const irr_vc_inputs_t *in, irr_vc_outputs_t *out)
         }
     }
 
-    /* Lease expiry de-energizes the valve (winning over any late command). */
-    if (vc->lease_expiry_us != 0 && now >= vc->lease_expiry_us) {
-        vc->lease_expiry_us = 0;
-        if (energized) {
-            vc->state = in->feedback_supported ? IRR_VC_STATE_CLOSING
-                                               : IRR_VC_STATE_IDLE;
-            vc->transition_started_us = now;
-        }
-    }
+    /* Expiry preserves a fault latch and the operation replay fence. */
+    irr_vc_expire(vc, now);
 
     /* State machine transitions. */
     switch (vc->state) {
@@ -271,6 +399,7 @@ void irr_vc_step(irr_vc_t *vc, const irr_vc_inputs_t *in, irr_vc_outputs_t *out)
          * de-energized. */
         out->valve_energized = false;
         out->valve_open = false;
+        vc->lease_expiry_us = 0;
     }
     if (in->feedback_supported) {
         out->mechanical_open = in->open_feedback;

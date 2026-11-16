@@ -123,7 +123,7 @@ static int sock_read(void *ctx, uint8_t *buf, size_t cap, size_t *got)
 /**
  * @brief Stream write callback backed by send().
  *
- * Loops until all bytes are sent, retrying EINTR.
+ * Loops until all bytes are sent, retrying EINTR without process-wide SIGPIPE.
  *
  * @param ctx  Socket fd stored as an intptr_t in the stream context.
  * @param buf  Source bytes.
@@ -135,11 +135,14 @@ static int sock_write(void *ctx, const uint8_t *buf, size_t len)
     int fd = (int)(intptr_t)ctx;
     size_t off = 0;
     while (off < len) {
-        ssize_t n = send(fd, buf + off, len - off, 0);
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
+            return IRR_SOCKET_ERR;
+        }
+        if (n == 0) {
             return IRR_SOCKET_ERR;
         }
         off += (size_t)n;

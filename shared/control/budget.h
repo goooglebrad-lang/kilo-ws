@@ -9,8 +9,8 @@
  *
  * This is a RAM ledger, not a durable admission authority. One owner must
  * journal changes atomically with admission/results before publishing them.
- * No product runtime uses this ledger yet. Never persist these structs as raw
- * bytes.
+ * operation_store provides that single-writer durable projection; this module
+ * alone grants no admission authority. Never persist these structs as raw bytes.
  *
  * All volumes are microlitres and all times are local monotonic microseconds.
  * The ledger has sixteen slots covering both live reservations and unexpired
@@ -48,7 +48,7 @@ typedef struct {
     irr_operation_id_t id;   /**< Operation identity. */
     irr_zone_id_t zone_id;   /**< Zone, or NONE for maintenance draws. */
     uint64_t reserved_ul;    /**< Volume reserved at admission. */
-    uint64_t charged_ul;     /**< Volume charged at settlement. */
+    uint64_t charged_ul;     /**< Conservative debit/exposure, not necessarily measured draw. */
     irr_time_us finished_us; /**< Monotonic time the entry became terminal. */
     bool dispatched;         /**< Dispatch intent was recorded. */
     bool terminal;           /**< No refund or second settlement is possible. */
@@ -167,8 +167,10 @@ irr_budget_status_t irr_budget_cancel(irr_budget_t *b, irr_operation_id_t id);
  * Final safe-isolation evidence is a caller prerequisite. The measured volume
  * plus additional bounded uncertainty is charged, even above the reservation.
  * Either UNKNOWN sentinel fences future admission; requested volume is never
- * evidence. A second settlement is rejected (including after the slot has aged
- * out).
+ * evidence. Conservative reservation exposure may remain charged when actual
+ * draw is unknown; lifetime_consumed_ul is not a measured-consumption total.
+ * Preserve meter evidence separately. A second settlement is rejected
+ * (including after the slot has aged out).
  *
  * @param b                        Ledger.
  * @param id                       Operation identity.

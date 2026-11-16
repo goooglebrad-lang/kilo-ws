@@ -1,0 +1,43 @@
+{
+  "schema": 2,
+  "model": "host-fram",
+  "test_commissioning": true,
+  "operation_identity": "0123456789abcdef0123456789abcdef",
+  "config_bytes": 32768,
+  "operation_bytes": 32768,
+  "clock_bytes": 0,
+  "devices": [
+    {"role": "pc", "serial": 2147483649, "address": 5},
+    {"role": "vc", "serial": 1, "address": 1}
+  ],
+  "zones": [
+    {
+      "zone_id": "1",
+      "destination": 0,
+      "pc_serial": 2147483649,
+      "vc_serial": 1,
+      "outlet": 0,
+      "network": "linear",
+      "soil_serial": 1,
+      "max_plants": 8,
+      "volume_limit_ul": "1000000",
+      "max_runtime_us": "60000000",
+      "rolling_cap_ul": "1000000",
+      "minimum_interval_us": "0"
+    }
+  ],
+  "budget": {
+    "profile_id": "1",
+    "capacity_ul": "50000000",
+    "reserve_ul": "1000000",
+    "initial_inventory_ul": "10000000"
+  },
+  "clock": {
+    "source": "host-system",
+    "max_holdover_us": "3600000000",
+    "max_error_us": "1000000",
+    "sample_error_us": "1000",
+    "drift_ppm": "100",
+    "offset_min": 0
+  }
+}

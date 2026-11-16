@@ -48,26 +48,31 @@ void irr_file_media_init(irr_file_media_t *fm, irr_media_t *media,
  * @brief Load the backing file into @c media->backing.
  *
  * Reads exactly @c media->size bytes through a temporary buffer and publishes
- * them only after a complete read, so a short or unreadable file never
- * partially overwrites the live backing.
+ * them only after an exact-length read and successful close, so a short,
+ * oversized or unreadable file never partially overwrites the live backing.
  *
  * @param fm  File-media binding initialized with irr_file_media_init().
- * @return    0 on success, 1 when no file exists (backing left as-is), -1 on
+ * @return    0 on success, 1 on ENOENT (backing left as-is), -1 on
  *            I/O/size error or invalid argument.
  *
  * @note The no-file case (return 1) is not an error; the caller keeps the
- *       existing erased backing.
+ *       existing backing unchanged.
  */
 int irr_file_media_load(irr_file_media_t *fm);
 
 /**
  * @brief Save @c media->backing to the backing file.
  *
- * Writes a sibling temporary file, flushes it, renames it over the target and
- * syncs the parent directory, so a crash never leaves a truncated live image.
+ * Writes a unique sibling temporary file, flushes and fsyncs it, closes it,
+ * renames it over the target, then opens, fsyncs and closes the parent directory.
+ * Every required barrier must succeed. A failure after rename returns -1 but
+ * may leave the new image visible; callers must not assume rollback. Concurrent
+ * saves use independent temporary files; the last rename wins. This host
+ * protocol is not evidence of physical target power-loss durability.
  *
  * @param fm  File-media binding initialized with irr_file_media_init().
- * @return    0 on success, -1 on I/O/size error or invalid argument.
+ * @return    0 on success, -1 on I/O/size error or invalid argument. The binding
+ *            requires a nonempty path and nonzero, array-backed media.
  */
 int irr_file_media_save(irr_file_media_t *fm);
 

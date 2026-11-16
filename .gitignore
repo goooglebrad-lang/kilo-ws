@@ -26,6 +26,9 @@ compile_commands.json
 # Dependency fetch cache
 /.cache/
 
+# Python test/tool bytecode
+__pycache__/
+
 # Editor
 .vscode/*
 !.vscode/settings.json

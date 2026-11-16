@@ -34,14 +34,19 @@ The CCU C++ owner requires explicit commissioned `bindZone(stable_zone_id,
 destination, pc_serial, vc_serial, outlet)` before durable admission. Device
 discovery/arming does not supply that map. Requests must match it; replacements
 preserve the stable ID but retire the old logical identity and cannot retarget
-already admitted work. The durable effective-config/CAS publisher is not yet
-implemented, and this component method is not an additional v1 HTTP endpoint.
+already admitted work. The typed effective-config/CAS publisher is connected to
+the launched host through the owner routes below; complete target adapters and
+arbitrary legacy migration remain separate work.
 
 `irr_operation_store_admit` accepts an owner-resolved admission envelope, not a
-bare operation request. V2 ADMIT journals request/binding/reservation evidence
-and civil/monotonic eligibility in one record before publication. Reservation
-zero means no budget authority was supplied; current CCU still uses zero. Actual
-tank reservation/settlement and occurrence/client idempotency remain open.
+bare operation request. V4 ADMIT extends the retained V1/V2 evidence with a nonzero
+128-bit client key and explicit derived-window semantics. Matching retained keys
+return the original operation, not a second dispatch; a different intent conflicts.
+V5 ADMIT additionally commits an actual shared-ledger reservation and profile
+identity atomically with the operation. Qualified normal-irrigation terminals
+settle that ledger; unknown exposure fences it. Policy checkpoints record local
+moisture debits and scheduler claims through the same writer, but are not complete
+clean-run or compaction-adoption checkpoints.
 Consumers of the changed C structs/API must rebuild; no external binary ABI is
 promised. V1 journal evidence remains recoverable without fabricated targets.
 
@@ -114,24 +119,109 @@ existing claim or explicit ABORT/reset revokes future ordinary admission.
 
 ABORT_ALL revokes in RAM before cancellation I/O; the previously durable open
 guard preserves cold suspension. Read-only diagnostics, reconciliation and
-recovery STOP/isolation remain available. No clean-close or resume API exists
-until essential mode, ledger and claim state have a qualified durable checkpoint.
+recovery STOP/isolation remain available. Qualified clean checkpoints are now
+available through the typed owner endpoints described below; unclean work never resumes.
 Other authorities/standalone, UI approval of the conservative policy, same-ID
 rollback/high-water and real hardware qualification remain open.
+
+### Current Validity And Readiness
+
+`GET /api/v1/status` reads the attached owner's current clock snapshot. The
+`time_valid`, `time_source`, `time_age_us` and `time_uncertainty_us` fields reflect
+holdover and persistence fencing; unavailable evidence is invalid/null, not a
+cached bring-up success. The host's explicitly authorized system-time sample is
+represented as a manual source, never as installed RTC/NTP qualification. Reads
+do not resynchronize the clock or refresh the sample acquisition time.
+
+`GET /api/v1/control/readiness` returns global diagnostics.
+`GET /api/v1/control/readiness?zone_id=<positive uint64>` adds a selected-zone
+projection. IDs and revisions are decimal strings; `observed_at_us` is the owner's
+monotonic observation instant. Unknown/duplicate query parameters, noncanonical
+IDs and request bodies are rejected. The response separates store/configuration,
+boot/run ownership/revocation, recovery, budget, clock and selected-zone binding,
+arming and reachability, with stable `code`/`scope` reasons.
+
+This is a read-only snapshot, not an admission dry-run, reservation or authority
+token. `eligibility_complete:false` and `admission_eligible:false` deliberately
+avoid promising that every policy, rolling-budget, capacity or transaction check
+has passed. Admission independently checks current conditions. Calendar clock
+inhibits must not be applied to otherwise valid manual monotonic watering. Safety
+controls and retained-key lookup/retry remain accessible while new starts are
+inhibited. No GET arms a device, claims a run or clears recovery.
+
+WC target commands now use the existing bounded transaction service through the
+portable bus adapter. Feedback must match the wire tuple and operation; simulator
+PC delivery feedback follows decoded PC_STATUS, not a private-core fallback.
+PC_STATUS does not contain raw Hall counters. Host-model flow/session evidence
+remains separate and explicit, and target hydraulic/session proof stays unavailable.
+Missing target PC drivers expose unsupported sensor quality and unverified
+isolation; zero meter calibration is uncommissioned and cannot admit START/RENEW.
+
+### Node Command Results
+
+The portable RS-485 catalog uses identified VC OPEN (operation ID, initial lease
+in microseconds, maximum total duration), CLOSE (operation ID), and VC_RENEW
+(operation ID, renewal sequence, permit milliseconds). Their exact payload lengths
+are 24, 8 and 16 bytes. Payloadless legacy OPEN/CLOSE frames are refused by length.
+The local node derives its hard deadline once; duplicate OPEN and renewal retries
+cannot extend it. Expiry is checked before actuation and status handling. This is
+a live-runtime replay fence, not reboot-persistent session admission.
+
+COMMAND_RESULT carries the command type, operation ID and acceptance/refusal code.
+The link response echoes the request's session and sequence. A master must match
+destination, source, session, sequence, command and operation before using a
+result. APPLIED or DUPLICATE means accepted, not physically completed; absent or
+torn responses remain unacknowledged even if the command reached the node.
+STOP_ALL is an explicit protective command, not a wildcard ordinary CLOSE/STOP.
+It never enables control or clears faults. Protective stops can execute while a
+previous response is backpressured, without overwriting or fabricating an ACK.
+
+VC status separates operation ID, electrical state, fault and active lease from
+mechanical-position validity. Commanded/energized state alone never proves valve
+position or hydraulic isolation. The installed hardware has no added position
+sensor. Target UART/transaction arbitration and persistent session authority remain
+qualification gates; compile-level target changes do not claim those gates closed.
+
+### Qualified clean checkpoints
+
+`GET /api/v1/control/run` exposes phase, ownership, revocation, token high-water,
+bound configuration digest and persisted CLOSE metadata. CLOSED is eligibility,
+not continuing ownership. `POST /api/v1/control/clean-close` accepts exactly
+`expected_revision` (canonical uint64 string) and `desired_enable_on_restart`
+(boolean). Busy work is refused, not implicitly canceled. After qualified
+quiescence and final policy flush, durable CLOSE relinquishes and freezes control.
+`POST /api/v1/control/clean-open` accepts exactly `expected_revision` and
+`explicit_enable` (boolean). Fresh checks and durable v2 OPEN precede ownership.
+Strict parsers reject unknown/duplicate fields, including client-supplied proofs.
+
+Responses distinguish `transition_acknowledged` from `durable_acknowledged`;
+failure never asserts that no bytes reached storage. Conflicts return 409 and
+storage failures 503. Revoked cold history can return storage failure while its
+read-only diagnostics still report revoked. CLOSED cold budget readiness remains
+false until OPEN commits its staged time rebase, without changing known inventory.
+
+The host profile must explicitly set `clean_model_session_qualified: true` and
+qualified `flow_observation` for synthetic fresh-session/quiescence evidence.
+Actual samples and a fresh OS nonce are required; profile presence alone is not
+evidence. Startup may automatically open only a valid desired-enabled CLOSED
+checkpoint after fresh checks. Desired-disabled needs explicit enable; revoked or
+unclean history remains fenced. This host model does not qualify target sessions,
+wire-level observations or installed hydraulic isolation.
 
 Calendar-bound operations require current authoritative local epoch seconds at
 hydraulic start as well as their original monotonic bound. Clock corrections
 cannot extend queued permission; unavailable calendar authority does not grant
 a start. Already-delivering stop/isolation paths and bounded manual work remain
-available when guard/authority gates permit. The legacy host product routes still need the shared-owner/service
-integration; these component gates do not qualify all v1 routes or the hardware.
+available when guard/authority gates permit. The launched host uses the shared
+owner for typed configuration, keyed operations and the water ledger; overlapping
+legacy writers are refused. This does not qualify every legacy route or hardware.
 
 ## 1. WC product API — `sim_wc_server` (default port 8080) (WC-T-011)
 
 Backed by the real S12–S16 primitives (`check_run_c_api`, `query`, `update`).
-When the host bridge is active (the merged `sim_wc_server`), the physical/observed
-`pump` and `valves` fields are projected from the simulator topology, and their
-`POST` mutations (`/control/pump`, `/control/valves`) forward to the simulator.
+When the host bridge is active (the merged `sim_wc_server`), `pump` and `valves`
+are projected from actual simulated PC output pins, not initial fixture hints.
+Product RUN/OPEN bypasses are refused; STOP/close requests use the same owner.
 The projected field mapping is in §2.
 
 ### Status / devices (UI-F-002)
@@ -261,6 +351,177 @@ schedule remain volatile. Topology commands are not an atomic durable batch.
 The separate portable `irr_config_service_*` owner requires CAS on every
 mutation, owns stable IDs and publishes verified records unarmed. It is not a
 new HTTP route and is not yet the authority behind the legacy routes above.
+
+`CcuRuntime` now attaches that service through `configureConfigurationStore`
+(borrowed media, validated region, caller-owned recovery staging and commissioned
+capability validator). Its owner-thread `upsertZoneConfiguration` and
+`deleteZoneConfiguration` require global revision CAS; `configurationSnapshot`
+and `effectiveConfigurationRevision` distinguish diagnostic records from the
+installed projection. Failed ambiguous commits fence new automatic/manual loop
+admission; exact no-ops preserve effective state. Configuration never arms devices.
+Logical capacity is 36, independent of the physical limit of one PC and 32 VCs.
+Pyramid group count is nonzero/power-of-two within the existing byte representation;
+actual calibrated split and all physical capabilities still require validation.
+Unsafe evaluated structural transitions are refused, not history-resetting edits.
+This portable integration does not migrate the legacy HTTP writers or supply
+production durable claim/budget recovery.
+
+### Launched Typed Configuration Port
+
+The launched host binds `configuration_api.c` callbacks to its **same** durable
+`CcuRuntime`; neither the HTTP adapter nor simulator owns another configuration
+snapshot/coordinator. Without explicit control commissioning, status remains
+inspectable but writes/actuation remain inhibited. This is a host integration,
+not target peripheral or hydraulic qualification.
+
+| Method / route | Contract |
+| --- | --- |
+| GET `/api/v1/config/owner` | Availability, ready/durable, current/committed/effective revision and count; not an arming action |
+| GET `/api/v1/config/owner/zones?offset=0` | At most four complete typed records; total and next offset plus revision. Follow-up pages require matching revision; no read-time seeding |
+| POST `/api/v1/config/owner/zones` | Complete `{expected_revision, zone}` transaction; ID `"0"` requests allocation, a nonzero ID updates an existing commissioned binding |
+| POST `/api/v1/config/owner/zones/delete` | `{expected_revision, id}`; safe owner deletion only, no history-erasing reset |
+| POST `/api/v1/control/arm` | `{expected_revision}`; explicit owner enable/re-arm only after readiness/recovery checks; no blind latch clearing |
+
+Wide IDs, revisions, volume (`*_ul`) and duration (`*_us`) values are canonical
+unsigned/signed decimal **strings** as appropriate, not JavaScript floating-point
+numbers. Narrow enum/count/serial fields are checked integers. Unknown/duplicate
+keys, missing fields, overflow, trailing input and unsupported shapes are rejected.
+The exact schema and valid/invalid examples are exercised by
+`tests/unit/test_configuration_api.cpp`. Recurrence is an explicit object, and
+moisture policy additionally requires its complete bounded campaign parameters;
+no sensor/cap/warm-up default is inferred from legacy state.
+
+Snapshot/readback exposes availability separately from readiness. A failed
+ambiguous append can leave an old diagnostic/current snapshot but no authoritative
+readiness. Effective revision is separate from committed/current revision. A
+successful mutation follows owner commit and prepared runtime installation;
+no-op CAS retains revision. `409` distinguishes stale/busy conflicts, `400` invalid
+input, `507` exhausted/full capacity and `503` unavailable/I/O according to the
+adapter result. Error bodies retain machine-readable reason/status; a failed
+response never promises physical rollback of bytes that may already be visible.
+
+With this port attached, old global watering/schedule/zone/settings writers and
+topology/maintenance/update/check paths that would bypass the owner return
+`unsupported_in_owner_mode`, rather than apparently succeeding against a shadow
+store. Product pump RUN and valve OPEN are refused; STOP/close use the owner
+protection path. Manual watering uses the selected owner entry's checked dose,
+not the legacy global portion. The legacy manual serial route deliberately
+rejects zero/ambiguous line-only targets. The launched product instead requires
+the keyed stable-zone operation interface below; the old serial-only START returns
+`idempotency_key_required`. Start/stop/abort responses contain strict JSON without
+a trailing NUL.
+
+Durable host media is separately paged and explicitly provisioned. Compatibility
+snapshot files cannot alias typed media, lock files or the control profile. Real
+launched HTTP/SIGKILL/reopen coverage belongs to `test_host_owner_http`; unit
+adapter tests alone do not prove that composition. Persistent occurrence/budget/
+soak state, journal compaction, arbitrary legacy migration, full typed UI and
+physical wire-status qualification remain open requirements.
+
+### Keyed Product Operations
+
+The launched application attaches `operation_api.c` to the same runtime, not an
+API-local queue or key cache. Mutations use a caller-supplied nonzero 128-bit key,
+encoded as exactly 32 lowercase hexadecimal characters. `zone_id` and
+`expected_revision` are canonical decimal strings. The owner resolves its original
+retained request before checking whether a new operation can be admitted.
+
+| Method / route | Contract |
+| --- | --- |
+| POST `/api/v1/operations/start` | `{zone_id, expected_revision, idempotency_key}`; request the commissioned zone dose, not a legacy/global or caller-invented volume |
+| GET `/api/v1/operations?id=N` | Retained owner outcome by decimal operation ID, without admitting work |
+| GET `/api/v1/operations/authority` | Validated nonzero operation-store identity as 32 lowercase hex characters; no query; unavailable identity returns 503 |
+| POST `/api/v1/operations/stop` | `{id}`; operation-scoped stop. Accepted response says `completion: pending`; terminal/physical completion comes from later readback |
+| POST `/api/v1/operations/abort` | Strict empty object `{}` with no query; global protective abort, suspension and committed-revocation diagnostics; never automatic re-enable |
+
+Successful START returns wide IDs/volumes as strings, enum phase/outcome/rejection,
+effective revision, uncertainty/isolation evidence, `duplicate`, `new_admission`,
+`ready` and backing `durable` metadata. Unknown measured quantities are JSON null,
+not zero. A matching retry returns the original operation and
+`new_admission: false`, including readable suspended recovery. Invalid/mismatched
+keys are not silently replaced with a fresh key. `ready` is diagnostic; the HTTP
+adapter does not suppress the owner's retry lookup or safe STOP merely because
+new admissions are inhibited. The owner still fences unsafe fresh admission.
+
+Operation views also contain their actual `client_key` and validated store
+`authority` (or null when unavailable). The browser persists authority and the exact
+keyed START body before sending, preflights authority before retry and requires
+matching authority/key/zone/effective revision before resolving retained work.
+Missing or changed provenance remains ambiguous and cannot silently permit
+discard, replacement START or retained-operation STOP. Stale responses cannot
+overwrite a newer retained intent or terminal metadata. Browser preflight is not
+an atomic cross-tab transaction or a lock against server replacement between
+requests, authentication, or rollback protection.
+
+ABORT reports dispatch separately from `completion: pending`, suspension,
+recovery requirements and durable-store result. The host derives durable success
+from committed revocation rather than the RAM suspension latch. It does not prove
+terminal electrical or hydraulic isolation. Repeated ABORT stays protective;
+revoked cold history cannot be rearmed or clean-opened implicitly.
+
+Conflict, suspension, full/exhausted storage and unavailable/corrupt identity have
+explicit machine-readable errors. Current product admission conservatively refuses
+a different fresh client request while work is active; this is not a claim of a
+completed shared reservation queue. Confirmed queued cancellation and active-stop
+acceptance are distinct internal results; HTTP never misrepresents either as
+verified physical isolation. Clean checkpoints/audited cold re-enable, qualified
+unknown-water recovery, compacted-generation publication and complete timing
+qualification remain open.
+
+### Shared Water Ledger and Isolation Evidence
+
+`GET /api/v1/budget` reads the same owner's committed profile/projection. It reports
+profile ID, capacity, protected reserve, spendable water, explicit readiness,
+uncertainty and ledger high-water identity. Unknown inventory is JSON null, not
+zero. `conservative_inventory_ul` and `lifetime_conservative_charge_ul` are ledger
+exposure/accounting values, not claims of measured tank level or measured lifetime
+consumption. Unknown settlement can conservatively charge the reservation while
+retaining a measured lower bound and fencing additional water.
+
+Schema `2` host profiles require explicit budget configuration, zone rolling limits
+and minimum intervals. Initial inventory is applied only during explicit first
+provisioning; ordinary reopen never refills or resets it. Profile changes remain
+refused without coordinated migration. Current wet maintenance/self-test/update
+bypasses are unsupported rather than unbudgeted exceptions.
+
+ADMIT V5 commits the store-selected ID, real shared reservation and profile ID in
+one 121-byte payload before publishing acceptance. Dispatch intent requires its
+live reservation. Only a committed pre-dispatch zero-water cancellation refunds;
+an accepted STOP or a post-dispatch cancellation is not a refund. Terminal evidence
+settles qualified common-meter volume plus bounded uncertainty, or persists the
+unknown-water fence. All 16 ledger entries replay independently of the eight-result
+cache, and a durable monotonic rebase precedes new-boot classifications. Unknown
+downtime replenishes no cap, inventory or interval.
+
+Electrical ACK/voltage alone is not hydraulic proof. With absent observation
+qualification the terminal remains electrical/uncertain. Optional explicit meter
+qualification additionally requires fresh, distinct post-stop/post-close common
+counter samples spanning the configured quiet interval. Stale/replayed/future or
+pre-stop samples, counter increments/wrap and contradictory observations fail
+closed. The producer uses the live common Hall input, not the frozen operation
+dose. This host-core adapter and its synthetic sensor model are not wire-level or
+installed hydraulic qualification. `/budget` does not provide an unknown-water
+clear/refill/recovery backdoor.
+
+The portable offline `operation_compact` API exports only to an explicitly blank/disjoint
+destination. It validates all original history, prunes only superseded approved
+policy snapshots, preserves every other payload/order/key/ID/guard/ledger event,
+and verifies the resulting stream and cold semantics. This primitive does not
+publish a runtime generation, clear authority, age downtime or erase source bytes.
+The separate host `--compact-control` publisher now validates configuration-aware
+semantics without normal startup, independently reopens the verified sibling,
+atomically replaces the operations image, and exits. It retains namespace/inode
+locks and reports postrename barrier or journal-close failures as publication
+uncertainty, never rollback or success. It is not an HTTP operation or authority
+adoption. No clean restart, interrupted-work re-enable or target backend is implied.
+
+Legacy lane IDs/volumes and VC integer fields reject values outside destination
+types before narrowing; merged pressure bounds are checked atomically. Network
+credentials stage and verify an inactive record before RAM publication, reject
+counter exhaustion and fence ambiguous retries. `500` does not assert that no
+new bytes reached media. Snapshot saving no longer changes credential records
+after saving the image. These stores are still RAM-backed: no HTTP success is
+declared process-crash durable merely because periodic snapshots are enabled.
 
 - `GET /api/v1/config/settings` →
   `{"diagnostic_mode":bool,"battery_alarm_pct":<n>,"battery_warn_pct":<n>,

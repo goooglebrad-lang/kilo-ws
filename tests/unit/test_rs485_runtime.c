@@ -29,6 +29,8 @@ static irr_vc_outputs_t vc_out[N_VCS];
 static irr_time_us now_us;
 
 static irr_msg_t got;
+static irr_master_rx_meta_t got_meta;
+static irr_link_addr_t expected_status_src;
 static bool got_pending;
 
 void setUp(void)
@@ -66,6 +68,8 @@ void setUp(void)
     }
 
     memset(&got, 0, sizeof(got));
+    memset(&got_meta, 0, sizeof(got_meta));
+    expected_status_src = 2u;
     got_pending = false;
     now_us = 0;
 }
@@ -99,7 +103,7 @@ static void beat(void)
     int i;
     irr_msg_t m;
     irr_bus_step(&bus);
-    if (irr_master_receive(&master, &m)) {
+    if (irr_master_receive_meta(&master, &m, &got_meta)) {
         got = m;
         got_pending = true;
     }
@@ -113,6 +117,9 @@ static void beat(void)
 static bool master_received(irr_msg_type_t type)
 {
     if (got_pending && got.type == type) {
+        TEST_ASSERT_EQUAL_UINT8(IRR_LINK_ADDR_MASTER, got_meta.dst);
+        TEST_ASSERT_EQUAL_UINT16(master.session, got_meta.session);
+        TEST_ASSERT_EQUAL_UINT16(master.tx_seq, got_meta.seq);
         got_pending = false;
         return true;
     }
@@ -125,6 +132,8 @@ static void drive_until(bool (*done)(void), int max_beats)
     for (i = 0; i < max_beats; i++) {
         beat();
         if (done()) {
+            /* TX completion is not the idle beat separating bus frames. */
+            beat();
             return;
         }
     }
@@ -133,22 +142,32 @@ static void drive_until(bool (*done)(void), int max_beats)
 
 static bool vc2_open(void)
 {
-    return vc_out[1].valve_open && vc[1].state == IRR_VC_STATE_OPEN;
+    return vc_out[1].valve_open && vc[1].state == IRR_VC_STATE_OPEN &&
+           !node[1].pending && irr_bus_idle(&bus);
 }
 
 static bool vc2_closed(void)
 {
-    return !vc_out[1].valve_open && vc[1].state == IRR_VC_STATE_IDLE;
+    return !vc_out[1].valve_open && vc[1].state == IRR_VC_STATE_IDLE &&
+           !node[1].pending && irr_bus_idle(&bus);
 }
 
 static bool status_ack_received(void)
 {
-    return master_received(IRR_MSG_STATUS_ACK);
+    if (!master_received(IRR_MSG_STATUS_ACK)) {
+        return false;
+    }
+    TEST_ASSERT_EQUAL_UINT8(expected_status_src, got_meta.src);
+    return true;
 }
 
 static bool telemetry_received(void)
 {
-    return master_received(IRR_MSG_TELEMETRY);
+    if (!master_received(IRR_MSG_TELEMETRY)) {
+        return false;
+    }
+    TEST_ASSERT_EQUAL_UINT8(1u, got_meta.src);
+    return true;
 }
 
 static void rebind_cb(void *ctx, irr_link_addr_t new_addr)
@@ -159,13 +178,42 @@ static void rebind_cb(void *ctx, irr_link_addr_t new_addr)
 
 static bool set_address_ack_received(void)
 {
-    return master_received(IRR_MSG_SET_ADDRESS_ACK);
+    if (!master_received(IRR_MSG_SET_ADDRESS_ACK)) {
+        return false;
+    }
+    TEST_ASSERT_EQUAL_UINT8(9u, got_meta.src);
+    return true;
+}
+
+static void assert_command_result(irr_msg_type_t command)
+{
+    TEST_ASSERT_TRUE(master_received(IRR_MSG_COMMAND_RESULT));
+    TEST_ASSERT_EQUAL_UINT8(2u, got_meta.src);
+    TEST_ASSERT_EQUAL_UINT8(command, got.u.command_result.command);
+    TEST_ASSERT_EQUAL_UINT64(1u, got.u.command_result.operation_id);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
+}
+
+static bool send_valve_command(uint8_t addr, irr_msg_type_t type)
+{
+    irr_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.type = type;
+    if (type == IRR_MSG_OPEN) {
+        msg.u.vc_open.operation_id = 1u;
+        msg.u.vc_open.lease_us = 1000000u;
+        msg.u.vc_open.max_total_us = 1000000u;
+    } else {
+        msg.u.vc_close.operation_id = 1u;
+    }
+    return irr_master_send_msg(&master, addr, &msg);
 }
 
 static void test_open_only_addresses_target(void)
 {
-    TEST_ASSERT_TRUE(irr_master_send(&master, 2u, IRR_MSG_OPEN));
+    TEST_ASSERT_TRUE(send_valve_command(2u, IRR_MSG_OPEN));
     drive_until(vc2_open, 1000);
+    assert_command_result(IRR_MSG_OPEN);
 
     TEST_ASSERT_TRUE(vc_out[1].valve_open);
     TEST_ASSERT_FALSE(vc_out[0].valve_open);
@@ -175,19 +223,25 @@ static void test_open_only_addresses_target(void)
 
 static void test_status_and_close(void)
 {
-    TEST_ASSERT_TRUE(irr_master_send(&master, 2u, IRR_MSG_OPEN));
+    TEST_ASSERT_TRUE(send_valve_command(2u, IRR_MSG_OPEN));
     drive_until(vc2_open, 1000);
+    assert_command_result(IRR_MSG_OPEN);
 
     TEST_ASSERT_TRUE(irr_master_send(&master, 2u, IRR_MSG_STATUS));
     drive_until(status_ack_received, 1000);
     TEST_ASSERT_TRUE(got.u.status_ack.open);
 
-    TEST_ASSERT_TRUE(irr_master_send(&master, 2u, IRR_MSG_CLOSE));
+    TEST_ASSERT_TRUE(send_valve_command(2u, IRR_MSG_CLOSE));
     drive_until(vc2_closed, 1000);
+    assert_command_result(IRR_MSG_CLOSE);
 
     TEST_ASSERT_TRUE(irr_master_send(&master, 2u, IRR_MSG_STATUS));
     drive_until(status_ack_received, 1000);
     TEST_ASSERT_FALSE(got.u.status_ack.open);
+    TEST_ASSERT_EQUAL_UINT32(4u, node[1].tx_frames);
+    TEST_ASSERT_EQUAL_UINT32(0u, node[1].parser.errors);
+    TEST_ASSERT_EQUAL_UINT32(0u, master.parser.errors);
+    TEST_ASSERT_EQUAL_UINT32(0u, bus.collision_count);
 }
 
 static void test_corrupt_frame_resyncs(void)
@@ -238,6 +292,7 @@ static void test_set_address_rebinds(void)
     TEST_ASSERT_EQUAL_UINT8(9u, node[0].addr);
 
     /* The node now answers STATUS at its new address. */
+    expected_status_src = 9u;
     TEST_ASSERT_TRUE(irr_master_send(&master, 9u, IRR_MSG_STATUS));
     drive_until(status_ack_received, 1000);
 }

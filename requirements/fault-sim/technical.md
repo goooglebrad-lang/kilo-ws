@@ -49,3 +49,27 @@ A fault switch shall exercise the real detection path rather than merely reporti
 - **Task:** GP-24/GP-21
 - **Evidence:** —
 - **Deprecated by:** —
+
+### FLT-T-005 — Capability matrix and isolated deterministic composition  [priority: M · status: planned] {NEW:2026-11-14}
+
+Each injection shall declare hardware boundary, supported target/capability, parameters, symptom path, expected detection/inhibition, removal semantics and realism limitations. Injection state shall be scoped to run/generation/device/media and shall not leak into parallel or later tests. Overlapping faults shall have a documented deterministic composition order or be rejected. Device reboot shall reset only the selected controller and volatile peripheral state while preserving declared durable media and unaffected devices.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/system.md §8 items 3-5; input_documents/sim.md §5; FLT-T-001; fault-sim/design-context.md
+- **Verify:** Planned acceptance FLT-A03: concurrent runs with equal IDs, repeated seeded intermittent faults, overlapping overrides, reset with pending injection and isolated PC/VC reboot; compare canonical symptoms and prove no cross-run or unintended all-node reset.
+- **Task:** GP-24
+- **Evidence:** —
+- **Deprecated by:** —
+
+### FLT-T-006 — Boundary-to-reaction causal evidence  [priority: M · status: planned] {NEW:2026-11-14}
+
+Fault tests shall record injection, affected adapter inputs, controller observations, decisions and physical outputs in causal order. Assertions shall observe independent safe outputs and bounded reaction using the accepted timing profile. The harness shall not modify controller diagnosis, operation state or safety permission to force the expected outcome, and inability to detect a fault with installed sensors shall be reported as a diagnosability limit, not fixed by invented telemetry.
+
+- **Origin:** new
+- **Added:** 2026-11-14 · **Changed:** —
+- **Trace:** input_documents/system.md §§5,8; input_documents/sim.md §5; FLT-T-002; SIM-T-012; fault-sim/design-context.md
+- **Verify:** Planned acceptance FLT-A04: bypass a detector intentionally and verify the behavioral oracle fails although injection state is effective; unsupported VC pressure fault shall not become hardware-qualified evidence.
+- **Task:** GP-24
+- **Evidence:** —
+- **Deprecated by:** —

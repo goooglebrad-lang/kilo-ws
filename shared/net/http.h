@@ -156,6 +156,17 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
                       const irr_http_route_t *routes, size_t route_count,
                       irr_http_handler_t fallback);
 
+/** Header-only admission guard, called before body handling or any route.
+ * A false result must send a response; otherwise the core sends a denial.
+ * This is a transport boundary, never watering permission or authentication. */
+typedef bool (*irr_http_guard_t)(void *ctx, const irr_http_request_t *req,
+                                 irr_http_response_t *resp);
+int irr_http_serve_guarded(irr_http_stream_t *stream, irr_http_request_t *req,
+    const irr_http_route_t *routes, size_t route_count, irr_http_handler_t fallback,
+    irr_http_guard_t guard, void *guard_ctx);
+/** Existing plaintext-origin/Fetch-Metadata check, independent of trusted hosts. */
+bool irr_http_request_origin_allowed(const irr_http_request_t *req);
+
 /**
  * @brief One-shot response with Content-Length.
  *

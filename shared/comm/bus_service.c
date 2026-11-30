@@ -437,6 +437,7 @@ static irr_bus_event_t bus_latch_fault(irr_bus_service_t *service,
     }
     if (service->on_cancel != NULL) {
         for (i = 0u; i < cancelled_count; i++) {
+            cancelled[i].fault_reason = reason;
             service->on_cancel(service->on_cancel_ctx, &cancelled[i]);
         }
     }
@@ -543,8 +544,9 @@ static irr_bus_event_t bus_drain_rx(irr_bus_service_t *service,
     bool had_bytes = false;
     irr_msg_t msg;
     irr_master_rx_meta_t meta;
+    size_t remaining_reads = IRR_BUS_SERVICE_RX_BUDGET;
 
-    for (;;) {
+    while (remaining_reads) {
         size_t available =
             service->master->link->rx_available(service->master->link->ctx);
         if (available == 0u) {
@@ -553,7 +555,7 @@ static irr_bus_event_t bus_drain_rx(irr_bus_service_t *service,
         had_bytes = true;
         memset(&msg, 0, sizeof(msg));
         memset(&meta, 0, sizeof(meta));
-        if (!irr_master_receive_meta(service->master, &msg, &meta)) {
+        if (!irr_master_receive_meta_budget(service->master, &msg, &meta, &remaining_reads)) {
             break;
         }
         irr_bus_event_t event = bus_handle_rx(service, &msg, &meta, now_us, out);
@@ -565,7 +567,7 @@ static irr_bus_event_t bus_drain_rx(irr_bus_service_t *service,
     if (!had_bytes) {
         memset(&msg, 0, sizeof(msg));
         memset(&meta, 0, sizeof(meta));
-        if (irr_master_receive_meta(service->master, &msg, &meta)) {
+        if (irr_master_receive_meta_budget(service->master, &msg, &meta, &remaining_reads)) {
             return bus_handle_rx(service, &msg, &meta, now_us, out);
         }
     }
@@ -682,6 +684,8 @@ irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
     }
 
     event = bus_drain_rx(service, now_us, out);
+    if (service->master->rx_contract_fault)
+        return bus_latch_fault(service, IRR_BUS_FAULT_RX_CONTRACT, out);
     if (event != IRR_BUS_EVENT_NONE) {
         return event;
     }
@@ -769,6 +773,8 @@ irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
         irr_time_compare(now_us, service->quiet_until_us) < 0) {
         return IRR_BUS_EVENT_NONE;
     }
+    if (!irr_master_tokens_available(service->master))
+        return bus_latch_fault(service, IRR_BUS_FAULT_TOKEN_UNAVAILABLE, out);
     if (!link_idle) {
         return IRR_BUS_EVENT_NONE;
     }
@@ -777,6 +783,11 @@ irr_bus_event_t irr_bus_service_step(irr_bus_service_t *service,
     uint16_t seq = 0u;
     irr_master_tx_result_t tx_result = irr_master_send_msg_token_status(
         service->master, a->request.dst, &a->request.msg, &session, &seq);
+
+    if (tx_result == IRR_MASTER_TX_EXHAUSTED || tx_result == IRR_MASTER_TX_INVALID_SESSION)
+        return bus_latch_fault(service, IRR_BUS_FAULT_TOKEN_UNAVAILABLE, out);
+    if (tx_result == IRR_MASTER_TX_LINK_FAULT)
+        return bus_latch_fault(service, IRR_BUS_FAULT_RX_CONTRACT, out);
 
     if (tx_result == IRR_MASTER_TX_BUSY) {
         return IRR_BUS_EVENT_NONE;

@@ -4,6 +4,8 @@
 #include "sim/scenario/config.h"
 #include "sim/scenario/runner.h"
 #include "sim/scenario/scenario.h"
+#include "shared/comm/json.h"
+#include <cstring>
 
 using namespace irr;
 
@@ -146,9 +148,30 @@ static void test_unknown_observation(void)
     TEST_ASSERT_FALSE(r.error.empty());
 }
 
+static void test_report_strings_are_escaped_and_parseable(void)
+{
+    Config config = makeConfig(); const std::string observation = "level\"\\\n";
+    config.observations[observation] = {0, "ml"};
+    Scenario scenario; scenario.id = "scenario\"\\\n"; scenario.duration_ms = 10;
+    scenario.assertions.push_back({AssertionKind::ALWAYS, observation, CmpOp::EQ, 0, 0});
+    const auto result = runScenario(scenario, config);
+    TEST_ASSERT_TRUE(result.ok);
+    irr_json_reader_t reader; irr_json_reader_init(&reader, result.reportJson.data(), result.reportJson.size());
+    TEST_ASSERT_TRUE(irr_json_begin_object(&reader));
+    char key[64], value[128]; bool found = false;
+    while (irr_json_next_key(&reader, key, sizeof(key))) {
+        if (!strcmp(key, "scenario")) {
+            TEST_ASSERT_TRUE(irr_json_read_string(&reader, value, sizeof(value)));
+            TEST_ASSERT_EQUAL_STRING(scenario.id.c_str(), value); found = true;
+        } else irr_json_skip_value(&reader);
+    }
+    TEST_ASSERT_TRUE(irr_json_end_object(&reader)); TEST_ASSERT_TRUE(found);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_report_strings_are_escaped_and_parseable);
     RUN_TEST(test_reject_bad_schema);
     RUN_TEST(test_reject_bad_op);
     RUN_TEST(test_reject_input_out_of_range);

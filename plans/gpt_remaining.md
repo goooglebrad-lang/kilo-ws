@@ -28,7 +28,8 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   rollover/recovery and physical clock/error limits; remove other unqualified
   uptime or fabricated-validity paths without freshening cached acquisitions.
 - [ ] **GP-07:** Persist production claims/watermarks and stable occurrence IDs;
-  bind shared recurrence preview to product services/UI; complete commissioned
+  qualify target recurrence execution beyond the verified owner saved-policy
+  service/browser preview; complete commissioned
   volume/flow/prime/coast feasibility and qualify full-loop latency on target.
   Durable claims require authoritative stable schedule IDs and edit semantics.
 - [ ] **GP-08:** Journal policy/hold/soak state atomically with admission/results;
@@ -63,8 +64,9 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   identified VC messages and live-runtime command results; finish duplicate caches, sequence exhaustion
   handling and qualified wire-budget limits.
 - [ ] **GP-14:** Qualify target command ACK/NACK arbitration beyond verified
-  portable/simulator correlation and VC fencing; complete node-boundary result caching and
-  reboot-persistent session authority.
+  portable/simulator correlation, VC fencing and PC cancellation/immutable-retry
+  guards; complete node-boundary historical result caching and reboot-persistent
+  session authority. See `../docs/implementing.md` for verified software slices.
 - [ ] **GP-15:** Implement STM32 RX ring/overrun recovery; verify TX-complete/DE
   behavior, finite-buffer and stuck-DE regressions, and actual target timings.
 - [ ] **GP-16:** Qualify the integrated prioritized WC transaction/poll adapter
@@ -72,7 +74,7 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   feedback-shim execution, safety saturation, negotiated leases and physical timing.
 - [ ] **GP-17:** Implement provisioned bounded unicast, collision handling,
   durable address/session assignment and retirement/readback, validated re-arm
-  and full-inventory qualification.
+  and full-inventory qualification beyond CRC/role/address semantic guards.
 - [ ] **GP-20:** Implement actual per-outlet/mask/PWM actuation, pressure control,
   overshoot handling, common-cause sensor quality, balancing and service policy.
 - [ ] **GP-21:** Implement the complete typed scoped fault registry and dependency
@@ -93,31 +95,44 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   with destination receipts and an independent conservation oracle.
 - [ ] **GP-23:** Unify interactive and headless system runtime, event ordering and
   expiry precedence beyond verified monotonic interactive pacing independent of HTTP requests.
-- [ ] **GP-24:** Add typed effective fault injection and execute requested YAML
-  scenarios with progress/cancellation instead of the hardcoded API scenario.
+- [ ] **GP-24:** Complete typed effective faults, calibrated noise/distributions,
+  streamed evidenced progress and full seed/trace bundles beyond the verified
+  opt-in pinned catalog/isolated requested-job API/UI. Live-owner equivalence and
+  independent plant oracles remain distinct from headless fixture assertions.
+  Never interpret a model pass as physical acceptance or authority to re-enable.
 
 ## Product Services
 
 - [ ] **GP-25:** Complete remaining portable service domains and target transport
   beyond verified owner CAS, keyed operations, scoped STOP/global ABORT, current
-  clock and diagnostic readiness. Full eligibility, audited recovery and lifecycle
+  clock, diagnostic readiness, saved-policy preview, clean-run browser decisions
+  and consistent control/event/shared-ledger projections. Full eligibility, audited recovery and lifecycle
   history remain separate from readable snapshots or admission acknowledgements.
 - [ ] **GP-26:** Qualify target HTTP/task ingress beyond verified bounded,
   nonblocking host client I/O/deadlines/backpressure; bound synchronous handlers/media,
-  complete trusted Host/rebinding and session-token policy, explicit
-  development/LAN opt-in, sequenced SSE backlog/invalidation and slow-client tests.
+  complete session-token/authentication/TLS and target trust policy beyond verified
+  host allowlisting, actual-port/origin guards and explicit launcher/LAN opt-in.
+  Qualify sequenced SSE backlog/invalidation and remaining slow-client behavior.
 - [ ] **GP-27:** Implement typed versioned history records and production writers,
-  journal projections, per-series retention budgets and attributed two-zone history.
-- [ ] **GP-28:** Add snapshot/generation/high-water cursors, eviction reporting,
-  hot/SD merging, range-correct usage and uncertainty/coverage reconciliation.
-- [ ] **GP-29:** Extend the verified owner manual-watering/readiness workflow to
-  remaining policy editors, previews and screens; qualify full offline/reconnect
+  full-journal/time-series projections and retention budgets beyond the verified
+  bounded recent-owner query/browser view. Do not infer per-plant receipts.
+- [ ] **GP-28:** Extend verified identity/content-generation recent-operation pages
+  to complete snapshot/eviction reporting, hot/SD merging, range-correct usage
+  and uncertainty/coverage reconciliation. Current slot coverage stays incomplete.
+- [ ] **GP-29:** Extend verified owner manual watering/readiness, existing-schema
+  structured editing/preview and clean-run/read-only maintenance workflows to
+  remaining screens and future approved schema domains; qualify full offline/reconnect
   behavior and audited resume without discarding retained intent or auto-rearming.
+  Versioned in-flight ambiguity now survives transport failures/reload and later
+  refusals; qualified same-key readback can recover a lost operation ID. This is
+  not cross-tab locking or permission to clear unknown outcomes without evidence.
   Persistent keyed retry, selected STOP/global ABORT and readiness freshness are
   verified software slices, not browser-layout or complete eligibility evidence.
+  Keep revoked/interrupted recovery distinct from qualified clean-open.
 - [ ] **GP-30:** Implement exclusive bounded refill/reconcile/prime/blow-out jobs,
   confirmation/cancellation/progress, authoritative check results/deadlines and
-  durable incomplete-job recovery.
+  durable incomplete-job recovery. The verified owner maintenance view is
+  read-only shared-ledger evidence, not wet-job implementation or LEVEL sensing.
 - [ ] **GP-31:** Implement the real PSU codec/runtime and measured I/O, reserve
   policy, stop/isolate/flush/shutdown acknowledgement and external-PC evidence.
 - [ ] **GP-32:** Implement real per-role image capacity/loader, exclusive update

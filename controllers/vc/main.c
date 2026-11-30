@@ -66,6 +66,9 @@ static irr_node_t g_node;
 static irr_byte_link_t g_link;
 static irr_uart_byte_link_ctx_t g_uart_ctx;
 static uint8_t g_addr;
+static irr_tick_clock_t g_clock;
+_Static_assert(sizeof(TickType_t) == sizeof(uint32_t), "32-bit RTOS tick required");
+_Static_assert(configTICK_RATE_HZ == 1000, "1 ms RTOS tick required");
 
 /**
  * @brief Resolve this node's RS-485 identity: flash record first, else
@@ -80,7 +83,7 @@ static void resolve_identity(uint32_t *serial, uint8_t *address)
 
     *serial = VC_DEFAULT_SERIAL;
     *address = VC_DEFAULT_ADDRESS;
-    if (media != NULL && irr_node_identity_load(media, 0u, &id)) {
+    if (media != NULL && irr_node_identity_load_role(media, 0u, IRR_DEV_ROLE_VC, &id)) {
         *serial = id.serial;
         *address = id.address;
     }
@@ -89,7 +92,7 @@ static void resolve_identity(uint32_t *serial, uint8_t *address)
 /** @brief Current monotonic time derived from the 1 ms RTOS tick. */
 static irr_time_us monotonic_us(void)
 {
-    return (irr_time_us)xTaskGetTickCount() * 1000u; /* 1 ms tick */
+    return irr_time_tick_ms(&g_clock, (uint32_t)xTaskGetTickCount());
 }
 
 /**

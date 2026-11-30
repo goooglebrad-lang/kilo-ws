@@ -93,7 +93,7 @@ typedef enum {
  */
 typedef struct {
     uint32_t valve_index;     /**< 0..3 outlet */
-    uint64_t volume_ul;       /**< target dose, microlitres */
+    uint64_t volume_ul;       /**< target dose, 1..UINT64_MAX-1 microlitres */
     irr_time_us deadline;     /**< absolute time to complete delivery */
     irr_time_us permit_expiry;/**< absolute time the permit lapses */
 } irr_pc_order_t;
@@ -186,13 +186,17 @@ typedef struct {
 
     bool order_active;                  /**< an order is active */
     irr_pc_order_t order;               /**< active order */
+    irr_time_us start_received_us;      /**< immutable admission receipt time */
+    irr_time_us initial_permit_expiry;  /**< original START intent, before renewal */
+    irr_time_us last_renewal_duration_us; /**< exact duration for renewal replay */
     irr_operation_id_t active_operation_id; /**< active order's ID (NONE = legacy) */
-    irr_operation_id_t last_operation_id;   /**< identified admission high-water mark
+    irr_operation_id_t last_operation_id;   /**< admission/cancellation high-water mark
                                              * (RAM only; survives reset, not boot) */
     uint32_t last_renewal_seq;              /**< latest accepted renewal sequence */
     bool renewal_seq_seen;                  /**< false until the first renewal */
 
     uint64_t lifetime_pulses;           /**< cumulative pulse meter */
+    bool lifetime_pulses_overflow;      /**< sticky loss of pulse-meter precision */
     uint64_t dose_pulses_at_start;      /**< lifetime pulse at order start */
     uint64_t flow_pulses_prev;          /**< previous sample for delta */
     uint64_t dose_pulses_latched;       /**< metered dose preserved at terminal (F11) */
@@ -270,8 +274,10 @@ bool irr_pc_start(irr_pc_t *pc, const irr_pc_order_t *order, irr_time_us now_us)
 /**
  * @brief Fenced START (F02/F28) carrying the durable operation ID.
  *
- * A replayed START of the active operation is idempotent (no meter/expiry
- * reset); a different active operation is rejected; after clean verified
+ * A replayed START of the active operation must match the original outlet,
+ * volume, absolute deadline and initial permit (not a later renewed permit).
+ * It is idempotent (no meter/expiry reset); changed intent or a different active
+ * operation is rejected; after clean verified
  * termination a strictly newer operation re-arms without a blanket reset,
  * while a replay of the completed operation stays fenced. A resource lockout,
  * isolation lockout or latched physical hazard rejects START regardless of the
@@ -308,10 +314,11 @@ bool irr_pc_renew(irr_pc_t *pc, irr_time_us duration_us, irr_time_us now_us);
 /**
  * @brief Operation-scoped renewal with an explicit transaction sequence.
  *
- * A stale/mismatched operation ID or an older sequence is rejected and never
- * affects the active permit. A retransmission with the same sequence is an
- * idempotent duplicate: it returns true but retains the expiry accepted for
- * that sequence (it never extends on later receipt).
+ * A stale/mismatched operation ID, zero or older sequence is rejected and never
+ * affects the active permit. Sequences do not wrap. A retransmission with the
+ * same sequence and duration is an idempotent duplicate: it returns true but
+ * retains the original expiry (never extends on later receipt). Changing that
+ * sequence's duration is a conflict, even when both requests clamp identically.
  *
  * @param pc            Controller context.
  * @param operation_id  Operation the renewal targets.
@@ -338,8 +345,12 @@ void irr_pc_stop(irr_pc_t *pc, irr_time_us now_us);
 /**
  * @brief Operation-scoped terminal stop.
  *
- * Returns false without touching any output when no operation is active or the
- * ID is stale/mismatched.
+ * A safe idle/OFF controller fences an unseen nonzero ID in the volatile
+ * high-water mark, so STOP-before-START cannot later energize that operation.
+ * This changes no output, active identity, fault or completion/stop evidence.
+ * Older IDs, invalid idle timestamps and uncertain/faulted terminal states are
+ * refused. A mismatched ID never disturbs a live operation or advances its fence.
+ * Repeated idle fencing is harmless; a strictly newer START remains eligible.
  *
  * @param pc            Controller context.
  * @param operation_id  Operation the stop targets.

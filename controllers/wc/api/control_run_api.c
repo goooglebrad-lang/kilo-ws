@@ -258,6 +258,9 @@ bool irr_wc_control_run_project(char *body, size_t capacity, size_t *length)
         !readiness.control_suspended;
     bool eligible = authority && readiness.global_ready && readiness.eligibility_complete &&
         readiness.admission_eligible && !readiness.reasons;
+    const char *status = !run_ok || !ready_ok ? "unavailable" :
+        !authority || !readiness.global_ready || readiness.reasons ? "inhibited" :
+        !readiness.eligibility_complete ? "eligibility_unknown" : eligible ? "ready" : "inhibited";
     bool valid = append(body, capacity, length,
         "{\"source\":\"owner\",\"mode\":\"owner\",\"phase\":");
     valid = valid && (phase ? append(body, capacity, length, "\"%s\"", phase) :
@@ -266,7 +269,7 @@ bool irr_wc_control_run_project(char *body, size_t capacity, size_t *length)
         ",\"state\":\"%s\",\"run_available\":%s,\"readiness_available\":%s,"
         "\"authority\":%s,\"global_ready\":%s,\"eligibility_complete\":%s,"
         "\"admission_eligible\":%s,\"readiness_scope\":\"global\",\"selected_zone\":null,\"reasons\":",
-        !run_ok || !ready_ok ? "unavailable" : eligible ? "ready" : "inhibited",
+        status,
         boolean(run_ok), boolean(ready_ok), boolean(authority),
         boolean(ready_ok && readiness.global_ready),
         boolean(ready_ok && readiness.eligibility_complete), boolean(eligible));

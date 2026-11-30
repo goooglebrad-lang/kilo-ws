@@ -172,6 +172,13 @@ def main():
             request(number, "/api/v1/operations/start", queued_intent, expected=409)
             request(number, "/api/v1/operations/stop", {"id": "18446744073709551614"}, expected=404)
             assert request(number, "/api/v1/control")["pump"]["running"], "rejected admission/wrong-ID STOP affected active run"
+            active_history = request(number, "/api/v1/operations/history?offset=0")
+            assert active_history["source"] == "owner" and active_history["read_only"]
+            assert active_history["coverage"] == "recent_owner_projection" and not active_history["complete_history"]
+            assert active_history["entries"][0]["id"] == operation_id
+            assert active_history["entries"][0]["requested_ul"] == admitted["requested_ul"]
+            assert active_history["authority"] == request(number, "/api/v1/budget")["authority"]
+            assert request(number, "/api/v1/operations/history?offset=1", expected=400)["error"] == "invalid_query"
             stop(process, kill=True)
 
         with running(server, root, *args) as (_, output):
@@ -187,6 +194,14 @@ def main():
             assert repeated["id"] == operation_id and repeated["duplicate"]
             assert repeated["phase"] == 10, "recovered operation must be terminal, not replayed"
             assert repeated["outcome"] == 4, "interrupted physical delivery must remain uncertain"
+            recovered_history = request(number, "/api/v1/operations/history")
+            retained = next(row for row in recovered_history["entries"] if row["id"] == operation_id)
+            assert retained["outcome"] == 4 and retained["phase"] == 10
+            assert retained["requested_ul"] == repeated["requested_ul"]
+            assert retained["common_meter_ul"] == repeated["common_meter_ul"]
+            assert recovered_history["authority"] == active_history["authority"]
+            assert request(number, "/api/v1/operations/history?offset=0&generation=" +
+                           active_history["generation"], expected=409)["error"] == "snapshot_changed"
             request(number, "/api/v1/operations/start",
                     {**intent, "idempotency_key": "123456789abcdef0123456789abcdef0"}, expected=409)
             request(number, "/api/v1/control/arm", {"expected_revision": "2"}, expected=409)

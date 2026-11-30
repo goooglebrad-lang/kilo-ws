@@ -143,37 +143,145 @@ void irr_wc_operation_authority(const irr_http_request_t *req, irr_http_response
     irr_http_respond_json(resp, 200, body, (size_t)length);
 }
 
-static void view_response(irr_http_response_t *resp, const irr_operation_view_t *view,
-                          bool duplicate, bool admission)
+static int view_json(char *body, size_t capacity, const irr_operation_view_t *view,
+                     const char *authority, bool duplicate, bool admission, bool lifecycle)
 {
-    char body[1024];
     char common[24], estimated[24], uncertain[24];
-    char client_key[33], identity[33], authority[35] = "null";
+    char client_key[33];
+    char flags[128] = "";
+    if (lifecycle) (void)snprintf(flags, sizeof(flags),
+        ",\"duplicate\":%s,\"new_admission\":%s,\"ready\":%s,\"durable\":%s",
+        duplicate ? "true" : "false", admission && !duplicate ? "true" : "false",
+        source.ready && source.ready(source.ctx) ? "true" : "false", source.durable ? "true" : "false");
     hex16(view->client_key.bytes, client_key);
-    if (identity_hex(identity)) (void)snprintf(authority, sizeof(authority), "\"%s\"", identity);
     volume_json(view->common_meter_ul, common);
     volume_json(view->estimated_destination_ul, estimated);
     volume_json(view->uncertain_ul, uncertain);
-    int length = snprintf(body, sizeof(body),
+    return snprintf(body, capacity,
         "{\"id\":\"%" PRIu64 "\",\"zone_id\":\"%" PRIu64 "\","
         "\"client_key\":\"%s\",\"authority\":%s,"
         "\"phase\":%u,\"outcome\":%u,\"rejection\":%u,\"effective_revision\":\"%" PRIu32 "\","
         "\"requested_ul\":\"%" PRIu64 "\",\"reserved_ul\":\"%" PRIu64 "\","
         "\"common_meter_ul\":%s,\"estimated_destination_ul\":%s,"
-        "\"uncertain_ul\":%s,\"isolation_quality\":%u,\"queue_position\":%u,"
-        "\"duplicate\":%s,\"new_admission\":%s,\"ready\":%s,\"durable\":%s}",
+        "\"uncertain_ul\":%s,\"isolation_quality\":%u,\"queue_position\":%u%s}",
         view->id, view->zone_id, client_key, authority, (unsigned)view->phase, (unsigned)view->outcome,
         (unsigned)view->rejection, view->effective_revision, view->requested_ul,
         view->reserved_ul, common, estimated, uncertain,
-        (unsigned)view->isolation_quality, (unsigned)view->queue_position,
-        duplicate ? "true" : "false", admission && !duplicate ? "true" : "false",
-        source.ready && source.ready(source.ctx) ? "true" : "false",
-        source.durable ? "true" : "false");
+        (unsigned)view->isolation_quality, (unsigned)view->queue_position, flags);
+}
+
+static void view_response(irr_http_response_t *resp, const irr_operation_view_t *view,
+                          bool duplicate, bool admission)
+{
+    char body[1024], identity[33], authority[35] = "null";
+    if (identity_hex(identity)) (void)snprintf(authority, sizeof(authority), "\"%s\"", identity);
+    int length = view_json(body, sizeof(body), view, authority, duplicate, admission, true);
     if (length < 0 || (size_t)length >= sizeof(body)) {
         error_response(resp, 500, "response_overflow");
         return;
     }
     irr_http_respond_json(resp, 200, body, (size_t)length);
+}
+
+static bool history_query(const char *query, uint16_t *offset, uint8_t generation[32], bool *pinned)
+{
+    bool seen_offset = false;
+    *offset = 0; *pinned = false;
+    for (const char *p = query; *p;) {
+        const char *end = strchr(p, '&');
+        size_t length = end ? (size_t)(end - p) : strlen(p);
+        if (length > 7u && !memcmp(p, "offset=", 7u) && !seen_offset) {
+            char value[21]; uint64_t parsed;
+            if (length - 7u >= sizeof(value)) return false;
+            memcpy(value, p + 7u, length - 7u); value[length - 7u] = 0;
+            if (!decimal(value, &parsed) || parsed > IRR_OPERATION_STORE_SLOTS) return false;
+            *offset = (uint16_t)parsed; seen_offset = true;
+        } else if (length == 75u && !memcmp(p, "generation=", 11u) && !*pinned) {
+            for (unsigned i = 0; i < 32u; ++i) {
+                unsigned value = 0;
+                for (unsigned j = 0; j < 2u; ++j) {
+                    char c = p[11u + 2u * i + j];
+                    if (c >= '0' && c <= '9') value = value * 16u + (unsigned)(c - '0');
+                    else if (c >= 'a' && c <= 'f') value = value * 16u + (unsigned)(c - 'a') + 10u;
+                    else return false;
+                }
+                generation[i] = (uint8_t)value;
+            }
+            *pinned = true;
+        } else return false;
+        if (!end) break;
+        p = end + 1;
+        if (!*p) return false;
+    }
+    return !*offset || *pinned;
+}
+
+void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    uint16_t offset; uint8_t expected[32]; bool pinned;
+    if (strcmp(req->method, "GET") || req->body_len ||
+        !history_query(req->query, &offset, expected, &pinned)) {
+        error_response(resp, 400, "invalid_query"); return;
+    }
+    if (!source.history) { error_response(resp, 503, "history_unavailable"); return; }
+    irr_operation_page_t page = {0};
+    irr_operation_store_status_t status = source.history(source.ctx, offset, pinned ? expected : NULL, &page);
+    if (status != IRR_OPERATION_STORE_OK) {
+        error_response(resp, status == IRR_OPERATION_STORE_ERR_CONFLICT ? 409 :
+            status == IRR_OPERATION_STORE_ERR_ARGUMENT ? 400 : 503,
+            status == IRR_OPERATION_STORE_ERR_CONFLICT ? "snapshot_changed" : "history_unavailable");
+        return;
+    }
+    if (pinned && memcmp(expected, page.generation, sizeof(expected))) {
+        error_response(resp, 409, "snapshot_changed"); return;
+    }
+    unsigned remaining = page.total >= offset ? (unsigned)page.total - offset : 0u;
+    if (!irr_operation_store_identity_valid(&page.identity) || page.total > IRR_OPERATION_STORE_SLOTS ||
+        page.offset != offset || offset > page.total || page.count > IRR_OPERATION_PAGE_SIZE ||
+        page.count != (remaining < IRR_OPERATION_PAGE_SIZE ? remaining : IRR_OPERATION_PAGE_SIZE) ||
+        page.has_more != ((unsigned)offset + page.count < page.total) ||
+        (page.total == 0) != (page.retained_highwater_id == 0)) {
+        error_response(resp, 503, "invalid_history_projection"); return;
+    }
+    char identity[33], authority[35], generation[65], body[4096], next[8];
+    hex16(page.identity.bytes, identity);
+    (void)snprintf(authority, sizeof(authority), "\"%s\"", identity);
+    hex16(page.generation, generation); hex16(page.generation + 16, generation + 32);
+    if (page.has_more) (void)snprintf(next, sizeof(next), "%u", (unsigned)offset + page.count);
+    else memcpy(next, "null", 5u);
+    int n = snprintf(body, sizeof(body),
+        "{\"source\":\"owner\",\"read_only\":true,\"coverage\":\"recent_owner_projection\","
+        "\"complete_history\":false,\"authority\":%s,\"generation\":\"%s\","
+        "\"total_projected\":%u,\"offset\":%u,\"next_offset\":%s,"
+        "\"retained_highwater_id\":\"%" PRIu64 "\",\"entries\":[",
+        authority, generation, (unsigned)page.total, (unsigned)offset, next, page.retained_highwater_id);
+    if (n < 0 || (size_t)n >= sizeof(body)) { error_response(resp, 500, "response_overflow"); return; }
+    size_t used = (size_t)n;
+    for (unsigned i = 0; i < page.count; ++i) {
+        const irr_operation_view_t *v = &page.entries[i];
+        if (!v->id || v->id > page.retained_highwater_id || (i && v->id >= page.entries[i - 1u].id)) {
+            error_response(resp, 503, "invalid_history_projection"); return;
+        }
+        if (i) body[used++] = ',';
+        n = view_json(body + used, sizeof(body) - used, v, authority, false, false, false);
+        if (n < 0 || (size_t)n >= sizeof(body) - used) { error_response(resp, 500, "response_overflow"); return; }
+        used += (size_t)n - 1u;
+        char accepted[24], started[24], finished[24];
+        if (v->accepted_us == IRR_TIME_NEVER) memcpy(accepted, "null", 5);
+        else (void)snprintf(accepted, sizeof(accepted), "\"%" PRId64 "\"", v->accepted_us);
+        if (v->started_us == IRR_TIME_NEVER) memcpy(started, "null", 5);
+        else (void)snprintf(started, sizeof(started), "\"%" PRId64 "\"", v->started_us);
+        if (v->finished_us == IRR_TIME_NEVER) memcpy(finished, "null", 5);
+        else (void)snprintf(finished, sizeof(finished), "\"%" PRId64 "\"", v->finished_us);
+        n = snprintf(body + used, sizeof(body) - used,
+            ",\"trigger\":%u,\"accepted_us\":%s,\"started_us\":%s,\"finished_us\":%s}",
+            (unsigned)v->trigger, accepted, started, finished);
+        if (n < 0 || (size_t)n >= sizeof(body) - used) { error_response(resp, 500, "response_overflow"); return; }
+        used += (size_t)n;
+    }
+    if (sizeof(body) - used < 3u) { error_response(resp, 500, "response_overflow"); return; }
+    memcpy(body + used, "]}", 3u); used += 2u;
+    irr_http_respond_json(resp, 200, body, used);
 }
 
 void irr_wc_operation_start(const irr_http_request_t *req, irr_http_response_t *resp)
@@ -295,32 +403,51 @@ void irr_wc_operation_abort(const irr_http_request_t *req, irr_http_response_t *
     irr_http_respond_json(resp, accepted ? 200 : 503, body, (size_t)length);
 }
 
+bool irr_wc_operation_read_budget(irr_budget_t *budget,
+    irr_operation_budget_profile_t *profile, bool *ready, bool *durable)
+{
+    if (!budget || !profile || !ready || !durable) return false;
+    memset(budget, 0, sizeof(*budget));
+    memset(profile, 0, sizeof(*profile));
+    *ready = *durable = false;
+    irr_budget_t snapshot = {0};
+    irr_operation_budget_profile_t qualification = {0};
+    bool available = false;
+    if (!source.budget || !source.budget(source.ctx, &snapshot, &qualification, &available))
+        return false;
+    *budget = snapshot;
+    *profile = qualification;
+    *ready = available;
+    *durable = source.durable;
+    return true;
+}
+
 void irr_wc_budget_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     if (req->query[0]) { error_response(resp, 400, "unknown_query"); return; }
-    if (!source.budget) { error_response(resp, 503, "budget_unavailable"); return; }
     irr_budget_t budget = {0};
     irr_operation_budget_profile_t profile = {0};
-    bool ready = false;
-    if (!source.budget(source.ctx, &budget, &profile, &ready)) {
+    bool ready = false, durable = false;
+    if (!irr_wc_operation_read_budget(&budget, &profile, &ready, &durable)) {
         error_response(resp, 503, "budget_unavailable"); return;
     }
     char inventory[24];
     if (budget.tank_known) volume_json(budget.available_ul, inventory);
     else memcpy(inventory, "null", 5);
-    char body[768];
+    char body[1024], identity[33], authority[35] = "null";
+    if (identity_hex(identity)) (void)snprintf(authority, sizeof(authority), "\"%s\"", identity);
     int length = snprintf(body, sizeof(body),
-        "{\"source\":\"durable_ledger\",\"profile_id\":\"%" PRIu64 "\","
+        "{\"source\":\"durable_ledger\",\"authority\":%s,\"profile_id\":\"%" PRIu64 "\","
         "\"ready\":%s,\"tank_known\":%s,\"uncertain\":%s,\"capacity_ul\":\"%" PRIu64 "\","
         "\"protected_reserve_ul\":\"%" PRIu64 "\",\"inventory_ul\":%s,"
         "\"conservative_inventory_ul\":\"%" PRIu64 "\",\"spendable_ul\":\"%" PRIu64 "\","
         "\"lifetime_conservative_charge_ul\":\"%" PRIu64 "\",\"lifetime_charge_saturated\":%s,"
         "\"high_water_id\":\"%" PRIu64 "\",\"configured_zones\":%u,\"durable\":%s}",
-        profile.id, ready ? "true" : "false", budget.tank_known ? "true" : "false",
+        authority, profile.id, ready ? "true" : "false", budget.tank_known ? "true" : "false",
         budget.uncertain ? "true" : "false", budget.capacity_ul, budget.reserve_ul, inventory,
         budget.available_ul, irr_budget_spendable(&budget), budget.lifetime_consumed_ul,
         budget.lifetime_consumed_ul == UINT64_MAX ? "true" : "false",
-        budget.high_water_id, (unsigned)profile.count, source.durable ? "true" : "false");
+        budget.high_water_id, (unsigned)profile.count, durable ? "true" : "false");
     if (length < 0 || (size_t)length >= sizeof(body)) {
         error_response(resp, 500, "response_overflow"); return;
     }

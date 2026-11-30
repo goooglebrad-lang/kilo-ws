@@ -153,6 +153,18 @@ static irr_provisioning_t g_prov;
 static uint32_t g_net_commit;
 static int g_net_active_slot = -1;
 static bool g_net_write_fenced;
+static irr_wc_network_commit_fn g_net_host_commit;
+static void *g_net_host_commit_ctx;
+static bool g_net_ephemeral;
+static bool g_net_host_uncertain;
+
+void irr_wc_api_set_network_persistence(irr_wc_network_commit_fn commit, void *ctx,
+                                        bool ephemeral)
+{
+    g_net_host_commit = commit;
+    g_net_host_commit_ctx = ctx;
+    g_net_ephemeral = ephemeral && commit == NULL;
+}
 
 /** @brief Initialize the long-term SD history ring over the SD media. */
 static void sd_history_init(void)
@@ -869,7 +881,9 @@ static uint32_t net_slot_off(int slot)
 /** @brief Persist WiFi credentials to the inactive network slot. */
 static bool network_persist_candidate(const irr_provisioning_t *candidate)
 {
-    if (candidate == NULL || g_net_write_fenced || g_net_commit >= UINT32_MAX - 1u)
+    if (candidate == NULL || g_net_write_fenced || g_net_host_uncertain ||
+        (g_net_host_commit == NULL && !g_net_ephemeral) ||
+        g_net_commit >= UINT32_MAX - 1u)
         return false;
     uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
     memset(slot, 0, sizeof(slot));
@@ -896,6 +910,13 @@ static bool network_persist_candidate(const irr_provisioning_t *candidate)
     if (irr_media_sync(&g_wc.media) != IRR_MEDIA_OK ||
         irr_media_read(&g_wc.media, off, verify, sizeof(verify)) != IRR_MEDIA_OK ||
         memcmp(slot, verify, sizeof(slot)) != 0) return false;
+    if (g_net_host_commit != NULL) {
+        /* Even a failed barrier may have renamed the candidate into place. */
+        g_net_host_uncertain = true;
+        if (g_net_host_commit(g_net_host_commit_ctx, g_wc.backing,
+                              (uint32_t)sizeof(g_wc.backing)) != 0) return false;
+        g_net_host_uncertain = false;
+    }
     g_net_commit = next;
     g_net_active_slot = target;
     g_net_write_fenced = false;
@@ -905,8 +926,11 @@ static bool network_persist_candidate(const irr_provisioning_t *candidate)
 /** @brief Load the newest valid network-provisioning slot. */
 static void network_load(void)
 {
+    /* RAM readback is not recovery from an uncertain host publication. */
+    if (g_net_host_uncertain) return;
     g_net_write_fenced = false;
     uint8_t slot[IRR_WC_API_NET_SLOT_SIZE];
+    uint8_t best[IRR_WC_API_NET_SLOT_SIZE];
     uint32_t best_commit = 0;
     int best_slot = -1;
     for (int s = 0; s < 2; s++) {
@@ -926,6 +950,7 @@ static void network_load(void)
         }
         best_commit = commit;
         best_slot = s;
+        memcpy(best, slot, sizeof(best));
     }
     irr_provisioning_init(&g_prov);
     if (best_slot < 0) {
@@ -933,8 +958,7 @@ static void network_load(void)
         g_net_active_slot = -1;
         return;
     }
-    (void)irr_media_read(&g_wc.media, net_slot_off(best_slot), slot,
-                         IRR_WC_API_NET_SLOT_SIZE);
+    memcpy(slot, best, sizeof(slot));
     g_net_commit = best_commit;
     g_net_active_slot = best_slot;
     if (slot[4] != 0u) {
@@ -955,6 +979,18 @@ static void network_load(void)
 static void network_write_json(irr_json_writer_t *w)
 {
     irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "revision");
+    irr_json_w_uint(w, g_net_commit);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "persistence_scope");
+    irr_json_w_string(w, g_net_host_commit != NULL ? "host_snapshot" :
+                         g_net_ephemeral ? "ephemeral" : "unconfigured");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "write_fenced");
+    irr_json_w_bool(w, g_net_write_fenced || g_net_host_uncertain ||
+                       (g_net_host_commit == NULL && !g_net_ephemeral) ||
+                       g_net_commit >= UINT32_MAX - 1u);
+    irr_json_w_comma(w);
     irr_json_w_key(w, "ssid");
     irr_json_w_string(w, g_prov.ssid);
     irr_json_w_comma(w);
@@ -987,13 +1023,91 @@ static void handle_config_network_get(const irr_http_request_t *req,
     respond_json_body(resp, 200, &w);
 }
 
+/* The shared signed reader cannot represent the full uint64 CAS domain. */
+static bool network_read_revision(irr_json_reader_t *r, uint64_t *out)
+{
+    while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' ||
+           *r->p == '\r' || *r->p == '\n')) r->p++;
+    if (r->p == r->end || *r->p < '0' || *r->p > '9') return false;
+    bool zero = *r->p == '0';
+    uint64_t value = 0;
+    unsigned digits = 0;
+    while (r->p < r->end && *r->p >= '0' && *r->p <= '9') {
+        unsigned digit = (unsigned)(*r->p++ - '0');
+        if ((zero && digits != 0u) || value > (UINT64_MAX - digit) / 10u)
+            return false;
+        value = value * 10u + digit;
+        digits++;
+    }
+    *out = value;
+    return true;
+}
+
+/* Validate string encoding and reject NULs that C strings cannot retain. */
+static bool network_strings_valid(const uint8_t *body, size_t len)
+{
+    bool quoted = false;
+    for (size_t i = 0; i < len; ++i) {
+        if (body[i] == '"') quoted = !quoted;
+        else if (quoted && body[i] < 0x20u) return false;
+        else if (quoted && body[i] >= 0x80u) {
+            unsigned lead = body[i], extra;
+            uint32_t code;
+            if (lead >= 0xc2u && lead <= 0xdfu) { extra = 1; code = lead & 0x1fu; }
+            else if (lead >= 0xe0u && lead <= 0xefu) { extra = 2; code = lead & 0x0fu; }
+            else if (lead >= 0xf0u && lead <= 0xf4u) { extra = 3; code = lead & 7u; }
+            else return false;
+            if (len - i <= extra) return false;
+            for (unsigned j = 0; j < extra; ++j) {
+                unsigned c = body[++i];
+                if ((c & 0xc0u) != 0x80u) return false;
+                code = (code << 6) | (c & 0x3fu);
+            }
+            if ((extra == 2u && code < 0x800u) ||
+                (extra == 3u && code < 0x10000u) || code > 0x10ffffu ||
+                (code >= 0xd800u && code <= 0xdfffu)) return false;
+        }
+        else if (quoted && body[i] == '\\') {
+            if (++i == len) return false;
+            if (body[i] != 'u') {
+                if (strchr("\"\\/bfnrt", body[i]) == NULL || body[i] == 0u)
+                    return false;
+                continue;
+            }
+            for (unsigned unit = 0; unit < 2u; ++unit) {
+                if (len - i < 5u) return false;
+                unsigned code = 0;
+                for (unsigned digit = 0; digit < 4u; ++digit) {
+                    unsigned c = body[++i];
+                    if (c >= '0' && c <= '9') c -= '0';
+                    else if (c >= 'a' && c <= 'f') c = c - 'a' + 10u;
+                    else if (c >= 'A' && c <= 'F') c = c - 'A' + 10u;
+                    else return false;
+                    code = code * 16u + c;
+                }
+                if (unit == 1u) {
+                    if (code < 0xdc00u || code > 0xdfffu) return false;
+                    break;
+                }
+                if (code == 0u || (code >= 0xdc00u && code <= 0xdfffu))
+                    return false;
+                if (code < 0xd800u || code > 0xdbffu) break;
+                if (len - i < 7u || body[i + 1u] != '\\' || body[i + 2u] != 'u')
+                    return false;
+                i += 2u;
+            }
+        }
+    }
+    return !quoted;
+}
+
 /** @brief Handle POST /config/network. */
 static void handle_config_network_post(const irr_http_request_t *req,
                                        irr_http_response_t *resp)
 {
     irr_json_reader_t r;
     irr_json_reader_init(&r, (const char *)req->body, req->body_len);
-    if (!irr_json_begin_object(&r)) {
+    if (!network_strings_valid(req->body, req->body_len) || !irr_json_begin_object(&r)) {
         bad_request(resp);
         return;
     }
@@ -1004,6 +1118,8 @@ static void handle_config_network_post(const irr_http_request_t *req,
     memcpy(pass, g_prov.passphrase, sizeof(pass));
     bool have_ssid = false;
     bool have_pass = false;
+    bool have_revision = false;
+    uint64_t expected_revision = 0;
     char key[32];
     while (irr_json_next_key(&r, key, sizeof(key))) {
         if (strcmp(key, "ssid") == 0) {
@@ -1018,12 +1134,24 @@ static void handle_config_network_post(const irr_http_request_t *req,
                 return;
             }
             have_pass = true;
+        } else if (strcmp(key, "expected_revision") == 0) {
+            if (have_revision || !network_read_revision(&r, &expected_revision)) {
+                bad_request(resp);
+                return;
+            }
+            have_revision = true;
         } else {
-            irr_json_skip_value(&r);
+            bad_request(resp);
+            return;
         }
     }
-    if (!irr_json_end_object(&r) || !have_ssid) {
+    if (!irr_json_end_object(&r) || !have_ssid || !have_revision) {
         bad_request(resp);
+        return;
+    }
+    if (expected_revision != g_net_commit) {
+        const char *body = "{\"error\":\"stale_revision\"}";
+        irr_http_respond_json(resp, 409, body, strlen(body));
         return;
     }
     irr_provisioning_t candidate = g_prov;
@@ -1152,6 +1280,8 @@ static void settings_load(void)
  */
 void irr_wc_api_init(void)
 {
+    irr_wc_api_set_network_persistence(NULL, NULL, false);
+    g_net_host_uncertain = false;
     (void)irr_wc_api_set_clock_source(NULL);
     (void)irr_wc_configuration_set_source(NULL);
     (void)irr_wc_operation_set_source(NULL);
@@ -1302,6 +1432,7 @@ int irr_wc_api_persist_load(const char *path)
     irr_file_media_init(&fm, &g_wc.media, path);
     rc = irr_file_media_load(&fm);
     if (rc == 0) {
+        g_net_host_uncertain = false;
         /* Rebuild the in-memory views from the freshly loaded backing. */
         (void)irr_config_store_recover(&g_wc.store);
         (void)irr_history_recover(&g_wc.history);
@@ -1324,7 +1455,7 @@ int irr_wc_api_persist_save(const char *path)
 {
     irr_file_media_t fm;
 
-    if (path == NULL) {
+    if (path == NULL || g_net_host_uncertain || g_net_write_fenced) {
         return -1;
     }
     irr_file_media_init(&fm, &g_wc.media, path);
@@ -2363,12 +2494,37 @@ static void handle_control(const irr_http_request_t *req, irr_http_response_t *r
 {
     (void)req;
     if (owner_attached()) {
-        char body[2048];
+        char body[4096];
         size_t length;
         if (!irr_wc_control_run_project(body, sizeof(body), &length)) {
             internal_error(resp);
             return;
         }
+        irr_wc_world_t observation = {0};
+        bool known = g_world_src.read != NULL;
+        if (known) g_world_src.read(&observation);
+        /* Keep existing observations, never cached legacy authority or defaults. */
+        int n = snprintf(body + length - 1u, sizeof(body) - length + 1u,
+            ",\"pump\":{\"source\":%s,\"known\":%s,\"running\":%s,\"available\":%s},\"valves\":[",
+            known ? "\"registered_world_observation\"" : "null", known ? "true" : "false",
+            known ? observation.pump_running ? "true" : "false" : "null",
+            known ? observation.pump_available ? "true" : "false" : "null");
+        if (n < 0 || (size_t)n >= sizeof(body) - length + 1u) {
+            internal_error(resp);
+            return;
+        }
+        length = length - 1u + (size_t)n;
+        for (unsigned i = 0; known && i < IRR_WC_MAX_VALVES; ++i) {
+            n = snprintf(body + length, sizeof(body) - length,
+                "%s{\"id\":%u,\"open\":%s,\"available\":%s,\"electrical_only\":true}",
+                i ? "," : "", i + 1u, observation.valve_open[i] ? "true" : "false",
+                observation.valve_available[i] ? "true" : "false");
+            if (n < 0 || (size_t)n >= sizeof(body) - length) { internal_error(resp); return; }
+            length += (size_t)n;
+        }
+        if (sizeof(body) - length < 3u) { internal_error(resp); return; }
+        memcpy(body + length, "]}", 3u);
+        length += 2u;
         irr_http_respond_json(resp, 200, body, length);
         return;
     }
@@ -4510,6 +4666,7 @@ static const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/operations/start", irr_wc_operation_start},
     {"GET", "/api/v1/operations/authority", irr_wc_operation_authority},
     {"GET", "/api/v1/operations", irr_wc_operation_get},
+    {"GET", "/api/v1/operations/history", irr_wc_operation_history},
     {"POST", "/api/v1/operations/stop", irr_wc_operation_stop},
     {"POST", "/api/v1/operations/abort", irr_wc_operation_abort},
     {"POST", "/api/v1/control/arm", irr_wc_configuration_arm},

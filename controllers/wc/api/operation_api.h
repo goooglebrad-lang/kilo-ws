@@ -7,6 +7,7 @@
  * @req SYS-T-005
  */
 #include "shared/data/operation_store.h"
+#include "shared/data/operation_query.h"
 #include "shared/net/http.h"
 
 #ifdef __cplusplus
@@ -40,14 +41,21 @@ typedef struct {
     bool (*abort)(void *ctx, irr_wc_operation_abort_result_t *out);
     /** Optional read-only retained-store scope, not authentication. */
     bool (*identity)(void *ctx, irr_operation_store_identity_t *out);
+    /** Optional pure bounded recent retained projection; never authorizes work. */
+    irr_operation_store_status_t (*history)(void *ctx, uint16_t offset,
+        const uint8_t *generation, irr_operation_page_t *out);
 } irr_wc_operation_source_t;
 
 /** Borrow complete callbacks on the owner thread; NULL detaches before teardown. */
 bool irr_wc_operation_set_source(const irr_wc_operation_source_t *source);
 bool irr_wc_operation_attached(void);
+/** Pure same-owner budget projection; failure clears all outputs. */
+bool irr_wc_operation_read_budget(irr_budget_t *budget,
+    irr_operation_budget_profile_t *profile, bool *ready, bool *durable);
 void irr_wc_operation_start(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_operation_get(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_operation_authority(const irr_http_request_t *req, irr_http_response_t *resp);
+void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_operation_stop(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_operation_abort(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_budget_get(const irr_http_request_t *req, irr_http_response_t *resp);

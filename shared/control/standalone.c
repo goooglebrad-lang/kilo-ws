@@ -7,6 +7,7 @@
  */
 
 #include "shared/control/standalone.h"
+#include "shared/control/operation.h"
 
 #include <string.h>
 
@@ -18,6 +19,22 @@ void irr_standalone_init(irr_standalone_t *s)
     s->program.valid = false;
     s->program.enabled = false;
     s->delivery_active = false;
+}
+
+/** @brief Check structure only; caller-supplied authority flags are ignored. */
+bool irr_standalone_program_valid(const irr_standalone_program_t *p)
+{
+    if (p == NULL || p->count > IRR_STANDALONE_MAX_PROGRAMS) {
+        return false;
+    }
+    for (uint8_t i = 0; i < p->count; i++) {
+        if (!irr_recurrence_valid(&p->entry[i].schedule) ||
+            p->entry[i].dose_ul == 0 ||
+            p->entry[i].dose_ul == IRR_OPERATION_VOLUME_UNKNOWN) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -53,7 +70,7 @@ static bool program_equal(const irr_standalone_program_t *a,
 /** @brief Load a program for verification; never enables it. */
 bool irr_standalone_load(irr_standalone_t *s, const irr_standalone_program_t *p)
 {
-    if (p == NULL || p->count > IRR_STANDALONE_MAX_PROGRAMS) {
+    if (s == NULL || s->delivery_active || !irr_standalone_program_valid(p)) {
         return false;
     }
     s->program = *p;
@@ -66,15 +83,29 @@ bool irr_standalone_load(irr_standalone_t *s, const irr_standalone_program_t *p)
 bool irr_standalone_readback(irr_standalone_t *s,
                              const irr_standalone_program_t *p)
 {
-    bool ok = program_equal(&s->program, p);
+    if (s == NULL) {
+        return false;
+    }
+    bool ok = irr_standalone_program_valid(&s->program) &&
+              s->program.count != 0 && irr_standalone_program_valid(p) &&
+              program_equal(&s->program, p);
     s->program.valid = ok;
+    if (!ok) {
+        s->program.enabled = false;
+    }
     return ok;
 }
 
 /** @brief Enable standalone authority only for a verified program. */
 bool irr_standalone_enable(irr_standalone_t *s)
 {
-    if (!s->program.valid) {
+    if (s == NULL || s->delivery_active) {
+        return false;
+    }
+    if (!s->program.valid || s->program.count == 0 ||
+        !irr_standalone_program_valid(&s->program)) {
+        s->program.valid = false;
+        s->program.enabled = false;
         return false; /* never enable an unverified program */
     }
     s->program.enabled = true;
@@ -90,11 +121,13 @@ void irr_standalone_disable(irr_standalone_t *s)
 /** @brief Change mode; rejected during delivery or for an unverified AUTO. */
 bool irr_standalone_set_mode(irr_standalone_t *s, irr_mode_t mode)
 {
-    if (s->delivery_active) {
+    if (s == NULL || s->delivery_active ||
+        (mode != IRR_MODE_SLAVE && mode != IRR_MODE_AUTO && mode != IRR_MODE_TEST)) {
         return false; /* stop before ownership change (SC56) */
     }
     if (mode == IRR_MODE_AUTO &&
-        !(s->program.valid && s->program.enabled)) {
+        !(s->program.valid && s->program.enabled && s->program.count != 0 &&
+          irr_standalone_program_valid(&s->program))) {
         return false; /* AUTO requires a verified, explicitly enabled program */
     }
     s->mode = mode;

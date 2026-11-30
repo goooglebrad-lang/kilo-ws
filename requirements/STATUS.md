@@ -13,21 +13,168 @@ a host test passes. Existing M/S/O priorities remain normative, not effort score
 The table below ranks bounded implementation tasks; the inventory below retains
 full-requirement statuses. Completed slices do not close their broader requirements.
 
-### Current Batch: Policy And Service Workflows (2026-11-16)
+### Completed Batch: Target Time And Evidence Safety (2026-11-30)
+
+Selected exactly three bounded features after Configuration Safety. Time rollover
+can defeat expiry, unknown volume must not become intent or finite evidence, and
+CRC integrity alone must not validate a reserved address or mismatched role.
+
+| Order | Task | MVP Value / Scope | State |
+| --- | --- | --- | --- |
+| 1 | Rollover-safe PC/VC monotonic tick extension | High: leases/deadlines expire after 32-bit tick wrap, with exact-boundary and protective-command regressions. SYS-T-016; GP-14/16. | Verified software milestone |
+| 2 | Known PC dose intent and nonsaturating evidence | High: zero/unknown targets are refused and arithmetic overflow cannot produce trustworthy completion. PC-T-004/011; GP-20. | Verified software milestone |
+| 3 | Semantic address/identity/provisioning validation | High: reserved rebinds and invalid records/roles are refused; host inputs are validated before narrowing or image writes. COM-T-010; GP-17. | Verified software milestone |
+
+Final Werror **213/213**, ASan+UBSan **209/209** (RTOS excluded), Node **142/142**
+and reconfigured clean Arm ELF **4/4** pass. JUnit reports show zero failed/skipped
+tests. Final-phase fixture fixes retain backpressure assertions, use ephemeral
+ports and one owner thread, and bound test cleanup. Firmware limits remain
+unchanged; VC now has **144 B** flash headroom. All three features and final
+verification/evidence are complete; no fourth batch started. Physical qualification,
+persistent boot authority and PREF-01..03 remain gated. See `../docs/implementing.md`.
+
+### Completed Batch: Configuration Safety (2026-11-23)
+
+Three selected GP-01/03/09 slices reject permanently infeasible saved policies,
+prevent stale credential overwrites, and separate standalone program semantics
+from readback equality. Hardware and unapproved PREF-01..03 remain unchanged.
+Resumed under the latest explicit three-feature request; network completion now
+includes committing the host snapshot before acknowledging a persistent write.
+
+| Order | Task | MVP Value / Scope | State |
+| --- | --- | --- | --- |
+| 1 | Commissioned dose-budget cross-validation | High: effective multiplied dose must fit rolling cap and maximum usable tank, without treating transient inventory as configuration validity. | Verified software milestone |
+| 2 | Network revision CAS and stale-editor protection | High: stale writes fail before mutation; persistent host success follows synchronous snapshot barriers, with uncertainty fencing. | Verified host milestone |
+| 3 | Standalone semantic validation before authority | High: matching invalid readback or undefined mode cannot enable a program; no new target/boot authority implied. | Verified portable milestone |
+
+Final Werror **212/212**, ASan+UBSan **208/208** (RTOS excluded), Node **142/142**
+and reconfigured clean Arm ELF **4/4** pass. Actual successful network POST,
+immediate SIGKILL and restart preserve the revision and secret; stale clearing
+is refused. Hardware/budgets/full requirement statuses remain unchanged; VC flash
+headroom stays **212 B**. Host process-crash evidence is not power-loss, target
+storage, authentication or physical qualification. All three features complete;
+no fourth feature/batch started. Evidence: `../docs/implementing.md`.
+
+### Completed Batch: Node Command Safety (2026-11-23)
+
+Selected three small safety features before further model/UI work: prevent a
+reordered START from reviving a cancelled PC operation, reject invalid command
+envelopes before dispatch, and distinguish exact PC retries from changed intent.
+These are GP-13/14/16 contributions, not persistent-session or physical acceptance.
+
+| Order | Task | MVP Value / Scope | State |
+| --- | --- | --- | --- |
+| 1 | PC idle STOP-before-START cancellation fence | High: a delayed identified START cannot defeat its earlier scoped STOP; no fabricated completion or rearm. | Verified software milestone |
+| 2 | Node ingress source/token/direction/address policy | High: broadcast energizing commands, nonmaster sources and zero tokens never reach controller apply; protective broadcast has no ACK collision. | Verified software milestone |
+| 3 | Immutable PC START and renewal retry intent | High: changed parameters are conflicts, not successful retries or lease extensions; renewal sequence cannot wrap. | Verified software milestone |
+
+Hardware, firmware budgets and unapproved PREF-01..03 remain unchanged. Volatile
+fences are not reboot authority; full node result caching remains separate.
+Final Werror **211/211**, ASan+UBSan **207/207** (RTOS excluded), Node **137/137**
+and clean reconfigured Arm ELF **4/4** pass. Twelve new Unity cases extend the
+existing test executables; CTest registration count is unchanged. VC flash is
+14124/14336 B, leaving **212 B**; PC context adds 24 B, with RAM3428/8192 B.
+Full requirement statuses remain unchanged. Exactly three selected features are
+complete; no further batch started. Evidence: `../docs/implementing.md`.
+
+### Completed Batch: Requested Scenario Evidence (2026-11-22)
+
+Selected after the verified master-safety boundary: replaced the endpoint that
+ignored requests and ran a built-in reach check, without running a second model
+against the live owner's process-global HAL state.
+
+| Order | Task | MVP Value / Scope | State |
+| --- | --- | --- | --- |
+| 1 | Bounded validated scenario/config catalog with pinned content identity | High: identify the exact supported fixture, not an arbitrary request path or built-in substitute. GP-24; SIM-F-002. | Verified model-tool milestone |
+| 2 | Isolated finite headless scenario jobs with status, cancellation and truthful results | High: no synchronous model execution or HAL replacement in the live owner; finite process/IO limits and explicit unknown progress. GP-24/31. | Verified model-tool milestone |
+| 3 | Strict scenario job API and Simulator UI selection/readback | High: report actual fixture/verdict/coverage, not fake percentage or shared-owner qualification. GP-24/31/32. | Verified software milestone |
+
+Use trusted registered fixtures only, no arbitrary YAML uploads or shell commands.
+Jobs are isolated model evidence, not physical or live-owner acceptance and never
+grant watering authority. No automatic stop/re-enable of watering or test rerun.
+Opt-in is `--scenario-jobs` (`SCENARIO_JOBS=1` in the launcher); absent service is
+unavailable, never a built-in substitute. Final Werror **211/211**, ASan+UBSan
+**207/207** (RTOS excluded), Node **137/137** and clean Arm ELF **4/4** pass.
+The original master batch AND these three additional steps are complete. Full
+requirement statuses remain unchanged; **paused at the user-authorized boundary.**
+
+### Completed Batch: Master Service Bounds And Token Fencing (2026-11-22)
+
+These are the next feasible core-safety tasks before deployment qualification.
+
+| Order | Task | MVP Value / Scope | State |
+| --- | --- | --- | --- |
+| 1 | Bound master and bus-service receive work, preserve partial frames and reject invalid transport counts | Critical: bounded software callbacks; physical callback timing remains unqualified. COM-T-018; GP-16/19. | Verified software milestone |
+| 2 | Fence fresh master-token allocation at sequence exhaustion or invalid session | Critical: no zero/wrapped sequence is silently reused after successful or uncertain transmission. GP-13/14. | Verified software milestone |
+| 3 | Propagate token unavailability as a latched service fault with cancellation evidence | Critical: queued work and stale ACKs cannot imply dispatch/completion; fatal producer failures revoke ownership without auto-reset. GP-14/16. | Verified software milestone |
+
+No automatic session rotation, persistent boot authority, protocol retry guarantee,
+driver timing or hydraulic proof is introduced. A context has at most **65,535**
+fresh tokens; exhaustion fails closed and is a deployment/long-run limitation,
+not automatic re-session permission. Final Werror **207/207**, ASan+UBSan
+**203/203** (RTOS excluded), Node **125/125** and clean Arm ELF **4/4** pass.
+Same-step dispatch-fault revocation is tested using the actual simulator producer.
+Full requirement statuses remain unchanged. The user authorized three further
+MVP steps after completing this batch; those will be selected separately.
+
+### Completed Batch: Host Access And Ambiguous Requests (2026-11-16)
+
+Selected as the next feasible safety work: existing loopback binding and mutation
+Origin checks do not prevent trusted-Host/DNS-rebinding errors or unsafe retry
+interpretation. No new watering or recovery permission is introduced.
+
+| Order | Task | MVP Value / Scope | State |
+| --- | --- | --- | --- |
+| 1 | Bounded trusted-Host configuration and explicit LAN opt-in | Critical: configured DNS/IPv4 hosts, matching explicit listener ports, and early exposure-policy validation. Native bare-Host compatibility is not authentication. GP-26. | Verified host software milestone |
+| 2 | Pre-dispatch authority/origin guard on both listeners | Critical: API reads, mutations and preflight reject foreign origins/metadata before owner callbacks; public landing navigation stays usable. GP-26; COM-T-013. | Verified host software milestone |
+| 3 | Persistent ambiguity for retained START and qualified lost-ID readback | Critical: later transport or actor refusal cannot prove an earlier lost attempt never ran; exact identity/key/body and safety controls remain. UI-T-007; SYS-T-003. | Verified software milestone |
+
+Trusted hosts and browser-origin checks are not authentication, TLS, session-token
+authorization or Internet exposure protection. Non-browser clients can forge
+headers. Target HTTP and physical qualification remain open.
+Final Werror host **205/205**, ASan+UBSan **201/201** (RTOS excluded), Node
+**125/125** including actual-server workflows, and clean Arm ELF gates **4/4**
+pass. Launcher defaults, quoted argument inspection, LAN opt-in and pre-mutation
+denials are exercised. No requirement statuses were promoted. **Paused.**
+
+### Completed Batch: Retained Outcomes And History (2026-11-16)
+
+Selected next because users need discoverable outcomes after reload/restart, not
+legacy generic logs or a previously memorized operation ID. No wet authority changes.
+
+| Order | Task | Scope / Dependencies | State |
+| --- | --- | --- | --- |
+| 1 | Pure bounded recent-operation projection over the existing owner store | Fixed result-slot window, deterministic ordering and content generation; no media writes or new history storage. GP-27/28. | Verified software milestone |
+| 2 | Strict read-only paged operation-history API | Bind continuation to the current identity/projection generation; stale cursor conflicts, exact values and unknowns. Depends on task 1. GP-25/28. | Verified software milestone |
+| 3 | Owner-backed history and shared-budget screen | Show actual operation outcomes and distinct requested/common-meter/estimated/uncertain values; explicit incomplete coverage and no synthetic per-plant receipts. Depends on task 2. GP-27/29. | Verified software milestone |
+
+The recent projection is not a complete journal scan, lifetime history, civil-time
+series, rollback proof or refill/recovery permission. Older records may remain in
+the journal without appearing in this fixed window.
+Final Werror host **203/203**, ASan+UBSan **199/199** (RTOS excluded), Node
+**118/118** including the actual-server history workflow, and clean Arm ELF
+gates **4/4** pass. SIGKILL/restart acceptance preserves uncertain outcomes and
+rejects the old generation. No full requirement statuses were promoted. **Paused.**
+
+### Completed Batch: Policy And Service Workflows (2026-11-16)
 
 The next three MVP tasks prioritize usable automatic watering and truthful service
 decisions over optional features. All reuse the existing owner and its guards.
 
 | Order | Task | MVP Value / Dependencies | State |
 | --- | --- | --- | --- |
-| 1 | Structured OFF/schedule/moisture configuration with revision-pinned, owner-backed saved-policy preview | High: configure normal automatic watering without implementation JSON. Reuse existing single recurrence, CAS, clock and claim-aware scheduler. GP-07/08/25/29; UI-F-016. | In progress |
-| 2 | Explicit clean-run browser lifecycle instead of unsupported owner-mode controls | High: deliberate clean-close/open, actual phase and refusal/readback; never automatic enable or revoked-run recovery. GP-25/29; UI-F-018/019. | In progress |
-| 3 | Consistent owner control/events and read-only shared-ledger maintenance views | Critical: no fabricated ready status or second inventory; unsupported wet jobs remain refused. GP-12/25/29/30. | In progress |
+| 1 | Structured OFF/schedule/moisture configuration with revision-pinned, owner-backed saved-policy preview | High: configure normal automatic watering without implementation JSON. Reuse existing single recurrence, CAS, clock and claim-aware scheduler. GP-07/08/25/29; UI-F-016. | Verified software milestone |
+| 2 | Explicit clean-run browser lifecycle instead of unsupported owner-mode controls | High: deliberate clean-close/open, actual phase and refusal/readback; never automatic enable or revoked-run recovery. GP-25/29; UI-F-018/019. | Verified software milestone |
+| 3 | Consistent owner control/events and read-only shared-ledger maintenance views | Critical: no fabricated ready status or second inventory; unsupported wet jobs remain refused. GP-12/25/29/30. | Verified software milestone |
 
 No new fallback policy, automatic re-enable, hydraulic mode, physical calibration,
 wet maintenance execution or persistent session authority is introduced. Preview
-is not permission, and moisture windows are not scheduled doses. Pause after these
-three software tasks and combined verification.
+is not permission, and moisture windows are not scheduled doses.
+Final Werror host **201/201**, ASan+UBSan **197/197** (RTOS excluded), Node
+**103/103** across watering and service screens, and clean Arm ELF gates **4/4**
+pass. Actual HTTP covers saved preview, shared budget, event/control projection and
+wet-job refusal without ledger mutation. Browser/layout execution remains open.
+Full requirement statuses remain unchanged. **Paused after this batch.**
 
 ### Completed Batch: Feedback, Validity And Readiness (2026-11-16)
 
@@ -107,15 +254,15 @@ work and are not selected by this ranking. Stop after the first three tasks.
 | [COM-T-007](comm/technical.md#L77) | planned | 2026-11-14 | test_transport · test_discovery (component references); COM-A04 (physical contention qualification pending) | — |
 | [COM-T-008](comm/technical.md#L93) | implemented | — | test_node_runtime · test_rs485_runtime | — |
 | [COM-T-009](comm/technical.md#L105) | implemented | — | test_bus_service · test_pc_status_poll | — |
-| [COM-T-010](comm/technical.md#L117) | implemented | — | test_node_identity | — |
-| [COM-T-011](comm/technical.md#L129) | implemented | — | check 6 COMM_LOAD | — |
-| [COM-T-012](comm/technical.md#L141) | implemented | — | test_http · test_wc_api | — |
-| [COM-T-013](comm/technical.md#L153) | planned | — | [GS-40](LEGACY-REFERENCES.md#gs-40) | [GP-26](../plans/gpt_plan.md#L610) |
-| [COM-T-014](comm/technical.md#L165) | planned | — | — | Task-3 |
-| [COM-T-015](comm/technical.md#L177) | planned | — | Planned acceptance COM-A03: interface review plus host tests for CCU reset, PSU reset, stale heartbeat and unauthorized role commands; no response shall invent valid telemetry or energize an unauthorized output. | — |
-| [COM-T-016](comm/technical.md#L189) | planned | — | Planned acceptance COM-A04: simultaneous default and maximum-node HELLO responses, identical address/serial, late reply, reboot mid-sweep and persistent contention; assert bounded termination, explicit unresolved nodes and no false complete inventory. | [GP-17](../plans/gpt_plan.md#L484) |
-| [COM-T-017](comm/technical.md#L201) | planned | — | Planned acceptance COM-A05: host/target golden byte vectors and mixed-version/role tests; duplicate START/RENEW, stale STOP, CRC-valid legacy actuation and unsupported diagnostic requests shall yield no extra actuation and an explicit compatible result or safe rejection. | — |
-| [COM-T-018](comm/technical.md#L213) | planned | — | Planned acceptance COM-A06: min/max and inconsistent profiles, saturated queues, lost responses and delayed service; measure bounded stop/freshness behavior against the selected profile, with target timing evidence required separately. | — |
+| [COM-T-010](comm/technical.md#L117) | implemented | 2026-11-23 | test_node_identity · test_node_runtime · test_node_id_builder | — |
+| [COM-T-011](comm/technical.md#L131) | implemented | — | check 6 COMM_LOAD | — |
+| [COM-T-012](comm/technical.md#L143) | implemented | — | test_http · test_wc_api | — |
+| [COM-T-013](comm/technical.md#L155) | planned | — | [GS-40](LEGACY-REFERENCES.md#gs-40) | [GP-26](../plans/gpt_plan.md#L610) |
+| [COM-T-014](comm/technical.md#L167) | planned | — | — | Task-3 |
+| [COM-T-015](comm/technical.md#L179) | planned | — | Planned acceptance COM-A03: interface review plus host tests for CCU reset, PSU reset, stale heartbeat and unauthorized role commands; no response shall invent valid telemetry or energize an unauthorized output. | — |
+| [COM-T-016](comm/technical.md#L191) | planned | — | Planned acceptance COM-A04: simultaneous default and maximum-node HELLO responses, identical address/serial, late reply, reboot mid-sweep and persistent contention; assert bounded termination, explicit unresolved nodes and no false complete inventory. | [GP-17](../plans/gpt_plan.md#L484) |
+| [COM-T-017](comm/technical.md#L203) | planned | — | Planned acceptance COM-A05: host/target golden byte vectors and mixed-version/role tests; duplicate START/RENEW, stale STOP, CRC-valid legacy actuation and unsupported diagnostic requests shall yield no extra actuation and an explicit compatible result or safe rejection. | — |
+| [COM-T-018](comm/technical.md#L215) | planned | — | Planned acceptance COM-A06: min/max and inconsistent profiles, saturated queues, lost responses and delayed service; measure bounded stop/freshness behavior against the selected profile, with target timing evidence required separately. | — |
 | [FLS-F-001](flash-sim/functional.md#L5) | planned | — | Planned acceptance FLS-A01: save/reopen/snapshot/clone, reboot retaining bytes, explicit erase, import truncated/incompatible image and inspect a failed commit; verify distinct results and no implicit re-arm or secret export. | [GP-10](../plans/gpt_plan.md#L386) |
 | [FLS-T-001](flash-sim/technical.md#L5) | implemented | — | S07 tear-matrix tests 0/4/8/12/16/18 | — |
 | [FLS-T-002](flash-sim/technical.md#L17) | implemented | — | S07 reopen-from-medium test | — |
@@ -152,18 +299,18 @@ work and are not selected by this ranking. Stop after the first three tasks.
 | [PC-T-001](pc/technical.md#L5) | planned | — | [GS-09](LEGACY-REFERENCES.md#gs-09)/[GS-22](LEGACY-REFERENCES.md#gs-22) | [GP-20](../plans/gpt_plan.md#L526) |
 | [PC-T-002](pc/technical.md#L17) | planned | — | [GS-25](LEGACY-REFERENCES.md#gs-25) | [GP-20](../plans/gpt_plan.md#L526) |
 | [PC-T-003](pc/technical.md#L29) | planned | — | [GS-26](LEGACY-REFERENCES.md#gs-26) | [GP-20](../plans/gpt_plan.md#L526) |
-| [PC-T-004](pc/technical.md#L41) | implemented | — | test_pc | — |
-| [PC-T-005](pc/technical.md#L53) | implemented | — | test_pc · test_pc_node | — |
-| [PC-T-006](pc/technical.md#L65) | implemented | — | test_pc | — |
-| [PC-T-007](pc/technical.md#L77) | implemented | — | level round-trip tests | — |
-| [PC-T-008](pc/technical.md#L89) | planned | — | [GS-01](LEGACY-REFERENCES.md#gs-01) | [GP-33](../plans/gpt_plan.md#L706) |
-| [PC-T-009](pc/technical.md#L107) | planned | — | Planned concurrent-command tests for every request class, STOP/protection at each transition and invalid output maps; at most one admitted hydraulic operation. | [GP-18](../plans/gpt_plan.md#L497)/[GP-20](../plans/gpt_plan.md#L526)/[GP-33](../plans/gpt_plan.md#L706) |
-| [PC-T-010](pc/technical.md#L119) | planned | — | Planned boundary tests at 5% and above, PWM saturation, sensor latency/staleness and blocked path; stability/overshoot acceptance requires approved bench-derived CP-04 bounds. | [GP-20](../plans/gpt_plan.md#L526) |
-| [PC-T-011](pc/technical.md#L131) | planned | — | Planned pulse-train tests at zero, minimum, maximum, bounce and counter wrap; gravimetric dose error <= approved CP-03 envelope, including stop overshoot. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
-| [PC-T-012](pc/technical.md#L143) | planned | — | Planned fault matrix: common reference error, wet sensor trip, frozen pressure, absent flow, empty tank and blocked valve; no simulator fault label enters controller diagnosis. | [GP-20](../plans/gpt_plan.md#L526)/[GP-21](../plans/gpt_plan.md#L540)/[GP-34](../plans/gpt_plan.md#L722) |
-| [PC-T-013](pc/technical.md#L155) | planned | — | Planned capacity ledger for 128 KiB and power cuts at each record boundary; readback retains prior committed settings and conservative active-operation accounting. | [GP-09](../plans/gpt_plan.md#L372)/[GP-10](../plans/gpt_plan.md#L386)/[GP-33](../plans/gpt_plan.md#L706) |
-| [PC-T-014](pc/technical.md#L167) | planned | — | Planned standalone tests: invalid RTC, backward/forward time jump, diagnostic attach, reset in delivery and missed occurrence; no duplicate or uncontrolled catch-up. | [GP-06](../plans/gpt_plan.md#L330)/[GP-33](../plans/gpt_plan.md#L706) |
-| [PC-T-015](pc/technical.md#L179) | planned | — | Planned tests: dead-zone/full/empty level, missing echo, missing I2C device and stale conversion; units/validity round-trip without invented sensor values. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
+| [PC-T-004](pc/technical.md#L41) | implemented | 2026-11-23 | test_pc · test_pc_node | — |
+| [PC-T-005](pc/technical.md#L55) | implemented | — | test_pc · test_pc_node | — |
+| [PC-T-006](pc/technical.md#L67) | implemented | — | test_pc | — |
+| [PC-T-007](pc/technical.md#L79) | implemented | — | level round-trip tests | — |
+| [PC-T-008](pc/technical.md#L91) | planned | — | [GS-01](LEGACY-REFERENCES.md#gs-01) | [GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-009](pc/technical.md#L109) | planned | — | Planned concurrent-command tests for every request class, STOP/protection at each transition and invalid output maps; at most one admitted hydraulic operation. | [GP-18](../plans/gpt_plan.md#L497)/[GP-20](../plans/gpt_plan.md#L526)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-010](pc/technical.md#L121) | planned | — | Planned boundary tests at 5% and above, PWM saturation, sensor latency/staleness and blocked path; stability/overshoot acceptance requires approved bench-derived CP-04 bounds. | [GP-20](../plans/gpt_plan.md#L526) |
+| [PC-T-011](pc/technical.md#L133) | planned | — | Planned pulse-train tests at zero, minimum, maximum, bounce and counter wrap; gravimetric dose error <= approved CP-03 envelope, including stop overshoot. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
+| [PC-T-012](pc/technical.md#L145) | planned | — | Planned fault matrix: common reference error, wet sensor trip, frozen pressure, absent flow, empty tank and blocked valve; no simulator fault label enters controller diagnosis. | [GP-20](../plans/gpt_plan.md#L526)/[GP-21](../plans/gpt_plan.md#L540)/[GP-34](../plans/gpt_plan.md#L722) |
+| [PC-T-013](pc/technical.md#L157) | planned | — | Planned capacity ledger for 128 KiB and power cuts at each record boundary; readback retains prior committed settings and conservative active-operation accounting. | [GP-09](../plans/gpt_plan.md#L372)/[GP-10](../plans/gpt_plan.md#L386)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-014](pc/technical.md#L169) | planned | — | Planned standalone tests: invalid RTC, backward/forward time jump, diagnostic attach, reset in delivery and missed occurrence; no duplicate or uncontrolled catch-up. | [GP-06](../plans/gpt_plan.md#L330)/[GP-33](../plans/gpt_plan.md#L706) |
+| [PC-T-015](pc/technical.md#L181) | planned | — | Planned tests: dead-zone/full/empty level, missing echo, missing I2C device and stale conversion; units/validity round-trip without invented sensor values. | [GP-20](../plans/gpt_plan.md#L526)/[GP-34](../plans/gpt_plan.md#L722) |
 | [SIM-F-001](sim/functional.md#L15) | implemented | — | test_simui_topology | — |
 | [SIM-F-002](sim/functional.md#L48) | implemented | — | test_config · test_scenario | — |
 | [SIM-F-003](sim/functional.md#L60) | implemented | — | test_simui_topology · test_sim_vc_add_to_wc_zones | — |
@@ -218,12 +365,12 @@ work and are not selected by this ranking. Stop after the first three tasks.
 | [SYS-T-013](system/technical.md#L149) | planned | — | [GS-17](LEGACY-REFERENCES.md#gs-17) | [GP-34](../plans/gpt_plan.md#L722) |
 | [SYS-T-014](system/technical.md#L161) | planned | — | [GS-46](LEGACY-REFERENCES.md#gs-46) | [GP-37](../plans/gpt_plan.md#L764) |
 | [SYS-T-015](system/technical.md#L173) | implemented | — | test_units | — |
-| [SYS-T-016](system/technical.md#L185) | implemented | — | test_time | — |
-| [SYS-T-017](system/technical.md#L197) | planned | 2026-11-14 | s02-size-report.md · s19-resource-ledger.md (component evidence); system/acceptance.md SA-11 (complete-service qualification pending) | — |
-| [SYS-T-018](system/technical.md#L209) | planned | — | system/acceptance.md SA-10 (specified, not executed) | requirements-to-architecture |
-| [SYS-T-019](system/technical.md#L221) | planned | — | system/acceptance.md SA-05, SA-11 (specified, not executed) | requirements-to-architecture |
-| [SYS-T-020](system/technical.md#L233) | planned | — | system/acceptance.md SA-06, SA-10, SA-11 (specified, not executed) | requirements-to-architecture |
-| [SYS-T-021](system/technical.md#L245) | planned | — | system/acceptance.md SA-13 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-016](system/technical.md#L185) | implemented | 2026-11-23 | test_time · test_rs485_runtime | — |
+| [SYS-T-017](system/technical.md#L199) | planned | 2026-11-14 | s02-size-report.md · s19-resource-ledger.md (component evidence); system/acceptance.md SA-11 (complete-service qualification pending) | — |
+| [SYS-T-018](system/technical.md#L211) | planned | — | system/acceptance.md SA-10 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-019](system/technical.md#L223) | planned | — | system/acceptance.md SA-05, SA-11 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-020](system/technical.md#L235) | planned | — | system/acceptance.md SA-06, SA-10, SA-11 (specified, not executed) | requirements-to-architecture |
+| [SYS-T-021](system/technical.md#L247) | planned | — | system/acceptance.md SA-13 (specified, not executed) | requirements-to-architecture |
 | [UI-F-001](webui/functional.md#L30) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-29](../plans/gpt_plan.md#L650) |
 | [UI-F-002](webui/functional.md#L42) | planned | — | [GS-39](LEGACY-REFERENCES.md#gs-39) | [GP-29](../plans/gpt_plan.md#L650) |
 | [UI-F-003](webui/functional.md#L54) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-39](../plans/gpt_plan.md#L791) |

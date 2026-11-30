@@ -1,5 +1,10 @@
 // REQ: WC-T-011, UI-T-003, SIM-T-008 — host WC simulator HTTP server
 #include <cstdio>
+#include "apps/http_access.h"
+#include "apps/scenario_jobs.h"
+#include <filesystem>
+#include <memory>
+#include <netinet/in.h>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -28,6 +33,7 @@
 #include "controllers/wc/ccu/ccu_runtime.h"
 #include "control_owner.h"
 #include "hal/host/socket.h"
+#include "hal/host/file_media.h"
 #include "shared/net/http.h"
 #include "sim/api/sim_api.h"
 #include "static_files.h"
@@ -219,6 +225,15 @@ struct StateLock {
                info.st_nlink == 1 && flock(fd, LOCK_EX | LOCK_NB) == 0;
     }
 };
+
+int commit_network_snapshot(void *ctx, const uint8_t *image, uint32_t size)
+{
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, const_cast<uint8_t *>(image), size, 1u);
+    irr_file_media_t file;
+    irr_file_media_init(&file, &media, static_cast<const char *>(ctx));
+    return irr_file_media_save(&file);
+}
 
 static bool safe_state_namespace(const std::string &snapshot, const char *profile)
 {
@@ -413,6 +428,9 @@ int main(int argc, char **argv)
     uint16_t wc_port = 8080;
     uint16_t sim_port = 8081;
     const char *bind_addr = "127.0.0.1";
+    irr::host::HttpAccess access;
+    bool allow_lan = false;
+    bool scenario_jobs_enabled = false;
     const char *fixture = nullptr;
     const char *persist = nullptr;
     const char *state_dir = nullptr;
@@ -427,7 +445,8 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--fixture") == 0 || strcmp(argv[i], "--wc-port") == 0 ||
             strcmp(argv[i], "--sim-port") == 0 || strcmp(argv[i], "--bind") == 0 ||
-            strcmp(argv[i], "--speed") == 0) execution_option = true;
+            strcmp(argv[i], "--speed") == 0 || strcmp(argv[i], "--allow-lan") == 0 ||
+            strcmp(argv[i], "--trusted-host") == 0 || strcmp(argv[i], "--scenario-jobs") == 0) execution_option = true;
         if (strcmp(argv[i], "--fixture") == 0 && i + 1 < argc) {
             fixture = argv[i + 1];
             i++;
@@ -446,6 +465,15 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
             bind_addr = argv[i + 1];
             i++;
+        } else if (strcmp(argv[i], "--allow-lan") == 0) {
+            allow_lan = true;
+        } else if (strcmp(argv[i], "--scenario-jobs") == 0) {
+            scenario_jobs_enabled = true;
+        } else if (strcmp(argv[i], "--trusted-host") == 0 && i + 1 < argc) {
+            if (!access.addHost(argv[++i])) {
+                fprintf(stderr, "sim_wc_server: invalid --trusted-host (at most eight DNS names or IPv4 addresses, no ports)\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
             char *end = nullptr;
             errno = 0;
@@ -486,6 +514,10 @@ int main(int argc, char **argv)
                    "  --ephemeral uses RAM only and creates no persistence artifacts.\n"
                    "  Other options: --wc-port 0..65535 --sim-port 0..65535 --bind ADDRESS\n"
                     "                 --speed NUMBER (0 < NUMBER <= 1000) --fixture FILE\n"
+                    "                 --allow-lan --trusted-host NAME (up to eight distinct names)\n"
+                    "                 --scenario-jobs (opt in to isolated registered fixture execution)\n"
+                    "  Non-loopback --bind requires --allow-lan. Wildcard bind also requires trusted hosts.\n"
+                    "  Trusted hosts/origin checks are not authentication; do not expose to the Internet.\n"
                     "  --control-profile FILE attaches explicitly commissioned host-model control.\n"
                     "  --provision-control explicitly provisions new control media once; never automatic.\n"
                      "  --enable-control requests qualified first-run enable; never resumes old work.\n"
@@ -500,6 +532,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (!access.configure(bind_addr, allow_lan)) {
+        fprintf(stderr, "sim_wc_server: invalid access policy: use numeric IPv4; non-loopback requires --allow-lan; wildcard requires --trusted-host\n");
+        return 1;
+    }
     if ((ephemeral && (persist != nullptr || state_dir != nullptr)) ||
         (persist != nullptr && state_dir != nullptr) ||
         (persist != nullptr && *persist == '\0') ||
@@ -570,7 +606,7 @@ int main(int argc, char **argv)
         }
         persist = state_path.c_str();
         if (!compact_control) printf("Persistent compatibility snapshots: %s\n"
-               "Snapshots occur periodically and on clean shutdown; no per-response crash durability guarantee.\n",
+               "Snapshots occur periodically and on clean shutdown; no per-response crash durability guarantee except network configuration commits.\n",
                persist);
     } else {
         printf("Ephemeral mode: RAM only; no persistence artifacts.\n");
@@ -614,6 +650,9 @@ int main(int argc, char **argv)
             printf("No existing WC snapshot at %s; starting with defaults (no state file written at startup).\n", persist);
         }
     }
+    /* The canonical namespace and both sidecar locks remain held for the callback. */
+    irr_wc_api_set_network_persistence(persist != nullptr ? commit_network_snapshot : nullptr,
+                                       persist != nullptr ? state_path.data() : nullptr, ephemeral);
     auto &runtime = *static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance());
     irr::host::ControlOwner control(runtime);
     if (control_profile != nullptr) {
@@ -675,6 +714,11 @@ int main(int argc, char **argv)
     operations.budget = operation_budget;
     operations.abort = operation_abort;
     operations.identity = operation_identity;
+    operations.history = [](void *ctx, uint16_t offset, const uint8_t *generation,
+                            irr_operation_page_t *out) {
+        if (!out) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+        return static_cast<irr::wc::CcuRuntime *>(ctx)->operationHistory(offset, generation, *out);
+    };
     if (!irr_wc_operation_set_source(&operations)) return 1;
     irr_wc_control_run_source_t control_runs = {};
     control_runs.ctx = &runtime;
@@ -718,6 +762,37 @@ int main(int argc, char **argv)
         irr_socket_close(wc_lfd);
         irr_socket_close(sim_lfd);
         return 1;
+    }
+    const auto bound_port = [](int fd, uint16_t &port) {
+        sockaddr_in address{}; socklen_t length = sizeof(address);
+        if (getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length) != 0 ||
+            address.sin_family != AF_INET) return false;
+        port = ntohs(address.sin_port);
+        return port != 0;
+    };
+    if (!bound_port(wc_lfd, wc_port) || !bound_port(sim_lfd, sim_port)) {
+        irr_socket_close(wc_lfd); irr_socket_close(sim_lfd); return 1;
+    }
+    irr::host::HttpAccess::Context wc_access{&access, wc_port}, sim_access{&access, sim_port};
+    std::unique_ptr<irr::host::ScenarioJobs> scenarios;
+    if (scenario_jobs_enabled) {
+        std::error_code runner_error;
+        const auto executable = std::filesystem::canonical("/proc/self/exe", runner_error);
+        const auto runner = runner_error ? std::filesystem::path{} : executable.parent_path() / "irrigation-sim";
+        scenarios = std::make_unique<irr::host::ScenarioJobs>(runner.string(), IRR_SCENARIO_DIR, IRR_SCENARIO_CONFIG_DIR,
+            [](void *ctx) {
+                const auto &owner = *static_cast<irr::wc::CcuRuntime *>(ctx);
+                irr_ccu_readiness_t s{};
+                if (!owner.readinessSnapshot(irr_sim_api_now_us(), 0, s)) return false;
+                const auto &store = owner.operationStore();
+                const bool configured = store.journal.media || irr_operation_store_identity_valid(&store.expected_identity);
+                const bool recovery = configured && s.recovery_required;
+                // Closed/disarmed owners are intentionally inhibited. That is not
+                // active work or recovery, and this job never touches their world.
+                return !s.run_owned && !s.busy && !s.recovery_commands_pending && !recovery;
+            }, &runtime, irr::host::ScenarioJobs::Limits{});
+        const auto scenario_source = scenarios->source();
+        if (!irr_sim_api_set_scenario_source(&scenario_source)) return 1;
     }
     printf("WC UI + API listening on http://%s:%u\n", bind_addr, (unsigned)wc_port);
     printf("Simulator UI + API listening on http://%s:%u\n", bind_addr,
@@ -797,9 +872,10 @@ int main(int argc, char **argv)
             if (client.complete()) {
                 irr_http_stream_t stream{&client, HttpClient::read, HttpClient::write};
                 irr_http_request_t req;
-                (void)irr_http_serve_ex(&stream, &req,
+                (void)irr_http_serve_guarded(&stream, &req,
                     client.wc ? wc_routes : sim_routes, client.wc ? wc_count : sim_count,
-                    client.wc ? handle_static_webui : handle_static_testui);
+                    client.wc ? handle_static_webui : handle_static_testui,
+                    irr::host::HttpAccess::guard, client.wc ? &wc_access : &sim_access);
                 if (client.overflow) client.reject(500);
                 else {
                     client.responding = true;
@@ -825,6 +901,7 @@ int main(int argc, char **argv)
             }
             slot->start(cfd, listener == wc_lfd);
         }
+        if (scenarios) scenarios->tick();
         const auto tick_now = ServiceClock::now();
         for (unsigned ticks = 0; ticks < kMaxCatchupTicks && next_tick <= tick_now && !g_stop; ++ticks) {
             irr_sim_api_tick();
@@ -841,6 +918,7 @@ int main(int argc, char **argv)
                 using Result = irr::wc::CcuRuntime::CleanRunResult;
                 const Result result = runtime.openCleanRun(false, irr_sim_api_now_us());
                 if (result == Result::Ok) {
+                    if (scenarios) scenarios->tick(); // The newly opened owner takes priority.
                     auto_clean_pending = false;
                     printf("Qualified clean checkpoint opened a new control run for future work.\n");
                 } else if (result != Result::MissingSession && result != Result::StaleSession &&

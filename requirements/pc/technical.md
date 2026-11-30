@@ -42,12 +42,14 @@ The PC shall alternate healthy pumps to balance measured runtime, persist starts
 
 The PC shall enforce its protection lattice (wet, pressure disagreement, blockage, empty tank, leak, stuck valve, invalid sensor, pump exhausted, isolation unavailable) and meter dose from pulses while preserving terminal dose and a lifetime meter.
 
+Delivery intent shall be positive known volume. Saturated/unknown dose conversion or pulse-accumulator precision loss shall not be valid finite evidence or trustworthy completion, and active loss shall stop through the protection path.
+
 - **Origin:** S10
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-23
 - **Trace:** S10
-- **Verify:** test_pc
+- **Verify:** test_pc · test_pc_node
 - **Task:** —
-- **Evidence:** test_pc
+- **Evidence:** test_pc · test_pc_node
 - **Deprecated by:** —
 
 ### PC-T-005 — Operation fencing + idempotent replay  [priority: M · status: implemented] {NEW}

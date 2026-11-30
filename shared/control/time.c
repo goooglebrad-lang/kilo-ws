@@ -9,6 +9,14 @@
 
 #include "shared/control/units.h"
 
+irr_time_us irr_time_tick_ms(irr_tick_clock_t *clock, uint32_t tick)
+{
+    uint32_t delta = tick - clock->previous_tick;
+    clock->previous_tick = tick;
+    clock->elapsed_us = irr_time_add_us(clock->elapsed_us, (int64_t)delta * 1000);
+    return clock->elapsed_us;
+}
+
 /**
  * @brief Saturating monotonic addition.
  */

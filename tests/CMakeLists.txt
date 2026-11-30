@@ -1,6 +1,11 @@
 # Register and label tests.
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME test_node_id_builder
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_node_id_builder.py"
+        "$<TARGET_FILE:node_id_builder>")
+set_tests_properties(test_node_id_builder PROPERTIES LABELS "integration" TIMEOUT 30)
 add_test(NAME test_host_persist_startup
     COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_host_persist_startup.py"
@@ -34,6 +39,16 @@ add_test(NAME test_host_control_service
         "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
         "${IRR_WEBUI_DIST_DIR}")
 set_tests_properties(test_host_control_service PROPERTIES LABELS "integration" TIMEOUT 45)
+add_test(NAME test_host_access
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_host_access.py"
+        "$<TARGET_FILE:sim_wc_server>" "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_host_access PROPERTIES LABELS "integration" TIMEOUT 45)
+add_test(NAME test_scenario_jobs_http
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_scenario_jobs.py"
+        "$<TARGET_FILE:sim_wc_server>" "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_scenario_jobs_http PROPERTIES LABELS "integration" TIMEOUT 45)
 find_program(IRR_NODE_EXECUTABLE node)
 if(IRR_NODE_EXECUTABLE)
     add_test(NAME test_browser_watering
@@ -44,6 +59,15 @@ if(IRR_NODE_EXECUTABLE)
         COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/control.node.cjs")
     set_tests_properties(test_browser_control PROPERTIES LABELS "integration" TIMEOUT 60
         ENVIRONMENT "WATERING_SERVER=$<TARGET_FILE:sim_wc_server>")
+    add_test(NAME test_browser_history
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/history.node.cjs")
+    set_tests_properties(test_browser_history PROPERTIES LABELS "integration" TIMEOUT 45)
+    add_test(NAME test_browser_scenarios
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/scenario_jobs.node.cjs")
+    set_tests_properties(test_browser_scenarios PROPERTIES LABELS "integration" TIMEOUT 45)
+    add_test(NAME test_browser_network
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/network.node.cjs")
+    set_tests_properties(test_browser_network PROPERTIES LABELS "integration" TIMEOUT 45)
 endif()
 
 # A C unit test executable links the shared C library and Unity only; it never
@@ -197,6 +221,13 @@ irr_add_unit_test(test_clock_authority unit/test_clock_authority.c)
 irr_add_unit_test(test_clock_store unit/test_clock_store.c)
 irr_add_unit_test(test_journal unit/test_journal.c)
 irr_add_unit_test(test_operation_store unit/test_operation_store.c)
+irr_add_unit_test(test_operation_query unit/test_operation_query.c)
+add_executable(test_http_access unit/test_http_access.cpp)
+target_link_libraries(test_http_access PRIVATE unity irr_host_access)
+irr_set_project_warnings(test_http_access)
+irr_maybe_warnings_as_errors(test_http_access)
+add_test(NAME test_http_access COMMAND test_http_access)
+set_tests_properties(test_http_access PROPERTIES LABELS "unit")
 irr_add_unit_test(test_standalone unit/test_standalone.c)
 irr_add_unit_test(test_maintenance unit/test_maintenance.c)
 irr_add_unit_test(test_calibration unit/test_calibration.c)
@@ -205,11 +236,28 @@ irr_add_unit_test(test_provisioning unit/test_provisioning.c)
 irr_add_host_unit_test(test_engine unit/test_engine.c)
 irr_add_cpp_unit_test(test_config unit/test_config.cpp)
 irr_add_cpp_unit_test(test_config_apply unit/test_config_apply.cpp)
+irr_add_cpp_unit_test(test_sim_bus_fence unit/test_sim_bus_fence.cpp)
+target_sources(test_sim_bus_fence PRIVATE helpers/shared_owner_fixture.cpp)
+target_link_libraries(test_sim_bus_fence PRIVATE irr_wc_api)
+set_tests_properties(test_sim_bus_fence PROPERTIES TIMEOUT 15)
 target_link_libraries(test_config_apply PRIVATE irr_sim_api)
 irr_add_unit_test(test_wc_config_faults unit/test_wc_config_faults.c)
 target_link_libraries(test_wc_config_faults PRIVATE irr_wc_api)
 set_target_properties(test_wc_config_faults PROPERTIES LINKER_LANGUAGE CXX)
 irr_add_cpp_unit_test(test_scenario unit/test_scenario.cpp)
+irr_add_cpp_unit_test(test_scenario_catalog unit/test_scenario_catalog.cpp)
+target_compile_definitions(test_scenario_catalog PRIVATE
+    IRR_TEST_CONFIG_DIR="${CMAKE_SOURCE_DIR}/configs"
+    IRR_TEST_SCENARIO_DIR="${CMAKE_SOURCE_DIR}/scenarios")
+irr_maybe_warnings_as_errors(test_scenario_catalog)
+irr_add_cpp_unit_test(test_scenario_jobs unit/test_scenario_jobs.cpp)
+target_link_libraries(test_scenario_jobs PRIVATE irr_scenario_jobs)
+add_dependencies(test_scenario_jobs irrigation-sim)
+target_compile_definitions(test_scenario_jobs PRIVATE
+    IRR_TEST_RUNNER="$<TARGET_FILE:irrigation-sim>"
+    IRR_TEST_CONFIG_DIR="${CMAKE_SOURCE_DIR}/configs")
+irr_maybe_warnings_as_errors(test_scenario_jobs)
+set_tests_properties(test_scenario_jobs PROPERTIES TIMEOUT 20)
 irr_add_cpp_unit_test(test_physics unit/test_physics.cpp)
 irr_add_cpp_unit_test(test_telemetry unit/test_telemetry.cpp)
 irr_add_cpp_unit_test(test_simui_topology unit/test_simui_topology.cpp)
@@ -222,8 +270,11 @@ irr_add_controller_c_unit_test(test_pc_node unit/test_pc_node.c irr_pc)
 irr_add_controller_c_unit_test(test_vc unit/test_vc.c irr_vc)
 irr_add_controller_c_unit_test(test_node_runtime unit/test_node_runtime.c irr_vc)
 irr_add_controller_c_unit_test(test_wc_bus_adapter unit/test_wc_bus_adapter.c irr_wc_ccu)
+irr_add_controller_c_unit_test(test_master_safety unit/test_master_safety.c irr_wc_ccu)
+set_tests_properties(test_master_safety PROPERTIES TIMEOUT 10)
 target_link_libraries(test_node_runtime PRIVATE irr_pc)
 irr_add_controller_c_unit_test(test_rs485_runtime unit/test_rs485_runtime.c irr_vc)
+target_link_libraries(test_rs485_runtime PRIVATE irr_pc)
 
 # UART byte-link over the driver seam (links the HAL uart lib directly).
 add_executable(test_uart_byte_link unit/test_uart_byte_link.c)
@@ -355,6 +406,7 @@ function(irr_add_concurrent_test name source)
 endfunction()
 
 irr_add_concurrent_test(test_concurrent integration/test_concurrent.c)
+set_tests_properties(test_concurrent PROPERTIES TIMEOUT 15)
 irr_add_concurrent_test(test_wc_sim_bridge integration/test_wc_sim_bridge.c)
 foreach(target test_config_apply test_wc_sim_bridge test_moisture_dose test_dose_cycle)
     target_sources(${target} PRIVATE helpers/shared_owner_fixture.cpp)

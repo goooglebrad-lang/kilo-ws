@@ -508,7 +508,7 @@ static void test_shared_projection_is_pure_and_conservative(void)
     TEST_ASSERT_TRUE(irr_wc_control_run_project(body, sizeof(body), &length));
     TEST_ASSERT_EQUAL_size_t(strlen(body), length);
     TEST_ASSERT_NOT_NULL(strstr(body, "\"phase\":\"open\""));
-    TEST_ASSERT_NOT_NULL(strstr(body, "\"state\":\"inhibited\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"state\":\"eligibility_unknown\""));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"admission_eligible\":false"));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"readiness_scope\":\"global\""));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"selected_zone\":null"));

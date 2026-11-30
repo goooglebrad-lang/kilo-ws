@@ -14,6 +14,11 @@
  * the callback's response back on the same session/sequence when the wire is
  * idle. The runtime is transport-agnostic and controller-agnostic: it never
  * references UART, a specific controller core, or an OS.
+ * Only master-origin request types with nonzero session/sequence reach apply.
+ * HELLO and STOP_ALL alone may be broadcast; broadcast STOP_ALL never queues an
+ * ACK (avoiding simultaneous protective replies). All other requests must be
+ * unicast to this non-master node. This envelope is not authentication or a
+ * boot/session establishment protocol; controller operation guards still apply.
  *
  * The caller owns time and the core: each beat it calls irr_node_tick() and
  * then advances its core (e.g. irr_vc_step) with freshly sampled inputs.
@@ -85,9 +90,9 @@ typedef struct irr_node {
 
     uint32_t rx_frames;          /**< Addressed frames decoded, including refused. */
     uint32_t rx_errors;          /**< Bad payloads or invalid RX read counts. */
-    uint32_t rx_rejected;        /**< Decoded requests refused while pending. */
+    uint32_t rx_rejected;        /**< Decoded frames refused by ingress or TX capacity. */
     uint32_t protective_unacknowledged; /**< Protective callbacks invoked while
-        pending, without ACK capacity; not proof of core acceptance/completion. */
+        pending or broadcast STOP_ALL, without ACK; not core acceptance/completion. */
     uint32_t tx_frames;          /**< Responses fully accepted, not wire completion. */
     uint32_t tx_errors;          /**< Packing failures or invalid TX counts. */
 } irr_node_t;

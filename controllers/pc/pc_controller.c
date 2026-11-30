@@ -181,7 +181,10 @@ bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
 {
     uint64_t pulses_needed;
 
-    if (order == NULL || pc->cfg.ul_per_pulse == 0u) {
+    if (order == NULL || pc->cfg.ul_per_pulse == 0u ||
+        order->volume_ul == 0u ||
+        order->volume_ul == IRR_OPERATION_VOLUME_UNKNOWN ||
+        now_us < 0 || now_us == IRR_TIME_NEVER) {
         return false;
     }
 
@@ -207,8 +210,11 @@ bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
         /* A replayed START of the active operation is idempotent: accept it
          * without resetting the meter or the permit/expiry. */
         if (operation_id != IRR_OPERATION_ID_NONE &&
-            operation_id == pc->active_operation_id) {
-            return true;
+             operation_id == pc->active_operation_id) {
+            return order->valve_index == pc->order.valve_index &&
+                order->volume_ul == pc->order.volume_ul &&
+                order->deadline == pc->order.deadline &&
+                order->permit_expiry == pc->initial_permit_expiry;
         }
         return false; /* a different (or unknown) active order is rejected */
     }
@@ -249,6 +255,9 @@ bool irr_pc_start_op(irr_pc_t *pc, const irr_pc_order_t *order,
     }
 
     pc->order = *order;
+    pc->start_received_us = now_us;
+    pc->initial_permit_expiry = order->permit_expiry;
+    pc->last_renewal_duration_us = 0;
     pc->order_active = true;
     pc->active_operation_id = operation_id;
     pc->last_operation_id = operation_id;
@@ -294,7 +303,8 @@ bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
     if (operation_id != pc->active_operation_id) {
         return false; /* stale/mismatched renewal; never touch this permit */
     }
-    if (duration_us <= 0) {
+    if (duration_us <= 0 || renewal_seq == 0 ||
+        now_us < 0 || now_us == IRR_TIME_NEVER) {
         return false;
     }
     if (now_us >= pc->order.permit_expiry) {
@@ -306,11 +316,10 @@ bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
      * when that sequence first arrived. An older sequence is stale and cannot
      * extend the permit. */
     if (pc->renewal_seq_seen) {
-        int32_t delta = (int32_t)(renewal_seq - pc->last_renewal_seq);
-        if (delta == 0) {
-            return true;
+        if (renewal_seq == pc->last_renewal_seq) {
+            return duration_us == pc->last_renewal_duration_us;
         }
-        if (delta < 0) {
+        if (renewal_seq < pc->last_renewal_seq) {
             return false;
         }
     }
@@ -330,6 +339,7 @@ bool irr_pc_renew_op(irr_pc_t *pc, irr_operation_id_t operation_id,
         pc->order.permit_expiry = bounded_expiry;
     }
     pc->last_renewal_seq = renewal_seq;
+    pc->last_renewal_duration_us = duration_us;
     pc->renewal_seq_seen = true;
     return true;
 }
@@ -349,10 +359,22 @@ bool irr_pc_renew(irr_pc_t *pc, irr_time_us duration_us, irr_time_us now_us)
  * @brief Operation-scoped terminal stop.
  */
 bool irr_pc_stop_op(irr_pc_t *pc, irr_operation_id_t operation_id,
-                    irr_time_us now_us)
+                     irr_time_us now_us)
 {
-    if (!pc->order_active || operation_id != pc->active_operation_id) {
-        return false; /* stale STOP cannot disturb a newer/absent operation */
+    if (operation_id == IRR_OPERATION_ID_NONE) return false;
+    if (!pc->order_active) {
+        if ((pc->state != IRR_PC_STATE_IDLE && pc->state != IRR_PC_STATE_OFF) ||
+            pc->fault != IRR_PC_FAULT_NONE || pc->hazard_latched ||
+            pc->resource_locked || pc->needs_manual_intervention ||
+            now_us < 0 || now_us == IRR_TIME_NEVER ||
+            operation_id < pc->last_operation_id) return false;
+        /* STOP may precede START on the wire. Retain only the cancellation
+         * fence, not an active identity or invented no-flow/dose evidence. */
+        pc->last_operation_id = operation_id;
+        return true;
+    }
+    if (operation_id != pc->active_operation_id) {
+        return false; /* stale/future STOP cannot disturb a live operation */
     }
     irr_pc_stop(pc, now_us);
     return true;
@@ -483,6 +505,9 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
     /* Meter pulses. Credit only fresh, sensor-healthy deltas. */
     if (in->flow_sensor_ok && in->flow_pulses >= pc->flow_pulses_prev) {
         uint64_t delta = in->flow_pulses - pc->flow_pulses_prev;
+        if (delta > UINT64_MAX - pc->lifetime_pulses) {
+            pc->lifetime_pulses_overflow = true;
+        }
         pc->lifetime_pulses = u64_sat_add(pc->lifetime_pulses, delta);
     }
     pc->flow_pulses_prev = in->flow_pulses;
@@ -498,7 +523,20 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
         out->dose_ul = u64_mul_u32(out->dose_pulses, pc->cfg.ul_per_pulse);
     }
 
+    /* Saturation is not measured volume. Once the pulse accumulator loses
+     * precision, later orders cannot recover metering merely by re-basing it. */
+    if (pc->order_active &&
+        (pc->lifetime_pulses_overflow ||
+         out->dose_ul == IRR_OPERATION_VOLUME_UNKNOWN)) {
+        pc->flow_validity = IRR_VALIDITY_INVALID;
+        pc->dose_complete = false;
+    }
+
     fault = evaluate_protections(pc, in);
+    if (fault == IRR_PC_FAULT_NONE && pc->order_active &&
+        pc->flow_validity == IRR_VALIDITY_INVALID) {
+        fault = IRR_PC_FAULT_SENSOR;
+    }
 
     /* Verified pump failure: one reserve attempt, never on a flow/pressure
      * symptom (SC28, SC29, SC61, SC65). */
@@ -648,7 +686,10 @@ void irr_pc_step(irr_pc_t *pc, const irr_pc_inputs_t *in, irr_pc_outputs_t *out)
                 pc->stop_verified = true;
                 /* COMPLETE only when the metered target was reached (§5.5);
                  * a manual stop before target leaves dose_complete false. */
-                pc->dose_complete = (out->dose_ul >= pc->order.volume_ul);
+                pc->dose_complete =
+                    pc->flow_validity == IRR_VALIDITY_VALID &&
+                    out->dose_ul != IRR_OPERATION_VOLUME_UNKNOWN &&
+                    out->dose_ul >= pc->order.volume_ul;
                 pc->order_active = false;
             }
         }
@@ -703,6 +744,11 @@ irr_validity_t irr_pc_measured_dose(const irr_pc_t *pc, uint64_t *dose_ul)
         validity = IRR_VALIDITY_UNKNOWN;
     }
 
+    if ((pc->order_active || pc->dose_latched) &&
+        (dose == IRR_OPERATION_VOLUME_UNKNOWN ||
+         (pc->order_active && pc->lifetime_pulses_overflow))) {
+        validity = IRR_VALIDITY_INVALID;
+    }
     if (validity != IRR_VALIDITY_VALID) {
         dose = IRR_OPERATION_VOLUME_UNKNOWN;
     }

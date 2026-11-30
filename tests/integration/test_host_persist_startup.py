@@ -1,7 +1,10 @@
-"""SYS-T-009 host launch slice, not per-response durability qualification."""
+"""SYS-T-009 host launch and network-only per-response crash durability."""
 
 from contextlib import contextmanager
+import http.client
+import json
 import selectors
+import re
 import socket
 import subprocess
 import sys
@@ -49,7 +52,10 @@ def running(server, directory, *args):
                 chunk = process.stdout.read1(8192)
                 assert chunk, f"startup failed: {process.stderr.read()!r}"
                 output += chunk
-        # Use the preselected port, never the displayed port-zero value.
+        # Port zero is assigned by the OS; the server publishes the bound port.
+        match = re.search(rb"WC UI \+ API listening on http://[^:]+:(\d+)", output)
+        assert match, output
+        wc_port = int(match[1])
         with socket.create_connection(("127.0.0.1", wc_port), timeout=2) as client:
             client.sendall(b"GET / HTTP/1.0\r\n\r\n")
             assert client.recv(128).startswith(b"HTTP/1."), "host not serving"
@@ -67,6 +73,65 @@ def rejected(server, directory, args, message=None):
     assert "listening on" not in result.stdout, args
     if message:
         assert message in result.stderr, (args, result.stderr)
+
+
+def network_request(output, body=None, kill_after_success=None):
+    port = int(re.search(r"WC UI \+ API listening on http://[^:]+:(\d+)", output)[1])
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        connection.request("GET" if body is None else "POST", "/api/v1/config/network",
+                           body=None if body is None else json.dumps(body),
+                           headers={} if body is None else {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        raw = response.read()
+        # No sleep, poll, GET, clean shutdown or assertion between 200 and SIGKILL.
+        if response.status == 200 and kill_after_success is not None:
+            kill_after_success.kill()
+        return response.status, json.loads(raw), raw
+    finally:
+        connection.close()
+
+
+def network_crash_durability(server, root):
+    directory = root / "network-crash"
+    args = ("--state-dir", str(directory))
+    snapshot = directory / "wc_state.json"
+    for revision, body in enumerate((
+        {"ssid": "original", "passphrase": "old-crash-secret"},
+        {"ssid": "replacement", "passphrase": "new-crash-secret"},
+        {"ssid": "renamed"},  # Omission must retain the replacement secret.
+        {"ssid": "cleared", "passphrase": ""},
+    )):
+        with running(server, root, *args) as (process, output):
+            code, current, _ = network_request(output)
+            assert code == 200 and current["revision"] == revision, current
+            assert current["persistence_scope"] == "host_snapshot", current
+            assert current["write_fenced"] is False, current
+            if revision:
+                before = snapshot.read_bytes()
+                code, stale, _ = network_request(output, {
+                    "ssid": "stale-secret-clear", "passphrase": "", "expected_revision": revision - 1,
+                })
+                assert code == 409 and stale["error"] == "stale_revision", stale
+                assert snapshot.read_bytes() == before, "stale clear changed snapshot"
+                assert current["passphrase_set"] is True, current
+            code, committed, raw = network_request(
+                output, {**body, "expected_revision": revision}, kill_after_success=process)
+            assert code == 200 and committed["revision"] == revision + 1, committed
+            assert committed["ssid"] == body["ssid"], committed
+            assert b"crash-secret" not in raw, "response disclosed secret"
+            process.wait(timeout=5)
+            assert process.returncode == -9, process.returncode
+        assert snapshot.is_file(), "successful POST was not persisted before SIGKILL"
+        if revision in (1, 2):
+            assert b"new-crash-secret" in snapshot.read_bytes(), "replacement secret lost"
+        if revision == 2:
+            assert b"old-crash-secret" not in snapshot.read_bytes(), "omission restored old secret"
+    with running(server, root, *args) as (_, output):
+        code, current, raw = network_request(output)
+        assert code == 200 and current["revision"] == 4, current
+        assert current["ssid"] == "cleared" and current["passphrase_set"] is False, current
+        assert b"crash-secret" not in raw
 
 
 def main():
@@ -99,6 +164,9 @@ def main():
         ephemeral_dir.mkdir()
         with running(server, ephemeral_dir, "--ephemeral", "--speed", "0.5") as (_, output):
             assert "Ephemeral mode" in output
+            code, current, _ = network_request(output)
+            assert code == 200 and current["persistence_scope"] == "ephemeral", current
+            assert current["write_fenced"] is False, current
         assert not list(ephemeral_dir.iterdir()), "ephemeral mode created artifacts"
 
         default_dir = root / "default"
@@ -193,8 +261,10 @@ def main():
             assert profile.read_bytes() == b"unchanged profile"
             assert not snapshot.exists()
             assert len(list(directory.iterdir())) == 2
+        network_crash_durability(server, root)
     print(f"Host launch/namespace cases passed, including {len(invalid)} invalid CLI cases; "
           "default/explicit restore, ephemeral, isolation, lock release and corrupt-byte preservation.")
+    print("Network POST/SIGKILL/restart preserves revisions and secrets; stale clear refused.")
 
 
 if __name__ == "__main__":

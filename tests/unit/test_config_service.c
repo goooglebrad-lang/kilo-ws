@@ -493,9 +493,78 @@ static void test_checkpoint_digest_binds_qualification_and_preserves_failures(vo
     TEST_ASSERT_EQUAL_MEMORY(before, actual, sizeof(actual));
 }
 
+static void test_permanent_budget_feasibility_uses_effective_dose_not_ceiling(void)
+{
+    irr_config_zone_t z = zone();
+    z.id = 1;
+    irr_config_zone_t before = z;
+    TEST_ASSERT_TRUE(irr_config_zone_budget_feasible(&z, 100, 60, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 61, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 60, 39));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &z, sizeof(z));
+    z.basis = IRR_CONFIG_PER_ZONE;
+    z.dose_ul = 40;
+    TEST_ASSERT_TRUE(irr_config_zone_budget_feasible(&z, 100, 60, 40));
+    z.dose_ul = 41;
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 60, 40));
+    z.policy = IRR_CONFIG_OFF;
+    z.dose_ul = UINT64_MAX;
+    z.max_runtime_us = -1;
+    z.volume_limit_ul = UINT64_MAX;
+    z.recurrence.kind = IRR_RECUR_NONE;
+    TEST_ASSERT_TRUE(irr_config_zone_budget_feasible(&z, 100, 60, 40));
+}
+
+static void test_budget_feasibility_refuses_unknown_invalid_and_overflow(void)
+{
+    irr_config_zone_t z = zone();
+    z.id = 1;
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(NULL, 100, 0, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 0, 0, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, UINT64_MAX, 0, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 100, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 101, 40));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 0, 0));
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 0, UINT64_MAX));
+    z.dose_ul = 0;
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, 100, 0, 40));
+    z.dose_ul = UINT64_MAX;
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, UINT64_MAX - 1, 0, UINT64_MAX - 1));
+    z.dose_ul = UINT64_MAX / 4 + 1;
+    TEST_ASSERT_FALSE(irr_config_zone_budget_feasible(&z, UINT64_MAX - 1, 0, UINT64_MAX - 1));
+}
+
+static bool validate_commissioned_budget(void *ctx, const irr_config_zone_t *z)
+{
+    (void)ctx;
+    return irr_config_zone_budget_feasible(z, 100, 60, 40);
+}
+
+static void test_recovery_revalidates_permanent_budget_without_rewriting_media(void)
+{
+    recover();
+    irr_config_zone_t z = zone();
+    z.dose_ul = 11; /* Historical valid syntax, effective44 exceeds new cap40. */
+    create(&z);
+    uint8_t before[sizeof(bytes)];
+    memcpy(before, bytes, sizeof(bytes));
+    unsigned prior_prepares = prepares;
+    irr_config_service_init(&service, &media, 0, sizeof(bytes),
+        validate_commissioned_budget, prepare, NULL);
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID, irr_config_service_recover(&service, &staging));
+    TEST_ASSERT_FALSE(service.snapshot.ready);
+    TEST_ASSERT_FALSE(service.snapshot.valid);
+    TEST_ASSERT_FALSE(service.snapshot.armed);
+    TEST_ASSERT_EQUAL_UINT(prior_prepares, prepares);
+    TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_permanent_budget_feasibility_uses_effective_dose_not_ceiling);
+    RUN_TEST(test_budget_feasibility_refuses_unknown_invalid_and_overflow);
+    RUN_TEST(test_recovery_revalidates_permanent_budget_without_rewriting_media);
     RUN_TEST(test_checkpoint_digest_binds_qualification_and_preserves_failures);
     RUN_TEST(test_canonical_digest_ignores_order_and_unused_fields_without_io);
     RUN_TEST(test_canonical_digest_rejects_invalid_authority_without_output_change);

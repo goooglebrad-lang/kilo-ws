@@ -154,8 +154,12 @@ static void test_scenario_run(void)
                        "Content-Length: 0\r\n\r\n",
                        out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0);
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ok\":true"));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "builtin-reach"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "503"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "scenario_service_unavailable"));
+    TEST_ASSERT_NULL(strstr((char *)out, "builtin-reach"));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"ok\":true"));
+    irr_sim_scenario_source_t incomplete = {0};
+    TEST_ASSERT_FALSE(irr_sim_api_set_scenario_source(&incomplete));
 }
 
 int main(void)

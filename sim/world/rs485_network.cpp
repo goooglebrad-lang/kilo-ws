@@ -147,6 +147,7 @@ void Rs485Network::resync(const SimTopology &topo)
     irr_bus_byte_link_init(&master_link_, &master_link_ctx_, &bus_,
                            IRR_LINK_ADDR_MASTER);
     irr_master_init(&master_, &master_link_, IRR_LINK_ADDR_MASTER);
+    transport_fault_ = IRR_MASTER_TX_OK;
     bool all_pc_reset = true;
     for (PcNode &pc : pcs_) {
         if (pc.address == 0) {
@@ -581,6 +582,7 @@ bool Rs485Network::exchange(irr_node_t &node, uint8_t address,
                             irr_msg_type_t response_type, int64_t now_us,
                             irr_msg_t *response, uint32_t device_id)
 {
+    if (transportFault() != IRR_MASTER_TX_OK) return false;
     const auto service_listeners = [&]() {
         for (auto &pc : pcs_) if (pc.present) irr_node_tick(&pc.node, now_us);
         for (auto &vc : vcs_) if (vc.present) irr_node_tick(&vc.node, now_us);
@@ -603,13 +605,17 @@ bool Rs485Network::exchange(irr_node_t &node, uint8_t address,
         service_listeners();
         irr_msg_t ignored{};
         (void)irr_master_receive(&master_, &ignored);
+        if (transportFault() != IRR_MASTER_TX_OK) return false;
     }
     if (!settled()) {
         retries_++;
         return false;
     }
     uint16_t session = 0, seq = 0;
-    if (!irr_master_send_msg_token(&master_, address, &request, &session, &seq)) {
+    const auto sent = irr_master_send_msg_token_status(&master_, address, &request, &session, &seq);
+    if (sent != IRR_MASTER_TX_OK) {
+        if (sent == IRR_MASTER_TX_EXHAUSTED || sent == IRR_MASTER_TX_INVALID_SESSION ||
+            sent == IRR_MASTER_TX_LINK_FAULT) transport_fault_ = sent;
         retries_++;
         return false;
     }
@@ -1072,7 +1078,7 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
     }
     std::memset(out, 0, sizeof(*out));
     out->configured = ran_;
-    out->wc_fault_rs485 = wc_fault_rs485_;
+    out->wc_fault_rs485 = wc_fault_rs485_ || transportFault() != IRR_MASTER_TX_OK;
     out->wc_fault_config_flash = wc_fault_config_flash_;
     out->wc_fault_oled = wc_fault_oled_;
     out->wc_fault_buzzer = wc_fault_buzzer_;

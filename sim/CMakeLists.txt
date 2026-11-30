@@ -33,6 +33,7 @@ irr_maybe_warnings_as_errors(irr_host)
 # C++ scenario/config harness.
 add_library(irr_sim STATIC
     scenario/config.cpp
+    scenario/catalog.cpp
     scenario/scenario.cpp
     scenario/runner.cpp
     scenario/runtime.cpp

@@ -11,8 +11,9 @@ Both browser UIs use relative URLs on their own HTTP listener. No wildcard CORS
 or `file://` mutation access is supported. POST and OPTIONS reject foreign/null
 Origin or `Sec-Fetch-Site: cross-site` with 403 before routing; a supplied Origin
 must use the listener's current plaintext `http://` scheme and exact Host
-authority (case-insensitive, including port). Trusted Host/rebinding and session
-token enforcement remain GP-26 work, not implied by this comparison.
+authority (case-insensitive, including port). The host server additionally enforces
+its configured host allowlist and actual listener port. Session-token enforcement,
+authentication and target-transport qualification remain GP-26 work.
 
 Nonempty POST bodies require `application/json` or `application/octet-stream`
 (media parameters permitted); other media types return 415. Existing bodyless
@@ -20,8 +21,36 @@ commands may omit Content-Type. Origin-less non-browser clients remain supported
 Duplicate security/framing headers, malformed/overflowed Content-Length,
 request Transfer-Encoding and truncated request targets are rejected with 400;
 body overflow returns 413. Header count/aggregate byte limits return 431. These
-transport-level rejections have plain-text reason bodies, unlike domain JSON
-errors. The request still has a 4096-byte body bound.
+framing/media rejections have plain-text reason bodies. Host-access denials return
+403 JSON with `layer:"transport"`, an explicit reason and
+`mutation_dispatched:false`. That describes this request only, never an older
+attempt's outcome. The request still has a 4096-byte body bound.
+
+The host allowlist defaults to `localhost` and `127.0.0.1`. A specific bind IP and
+up to eight explicit trusted DNS/IPv4 names can be added. Host names are bounded,
+ASCII/case-normalized and reject ports, wildcards, userinfo and ambiguous numeric
+aliases. Explicit Host ports must match the listener. Bare Host names remain a
+compatibility option only for native requests without Origin/Fetch-Metadata
+(or the actual default port 80). Forwarded-Host headers are not trusted.
+
+API reads, mutations and OPTIONS reject foreign/null/wrong-scheme origins and
+cross-site/same-site/unknown fetch-site metadata; `same-origin` and `none` are
+supported. Origin-less native clients remain supported with a trusted Host.
+Public static GET navigation may originate elsewhere, but Host policy still
+applies. The optional shared HTTP guard runs before body handling or routing;
+the host ingress still frames requests with its existing deadlines/bounds.
+This is browser containment, not authentication or Internet safety: non-browser
+clients can forge headers. No TLS/proxy trust or new watering permission is implied.
+
+Retained START metadata now persists a versioned in-flight/ambiguity marker before
+dispatch. A lost response or reload during flight remains ambiguous through later
+transport and actor refusals. Only a recognized actor rejection with no earlier
+ambiguous attempt or known admission may permit an explicit new request. Legacy rejection metadata
+is not silently trusted. Same-key retry or qualified readback must resolve the
+intent; matching authority/key/zone/revision can bind a previously lost operation
+ID, without issuing another START. Missing/mismatched evidence stays blocked.
+This neither guarantees cross-tab transactions nor adds audited reconciliation,
+automatic enable or permission to discard an unconfirmed attempt.
 
 `irr_http_sse_send` accepts explicit bounded event/data spans, returns failure
 instead of dropping oversized content, uses hexadecimal chunk lengths, and
@@ -124,6 +153,90 @@ available through the typed owner endpoints described below; unclean work never 
 Other authorities/standalone, UI approval of the conservative policy, same-ID
 rollback/high-water and real hardware qualification remain open.
 
+### Master Transport Limits
+
+The current master runtime has a finite 65,535-token fresh-sequence context.
+Sequence allocation never wraps or publishes zero; uncertain partial TX consumes
+its token. Exhaustion/zero session and malformed receive-count contracts fail
+closed. The last outstanding valid reply can complete, but subsequent work faults
+instead of reusing an old token. No API reset, automatic re-session or receiver
+deduplication guarantee is implied. Exact retransmission is a caller-owned wire
+primitive, not a fresh allocation or permission to repeat watering.
+
+Master and service polling bound one-byte read attempts and preserve partial
+parsing across budgets. These are software work bounds, not physical idle or
+stop-time qualification. Fatal producer faults revoke the run before returning
+to HTTP, even when discovered by the command produced in that same owner step.
+Loss of bus communication cannot count as terminal or hydraulic evidence.
+Qualified persistent session handover remains a deployment/long-run gate.
+
+### Recent Owner Operation History
+
+`GET /api/v1/operations/history` captures a read-only recent projection; optional
+canonical `offset=0` is equivalent. Responses contain at most four records in
+descending operation-ID order, `authority`, a 64-character lowercase hex
+`generation`, `total_projected`, `offset`, nullable `next_offset` and string
+`retained_highwater_id`. Continuations require offset and the previous generation.
+Unknown/duplicate parameters, bodies, noncanonical offsets and malformed tokens
+fail before owner access. Changed projection/identity returns 409
+`snapshot_changed`; unavailable evidence returns 503, not legacy logs or empty
+successful results.
+
+The digest covers identity and canonical projected records, not native padding
+or unrelated journal traffic. It is continuity evidence, not authentication or
+rollback protection. Fixed result slots do not enumerate every record retained
+in the journal. Responses always state `coverage: "recent_owner_projection"` and
+`complete_history: false`. Retained high-water is not complete allocation history.
+
+Records separate requested/reserved, recorded common-meter, estimated destination
+and uncertain volumes. Unknown remains null and known zero remains zero. IDs and
+quantities are exact decimal strings; records are not admission acknowledgements.
+Operation-local monotonic timestamps are not civil dates or comparable calendar
+times across cold boots. Common-meter readings are not per-plant receipts.
+
+`/budget` also publishes available owner `authority`, or null. The history screen
+requires matching provenance before showing the separate current ledger. It never
+sums recent rows into lifetime usage, calls conservative charge measured
+consumption or converts unknown inventory to zero. Changed/invalid pages discard
+old rows and require refresh; late responses cannot replace a newer view.
+Explicitly unattached legacy history remains supported, never as owner-error fallback.
+
+### Owner Policy And Service Views
+
+The owner watering editor uses the existing OFF/schedule/moisture single-recurrence
+schema and CAS upserts. Saving neither arms nor enables control. Drafts remain
+separate from acknowledged saved/effective configuration and survive refusals or
+uncertain responses. Advanced JSON is optional, not the normal workflow.
+
+`GET /api/v1/config/owner/preview?zone_id=1&expected_revision=2` requires exactly
+those two canonical parameters. It returns exact string IDs/revisions,
+`eligibility_only:true`, `permission:false`, policy, reason and nullable string
+`occurrence_utc_epoch_s` and `window_close_utc_epoch_s`. Reasons distinguish
+`occurrence_available`, `invalid_clock`, `off`, `moisture_no_scheduled_dose`,
+`pending_scan` and `no_occurrence`. The owner clock/offset and claim/watermark-aware
+scheduler govern preview; no unsaved draft, claim allocation, policy mutation,
+admission promise or moisture-window-as-dose interpretation is supported.
+
+With an owner attached, `/control` and `/events` expose owner phase, authority,
+scoped reasons and eligibility completeness, not legacy mode or unconditional
+ready. `eligibility_unknown` means incomplete checks without a known blocker, not
+permission or a definitive inhibit. Existing pump/valve fields in `/control` are
+separate registered-world observations: missing source means unknown/null, not
+cached defaults; valve state is electrical-only, not mechanical/hydraulic proof.
+
+Owner `/maintenance` is read-only and uses the same budget/profile callback as
+`/budget`, preserving exact ledger inventory, reserve and uncertainty. Missing
+facts remain unavailable/null; legacy maintenance inventory and LEVEL measurements
+are never substituted. Wet-job capabilities are false; direct wet mutations remain
+refused. Owner browser views hide unsupported raw mode/actuator and wet-job actions.
+Unattached legacy views retain their previous behavior.
+
+The control screen exposes deliberate existing clean-close/open decisions with an
+explicit restart-enable choice. CLOSE is not an emergency STOP. A lost response
+requires readback before another deliberate request; enable is never automatically
+replayed on reconnect. Revoked/interrupted runs remain blocked. ABORT and watering's
+scoped STOP remain independently accessible.
+
 ### Current Validity And Readiness
 
 `GET /api/v1/status` reads the attached owner's current clock snapshot. The
@@ -175,6 +288,62 @@ torn responses remain unacknowledged even if the command reached the node.
 STOP_ALL is an explicit protective command, not a wildcard ordinary CLOSE/STOP.
 It never enables control or clears faults. Protective stops can execute while a
 previous response is backpressured, without overwriting or fabricating an ACK.
+
+Node ingress requires master source address and nonzero session/sequence for
+every request, including protective commands. Response-direction messages are
+never applied as commands. Only HELLO discovery and explicit STOP_ALL may be
+broadcast; OPEN, START, RENEW, scoped CLOSE/STOP, status and address assignment
+must be unicast to a nonmaster node. Broadcast STOP_ALL applies without creating
+a response (avoiding simultaneous protective ACKs) and cannot overwrite an older
+pending response, including when TX is faulted. This is structural protocol
+validation, not authentication, session freshness or collision-safe discovery.
+
+A safe idle/OFF PC retains an identified scoped STOP as a volatile cancellation
+high-water mark even before START arrives. The same/older ID cannot subsequently
+start; a distinct newer ID can still be admitted by normal safety gates. An idle
+STOP changes no active identity, outputs, fault, measurement or completion/stop
+evidence. It does not clear uncertain STOPPED/FAULT/locked state. A mismatched
+STOP never disturbs an active operation or fences an unrelated future ID. An
+APPLIED cancellation means fenced, not physically stopped or successfully dosed.
+The fence survives local reset, not a reboot or loss of RAM.
+
+PC START retries with the same active ID must match original outlet, volume,
+deadline and initial permit. The wire adapter compares relative durations against
+the original receipt time, not the retry time or a later renewed permit. Exact
+retries change no meter/deadline/permit; changed valid parameters return CONFLICT.
+Renewal sequence zero is INVALID; sequences are monotonically increasing without
+wrap. Same-sequence renewal requires its original duration even if both durations
+would clamp to the same deadline. Exact duplicates retain the accepted expiry;
+they never reactivate expired, stopped or faulted work. A sequence at UINT32_MAX
+cannot obtain another fresh renewal, including through the convenience helper.
+No wire payload changed and no historical node-result cache is implied.
+
+PC requested volume must be positive and finite: zero and
+`IRR_OPERATION_VOLUME_UNKNOWN` (`UINT64_MAX`) are INVALID at the wire boundary
+and refused without mutation in the core, even with a zero minimum-pulse guard.
+Saturated pulse-to-volume conversion is not finite evidence. During an operation
+it invalidates metering, suppresses completion and takes the existing sensor-fault
+stop path. Pulse-accumulator precision loss remains sticky across local reset;
+re-basing a new dose cannot reconstruct lost counts. Getter/status validity cannot
+be VALID with the unknown-volume sentinel. A saturated lifetime *volume* alone
+does not invalidate an exactly representable relative dose.
+
+PC/VC task clocks extend unsigned 32-bit, 1 ms tick deltas before converting to
+saturating monotonic microseconds. Leases, deadlines and startup transitions keep
+their elapsed-time meaning across tick rollover. The adapter is single-task owned,
+starts at zero and must be sampled at least once per complete 32-bit tick period;
+it does not recover multiple unobserved wraps, prove task liveness, persist time
+across reboot, or qualify actual oscillator/stop latency. Firmware compilation
+checks tick width and rate rather than silently assuming them.
+
+Identity records retain their existing 16-byte format and CRC, but validation also
+requires role VC=0/PC=1 and unicast address 1..254. PC/VC firmware adopts only its
+expected role; invalid records retain the compile-time fallback. Invalid stores
+return before erasing media. Reserved SET_ADDRESS 0/255 never mutates or rebinds
+the receiver. The host builder validates roles, full-width numeric arguments,
+duplicates, image capacity and offset alignment before opening an image; malformed
+values cannot become valid through narrowing. This is semantic integrity, not
+fleet-unique provisioning, authenticated assignment or durable session authority.
 
 VC status separates operation ID, electrical state, fault and active lease from
 mechanical-position validity. Commanded/energized state alone never proves valve
@@ -310,12 +479,27 @@ the path).
   line network type (`0=line`, `1=trunk`, `2=pyramid`); unknown ids/types `404`.
   `GET /config/zones` reports each line's `network_type` and each irrigation
   zone's `network_type`.
-- `GET /api/v1/config/network` → `{"ssid","passphrase_set","state","status",
-  "url","system_fault"}`. `POST` accepts `{"ssid","passphrase"}` (SSID 1..32,
-  passphrase empty or 8..64). Omitting `passphrase` preserves the saved secret;
-  an explicit empty string clears it. Duplicate SSID/passphrase keys are invalid.
-  Credentials persist in the durable NET region and
-  the passphrase is never returned. Invalid input `400`.
+- `GET /api/v1/config/network` exposes `revision` from the dedicated network
+  commit counter alongside `ssid`, `passphrase_set`, state/status and URL. POST
+  requires `{"ssid":"...","expected_revision":0}` and optionally `passphrase`
+  (SSID 1..32, passphrase empty or 8..64). Revision is an exact JSON integer;
+  the persisted counter is bounded to 32 bits, independently of zone revisions.
+  Missing/duplicate/unknown fields, malformed encoding or trailing input are 400.
+  A stale revision is 409 before writes/publication. Omitted passphrase preserves
+  the saved secret; explicit empty clears it only with matching CAS. The secret
+  is never returned. UI concurrent submission is blocked; stale/uncertain results
+  require explicit readback, never automatic rebasing or POST replay.
+  Readback also exposes `persistence_scope` (`host_snapshot`, `ephemeral` or
+  `unconfigured`) and `write_fenced`. Persistent host success follows synchronous
+  atomic snapshot publication with file and parent-directory fsync, before RAM
+  credentials/revision are published. This path does not flush unrelated SD
+  history. Missing persistence setup rejects writes; explicit ephemeral mode is
+  nondurable. Ambiguous host commit retains old published state and fences further
+  writes AND periodic/shutdown snapshots. RAM readback, callback replacement or a
+  missing-file load cannot clear this uncertainty; actual disk reload/restart is
+  required. An uncertain failed request may still have committed: readback, never
+  blind replay. This is host network durability, not a target-storage, radio,
+  authentication, anti-rollback or general per-response durability guarantee.
 - `GET /api/v1/watering/status` also carries `plan:[{destination,vc_serial,
   recur,day_of_month}]` (the bound WateringLoop schedules; `recur=4` is
   monthly).
@@ -378,6 +562,7 @@ not target peripheral or hydraulic qualification.
 | --- | --- |
 | GET `/api/v1/config/owner` | Availability, ready/durable, current/committed/effective revision and count; not an arming action |
 | GET `/api/v1/config/owner/zones?offset=0` | At most four complete typed records; total and next offset plus revision. Follow-up pages require matching revision; no read-time seeding |
+| GET `/api/v1/config/owner/preview?zone_id=1&expected_revision=2` | Pure saved/effective-zone preview at the owner clock; stale revision 409, unknown zone 404; never admission permission |
 | POST `/api/v1/config/owner/zones` | Complete `{expected_revision, zone}` transaction; ID `"0"` requests allocation, a nonzero ID updates an existing commissioned binding |
 | POST `/api/v1/config/owner/zones/delete` | `{expected_revision, id}`; safe owner deletion only, no history-erasing reset |
 | POST `/api/v1/control/arm` | `{expected_revision}`; explicit owner enable/re-arm only after readiness/recovery checks; no blind latch clearing |
@@ -390,6 +575,17 @@ The exact schema and valid/invalid examples are exercised by
 `tests/unit/test_configuration_api.cpp`. Recurrence is an explicit object, and
 moisture policy additionally requires its complete bounded campaign parameters;
 no sensor/cap/warm-up default is inferred from legacy state.
+
+The host commissioning callback also validates permanent dose feasibility on
+mutation and recovery. `irr_config_zone_budget_feasible()` uses the effective
+per-zone dose, or checked per-plant dose times plant count. An active policy must
+fit both its commissioned rolling cap and tank capacity minus protected reserve;
+equality is allowed. The configured volume ceiling is not treated as the actual
+dose. OFF has no dose requirement. Invalid or unknown limits fail closed. This
+pure check uses neither transient inventory nor recent consumption: low current
+water remains an admission-time refusal, not a reason to reject valid settings.
+Invalid candidates are rejected before prepare/journal publication, preserving
+revision, media and effective configuration; incompatible recovery stays unready.
 
 Snapshot/readback exposes availability separately from readiness. A failed
 ambiguous append can leave an old diagnostic/current snapshot but no authoritative
@@ -430,6 +626,7 @@ retained request before checking whether a new operation can be admitted.
 | --- | --- |
 | POST `/api/v1/operations/start` | `{zone_id, expected_revision, idempotency_key}`; request the commissioned zone dose, not a legacy/global or caller-invented volume |
 | GET `/api/v1/operations?id=N` | Retained owner outcome by decimal operation ID, without admitting work |
+| GET `/api/v1/operations/history?offset=0` | At most four recent owner records; continuations require matching generation; explicit incomplete coverage, never admission or complete lifetime history |
 | GET `/api/v1/operations/authority` | Validated nonzero operation-store identity as 32 lowercase hex characters; no query; unavailable identity returns 503 |
 | POST `/api/v1/operations/stop` | `{id}`; operation-scoped stop. Accepted response says `completion: pending`; terminal/physical completion comes from later readback |
 | POST `/api/v1/operations/abort` | Strict empty object `{}` with no query; global protective abort, suspension and committed-revocation diagnostics; never automatic re-enable |
@@ -680,7 +877,67 @@ state (`open`). VC serials are unique `VC-%04d` assigned by `nextVcSerial` on
 - `POST /api/v1/control` — `{"action":"pause|resume|step|reset|speed","speed":<milli>}`
   → `{"paused":bool,"speed":<milli>}`
 - `GET /api/v1/engine` → `{"now_us":<n>,"paused":bool,"generation":<n>,"steps":<n>}`
-- `POST /api/v1/scenarios/run` → `{"ok":bool,"id":"builtin-reach"}`
+- Scenario execution is an opt-in isolated job service, described below. The
+  ignored-input `builtin-reach` substitute has been removed.
+
+### Isolated Scenario Jobs (Host Opt-In)
+
+Enable with `--scenario-jobs` (`SCENARIO_JOBS=1 ./start.sh`). The server needs the
+sibling `irrigation-sim` executable and trusted registered fixture/config assets;
+the normal build supplies them. Without opt-in, missing dependencies or valid
+registration, service access is unavailable, never a built-in or fake pass.
+These routes belong to the Simulator listener and its existing Host/Origin guards.
+
+| Route | Contract |
+| --- | --- |
+| GET `/api/v1/scenarios/catalog` | Registered exact file-stem IDs, declared YAML IDs, config IDs, digests, virtual durations, assertion counts, catalog generation and execution limits. No query/body. |
+| POST `/api/v1/scenarios/run` | Exactly `{"scenario_id":"sc001-drop-delivery-ack","catalog_generation":"<catalog digest>"}`. Explicit selection; 202 means started, not passed. |
+| GET `/api/v1/scenarios/job` | Latest retained service job, not necessarily this client's request. Optional exact `?id=<opaque job ID>`; GET never polls/reaps/advances the job. |
+| POST `/api/v1/scenarios/cancel` | Exactly `{"job_id":"<displayed ID>"}`. Active cancellation is 202 until termination/reaping; a terminal job is returned unchanged. Stale/foreign IDs cannot cancel a new job. |
+
+Only registered pinned bytes are executed; no request paths, uploads or shell
+commands. IDs are case-sensitive file stems, not declared YAML IDs or arbitrary
+filenames. The startup catalog is bounded to 128 assets, 64 KiB per scenario/config,
+128 assertions and 120,000 virtual ms. Symlinks, unsafe/duplicate identifiers and
+invalid/unsupported assets fail registration atomically. Disk edits need a new
+registration/restart; a GET is not a filesystem reload. Catalog/input digests are
+snapshot identity, not authentication or binary attestation.
+
+Wrong/missing/duplicate body fields are 400, a mismatched catalog generation or
+active-job/owner conflict is 409, an unregistered fixture or unretained job is 404,
+and unavailable/spawn capacity is 503. Starting while the live owner is owned,
+busy or recovering is refused before process creation. No configured owner means
+a model-only server, not proof of physical quiescence. If ownership later takes
+priority, only the model child is cancelled; watering is never paused/re-enabled.
+
+Jobs execute in a separate headless process and private input/report directory.
+The current wall deadline is 30 s, CPU limit 15 s, termination grace 1 s, output
+capture 64 KiB, per-regular-file size 1 MiB, descriptor limit 32 and no core dump.
+Normal address-space limit is 256 MiB; ASan explicitly omits it for shadow mapping.
+The API distinguishes requested, confirmed and unknown applied memory-limit state.
+Inherited service/media fds and ambient credentials/loader environment are removed;
+only locale and sanitizer options are retained. Linux parent-death signalling
+kills the trusted runner; normal cancellation/cleanup reaps it. Abrupt parent
+death can leave private scratch files. This is not an untrusted-code sandbox.
+
+Statuses distinguish idle/running/collecting/cancelling/passed/failed/error/cancelled/
+timed_out, with exit code, termination signal, exact fixture/catalog digests and
+opaque server-instance-scoped job ID. Only the latest job is retained; server
+restart does not recover a durable job history. A pass/fail requires complete
+matching assertion report, consistent flags/counts and matching normal exit code.
+Missing, truncated, contradictory or malformed reports are not passes.
+`progress_known:false` is explicit: no percentage is inferred. Captured bytes are
+`output_hex`, with truncation/incompleteness flags; a download is only this bounded
+record, not a full seed/trace or reproduction bundle.
+
+Every result states `scope:"isolated_headless_model"`,
+`shared_owner_coverage:false` and `physical_qualification:false`. It tests the
+registered fixture's assertions, not the live tree, user's current policy, complete
+coupled-owner behavior or installed hydraulics. No result grants control authority,
+clears recovery or qualifies a boot check. Treat fixture/report data as readable
+by permitted clients; do not register secrets. UI loss handling performs readback,
+never automatic POST replay, and keeps request refusal distinct from observed job
+state. Real browser/layout qualification remains separate from Node logic tests.
 
 ### Topology (configurable device tree) (SIM-T-002)
 

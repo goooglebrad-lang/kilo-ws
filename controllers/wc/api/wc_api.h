@@ -625,6 +625,16 @@ int irr_wc_api_persist_load(const char *path);
  */
 int irr_wc_api_persist_save(const char *path);
 
+/** Synchronous host snapshot barrier. Return zero only after durable publication.
+ * The borrowed image includes the candidate network slot, but public credentials
+ * and revision still describe the old state. Any error is treated as ambiguous.
+ * Register after loading host persistence; NULL rejects writes unless ephemeral
+ * is explicitly true. Registration cannot clear an uncertain-commit fence.
+ * This is host snapshot durability, not target durability or boot authority. */
+typedef int (*irr_wc_network_commit_fn)(void *ctx, const uint8_t *image, uint32_t size);
+void irr_wc_api_set_network_persistence(irr_wc_network_commit_fn commit, void *ctx,
+                                        bool ephemeral);
+
 /**
  * @brief Get the fixed route table for the WC HTTP service.
  *

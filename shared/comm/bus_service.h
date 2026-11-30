@@ -62,6 +62,8 @@ extern "C" {
 #define IRR_BUS_SERVICE_QUEUE_DEPTH 8u
 /** @brief Hard cap on pre-transmission send retries. */
 #define IRR_BUS_SERVICE_MAX_SEND_RETRY_LIMIT 3u
+/** Shared one-byte receive-attempt cap for one service step. */
+#define IRR_BUS_SERVICE_RX_BUDGET IRR_MASTER_RX_BUDGET
 /** @brief Maximum bounded wait (60 seconds). */
 #define IRR_BUS_SERVICE_MAX_WAIT_US 60000000
 /** @brief Default response timeout. */
@@ -115,7 +117,9 @@ typedef enum {
 /** @brief Latched bus-fault cause. */
 typedef enum {
     IRR_BUS_FAULT_NONE = 0,            /**< No fault. */
-    IRR_BUS_FAULT_TX_SETTLE_TIMEOUT = 1 /**< TX never observed settling. */
+    IRR_BUS_FAULT_TX_SETTLE_TIMEOUT = 1, /**< TX never observed settling. */
+    IRR_BUS_FAULT_TOKEN_UNAVAILABLE = 2, /**< No fresh sequence/session; no TX. */
+    IRR_BUS_FAULT_RX_CONTRACT = 3 /**< Driver reported an invalid RX count. */
 } irr_bus_fault_reason_t;
 
 /** @brief Transaction state machine states. */

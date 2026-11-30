@@ -67,6 +67,7 @@ function renderConfiguration(el, cfg) {
 
 
 function renderProvisioning(el, info) {
+  el.innerHTML = "";
   el.className = "config-card";
   const title = document.createElement("h3");
   title.textContent = t("config_wifi");
@@ -107,22 +108,61 @@ function renderProvisioning(el, info) {
   const save = document.createElement("button");
   save.type = "button";
   save.textContent = t("config_wifi_save");
+  // The durable network counter is uint32, so a JSON number is exact here.
+  let editable = !!info && Number.isInteger(info.revision)
+    && info.revision >= 0 && info.revision < 0xfffffffe;
+  let busy = false;
+  save.disabled = !editable;
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.textContent = "Reload WiFi settings (discard edits)";
+  reload.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    editable = false;
+    save.disabled = true;
+    reload.disabled = true;
+    ssid.disabled = pass.disabled = clear.disabled = true;
+    try {
+      renderProvisioning(el, await getJson("/config/network"));
+    } catch (e) {
+      warning.textContent = "Unable to reload WiFi settings. No changes were sent.";
+      busy = false;
+      reload.disabled = false;
+      report(e);
+    }
+  });
   save.addEventListener("click", async () => {
+    if (busy || !editable) return;
     if (clear.checked && pass.value) {
       warning.textContent = t("config_wifi_clear_conflict");
       return;
     }
     warning.textContent = "";
+    busy = true;
+    save.disabled = true;
+    reload.disabled = true;
+    ssid.disabled = pass.disabled = clear.disabled = true;
     try {
-      const patch = { ssid: ssid.value };
+      const patch = { ssid: ssid.value, expected_revision: info.revision };
       if (clear.checked || pass.value) patch.passphrase = pass.value;
-      await postJson("/config/network", patch);
-      await loadConfiguration();
+      const saved = await postJson("/config/network", patch);
+      renderProvisioning(el, saved);
     } catch (e) {
+      // A lost response may already have committed. Never rebase or replay edits.
+      editable = false;
+      busy = false;
+      reload.disabled = false;
+      pass.value = "";
+      clear.checked = false;
+      warning.textContent = e.status === 409
+        ? "WiFi settings changed in another editor. Reload and review before saving."
+        : "Save was not confirmed. Reload and review WiFi settings before saving again.";
       report(e);
     }
   });
   el.appendChild(save);
+  el.appendChild(reload);
 
   /* URL/QR placeholder: rendered client-side from the reported local URL. */
   const url = info && info.url ? info.url : "";

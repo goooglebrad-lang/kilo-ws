@@ -4,8 +4,12 @@
 #include "unity.h"
 
 #include <pthread.h>
+#include <netinet/in.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "controllers/wc/api/wc_api.h"
@@ -16,42 +20,54 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-#define WC_PORT 19080
-#define SIM_PORT 19081
+static uint16_t wc_port, sim_port;
+#define WC_PORT wc_port
+#define SIM_PORT sim_port
+static atomic_int server_stop;
 
 typedef struct {
     const irr_http_route_t *routes;
     size_t count;
-    uint16_t port;
+    int listener;
     void (*tick)(void);
 } server_cfg_t;
 
 static void *server_thread(void *arg)
 {
     const server_cfg_t *cfg = (const server_cfg_t *)arg;
-    int lfd = irr_socket_listen(cfg->port);
-    if (lfd < 0) {
-        return (void *)1;
-    }
-    for (;;) {
-        int cfd = irr_socket_accept(lfd);
-        if (cfd >= 0) {
-            irr_http_stream_t stream;
-            irr_socket_stream_init(&stream, cfd);
-            irr_http_request_t req;
-            (void)irr_http_serve(&stream, &req, cfg->routes, cfg->count);
-            irr_socket_close(cfd);
+    int maxfd = cfg[0].listener > cfg[1].listener ? cfg[0].listener : cfg[1].listener;
+    /* Match production: two listeners, one owner execution domain. */
+    while (!atomic_load(&server_stop)) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(cfg[0].listener, &readable);
+        FD_SET(cfg[1].listener, &readable);
+        struct timeval timeout = {0, 100000};
+        if (select(maxfd + 1, &readable, NULL, NULL, &timeout) < 0) continue;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (FD_ISSET(cfg[i].listener, &readable)) {
+                int cfd = irr_socket_accept(cfg[i].listener);
+                if (cfd >= 0) {
+                    irr_http_stream_t stream;
+                    irr_socket_stream_init(&stream, cfd);
+                    irr_http_request_t req;
+                    (void)irr_http_serve(&stream, &req, cfg[i].routes, cfg[i].count);
+                    irr_socket_close(cfd);
+                }
+            }
         }
-        if (cfg->tick != NULL) {
-            cfg->tick();
-        }
+        if (cfg[1].tick != NULL) cfg[1].tick();
     }
+    return NULL;
 }
 
 static size_t request(uint16_t port, const char *text, uint8_t *out, size_t cap)
 {
     int fd = irr_socket_connect(port);
     TEST_ASSERT_TRUE(fd >= 0);
+    struct timeval timeout = {2, 0};
+    TEST_ASSERT_EQUAL_INT(0, setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)));
+    TEST_ASSERT_EQUAL_INT(0, setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)));
     size_t tl = strlen(text);
     size_t off = 0;
     while (off < tl) {
@@ -147,6 +163,17 @@ static void test_control_vs_checkrun(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "cancelled"));
 }
 
+static int listener(uint16_t *port)
+{
+    int fd = irr_socket_listen(0);
+    struct sockaddr_in address;
+    socklen_t len = sizeof(address);
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(fd, (struct sockaddr *)&address, &len));
+    *port = ntohs(address.sin_port);
+    return fd;
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -162,16 +189,20 @@ int main(void)
     size_t sim_count = 0;
     const irr_http_route_t *sim_routes = irr_sim_api_routes(&sim_count);
 
-    server_cfg_t wc_cfg = {wc_routes, wc_count, WC_PORT, NULL};
-    server_cfg_t sim_cfg = {sim_routes, sim_count, SIM_PORT, irr_sim_api_tick};
-
-    pthread_t wc_tid, sim_tid;
-    TEST_ASSERT_EQUAL_INT(0, pthread_create(&wc_tid, NULL, server_thread, &wc_cfg));
-    TEST_ASSERT_EQUAL_INT(0, pthread_create(&sim_tid, NULL, server_thread, &sim_cfg));
-    usleep(300000);
+    server_cfg_t cfg[] = {
+        {wc_routes, wc_count, listener(&wc_port), NULL},
+        {sim_routes, sim_count, listener(&sim_port), irr_sim_api_tick}
+    };
+    pthread_t tid;
+    atomic_store(&server_stop, 0);
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&tid, NULL, server_thread, cfg));
 
     RUN_TEST(test_control_vs_checkrun);
     RUN_TEST(test_concurrent_wc_and_sim);
 
+    atomic_store(&server_stop, 1);
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(tid, NULL));
+    irr_socket_close(cfg[0].listener);
+    irr_socket_close(cfg[1].listener);
     return UNITY_END();
 }

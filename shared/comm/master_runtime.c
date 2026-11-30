@@ -70,10 +70,20 @@ static irr_master_tx_result_t master_send_with_token(
 }
 
 /** @brief Send with a freshly allocated token, reporting the outcome. */
+bool irr_master_tokens_available(const irr_master_t *m)
+{
+    return m != NULL && m->session != 0u && m->tx_seq != UINT16_MAX;
+}
+
+/** @brief Allocate a fresh nonzero sequence without wrapping. */
 irr_master_tx_result_t irr_master_send_msg_token_status(
     irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
     uint16_t *session, uint16_t *seq)
 {
+    if (!m || !m->link || !msg) return IRR_MASTER_TX_PACK_FAILED;
+    if (m->rx_contract_fault) return IRR_MASTER_TX_LINK_FAULT;
+    if (m->session == 0u) return IRR_MASTER_TX_INVALID_SESSION;
+    if (m->tx_seq == UINT16_MAX) return IRR_MASTER_TX_EXHAUSTED;
     const uint16_t token_session = m->session;
     const uint16_t token_seq = (uint16_t)(m->tx_seq + 1u);
     irr_master_tx_result_t result =
@@ -109,6 +119,10 @@ irr_master_tx_result_t irr_master_send_msg_token_exact_status(
     irr_master_t *m, irr_link_addr_t dst, const irr_msg_t *msg,
     uint16_t session, uint16_t seq)
 {
+    if (!m || !m->link || !msg) return IRR_MASTER_TX_PACK_FAILED;
+    if (m->rx_contract_fault) return IRR_MASTER_TX_LINK_FAULT;
+    if (!session || session != m->session) return IRR_MASTER_TX_INVALID_SESSION;
+    if (!seq || seq > m->tx_seq) return IRR_MASTER_TX_INVALID_TOKEN;
     return master_send_with_token(m, dst, msg, session, seq);
 }
 
@@ -172,37 +186,66 @@ bool irr_master_receive_from(irr_master_t *m, irr_msg_t *out,
 
 /** @brief Receive one message with source/session/sequence metadata. */
 bool irr_master_receive_meta(irr_master_t *m, irr_msg_t *out,
-                             irr_master_rx_meta_t *meta)
+                              irr_master_rx_meta_t *meta)
+{
+    size_t remaining_reads = IRR_MASTER_RX_BUDGET;
+    return irr_master_receive_meta_budget(m, out, meta, &remaining_reads);
+}
+
+bool irr_master_receive_meta_budget(irr_master_t *m, irr_msg_t *out,
+    irr_master_rx_meta_t *meta, size_t *remaining_reads)
 {
     bool got_byte = false;
     irr_link_frame_t f;
+    if (out != NULL) memset(out, 0, sizeof(*out));
+    if (meta != NULL) memset(meta, 0, sizeof(*meta));
+    if (!m || !m->link || !out || !remaining_reads || !*remaining_reads || m->rx_contract_fault)
+        return false;
 
-    while (m->link->rx_available(m->link->ctx) != 0u) {
+    while (*remaining_reads && m->link->rx_available(m->link->ctx) != 0u) {
         uint8_t b = 0u;
-        (void)m->link->rx_read(m->link->ctx, &b, 1u);
+        --*remaining_reads;
+        size_t received = m->link->rx_read(m->link->ctx, &b, 1u);
+        if (received != 1u) {
+            if (received == 0u) {
+                if (m->rx_read_stalls != UINT32_MAX) ++m->rx_read_stalls;
+            } else {
+                if (m->rx_read_errors != UINT32_MAX) ++m->rx_read_errors;
+                m->rx_contract_fault = true;
+                m->parser.len = 0u;
+                m->parser.idle = 0u;
+            }
+            return false;
+        }
         got_byte = true;
         if (irr_stream_parser_feed(&m->parser, b, &f) == IRR_STREAM_FRAME) {
-            m->rx_messages++;
+            if (irr_msg_unpack(f.payload, f.payload_len, out) != IRR_CODEC_OK) {
+                memset(out, 0, sizeof(*out)); return false;
+            }
+            if (m->rx_messages != UINT32_MAX) ++m->rx_messages;
             if (meta != NULL) {
                 meta->dst = f.dst;
                 meta->src = f.src;
                 meta->session = f.session;
                 meta->seq = f.seq;
             }
-            return irr_msg_unpack(f.payload, f.payload_len, out) == IRR_CODEC_OK;
+            return true;
         }
     }
 
     if (!got_byte) {
         if (irr_stream_parser_tick(&m->parser, &f) == IRR_STREAM_FRAME) {
-            m->rx_messages++;
+            if (irr_msg_unpack(f.payload, f.payload_len, out) != IRR_CODEC_OK) {
+                memset(out, 0, sizeof(*out)); return false;
+            }
+            if (m->rx_messages != UINT32_MAX) ++m->rx_messages;
             if (meta != NULL) {
                 meta->dst = f.dst;
                 meta->src = f.src;
                 meta->session = f.session;
                 meta->seq = f.seq;
             }
-            return irr_msg_unpack(f.payload, f.payload_len, out) == IRR_CODEC_OK;
+            return true;
         }
     }
 

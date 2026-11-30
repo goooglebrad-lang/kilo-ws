@@ -101,8 +101,8 @@ static bool got_expected(void)
     return false;
 }
 
-static void step_pc(uint64_t pulses, bool flow_ok, bool flowing,
-                    irr_time_us now)
+static irr_pc_outputs_t step_pc(uint64_t pulses, bool flow_ok, bool flowing,
+                                irr_time_us now)
 {
     irr_pc_inputs_t in;
     irr_pc_outputs_t out;
@@ -124,6 +124,7 @@ static void step_pc(uint64_t pulses, bool flow_ok, bool flowing,
     in.isolation_verified = true;
     in.now_us = now;
     irr_pc_step(&pc, &in, &out);
+    return out;
 }
 
 static void step_pc_wet(irr_time_us now)
@@ -401,9 +402,17 @@ static void test_pc_renew_is_operation_scoped_and_relative(void)
     (void)send_msg_frame(&renew);
     TEST_ASSERT_EQUAL_INT64(deadline, pc.order.permit_expiry);
 
-    /* A duplicate of that transaction cannot shorten the accepted expiry. */
+    /* Both requests would clamp identically; intent must still match exactly. */
+    irr_pc_t accepted = pc;
+    renew.u.pc_renew.permit_ms = 30001;
+    (void)send_msg_frame(&renew);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_CONFLICT, got.u.command_result.result);
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+
+    /* Changed duration under the same sequence conflicts, not a new grant. */
     renew.u.pc_renew.permit_ms = 1000;
     (void)send_msg_frame(&renew);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_CONFLICT, got.u.command_result.result);
     TEST_ASSERT_EQUAL_INT64(deadline, pc.order.permit_expiry);
 }
 
@@ -442,6 +451,7 @@ static void test_pc_duplicate_and_stale_renewal_fenced(void)
     /* An older sequence is stale and cannot extend or shorten the permit. */
     renew.u.pc_renew.renewal_seq = 0u;
     (void)send_msg_frame(&renew);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_INVALID, got.u.command_result.result);
     TEST_ASSERT_EQUAL_INT64(accepted, pc.order.permit_expiry);
 
     /* A genuinely fresh sequence still extends the permit. */
@@ -805,10 +815,438 @@ static void test_pc_faulted_stop_all_does_not_recover(void)
     assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
 }
 
+static void test_reordered_stop_fences_start_without_fabricating_completion(void)
+{
+    irr_msg_t msg = {0};
+    msg.type = IRR_MSG_PC_STOP;
+    msg.u.pc_stop.operation_id = 42;
+    (void)send_msg_frame(&msg);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_UINT64(42, pc.last_operation_id);
+    TEST_ASSERT_EQUAL_UINT64(0, pc.active_operation_id);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_IDLE, pc.state);
+    TEST_ASSERT_FALSE(pc.order_active);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+    irr_pc_t fenced = pc;
+    (void)send_msg_frame(&msg);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_MEMORY(&fenced, &pc, sizeof(pc));
+    msg.u.pc_stop.operation_id = 41;
+    (void)send_msg_frame(&msg);
+    assert_command_result(&got, msg.type, 41, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_EQUAL_MEMORY(&fenced, &pc, sizeof(pc));
+
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.operation_id = 42;
+    msg.u.pc_start.volume_ul = 5000;
+    msg.u.pc_start.timeout_ms = 10000;
+    msg.u.pc_start.permit_ms = 1000;
+    send_start_frame(&msg);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_EQUAL_MEMORY(&fenced, &pc, sizeof(pc));
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, now_us));
+    send_start_frame(&msg);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_CONFLICT, got.u.command_result.result);
+    msg.u.pc_start.operation_id = 43;
+    send_start_frame(&msg);
+    assert_command_result(&got, msg.type, 43, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+    irr_pc_t active = pc;
+    msg.type = IRR_MSG_PC_STOP;
+    for (uint64_t id = 42; id <= 44; id += 2) {
+        msg.u.pc_stop.operation_id = id;
+        (void)send_msg_frame(&msg);
+        assert_command_result(&got, msg.type, id, IRR_COMMAND_RESULT_CONFLICT);
+        TEST_ASSERT_EQUAL_MEMORY(&active, &pc, sizeof(pc));
+    }
+}
+
+static void test_idle_stop_fence_preserves_fault_and_uncertain_terminal(void)
+{
+    irr_pc_t before = pc;
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 0, 0));
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 42, -1));
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 42, IRR_TIME_NEVER));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    step_pc_wet(0);
+    before = pc;
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 42, 100));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    irr_pc_init(&pc, NULL);
+    TEST_ASSERT_TRUE(irr_pc_stop_op(&pc, UINT64_MAX, 0));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_OFF, pc.state);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, pc.last_operation_id);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, pc.last_operation_id);
+    irr_pc_init(&pc, NULL);
+    pc.state = IRR_PC_STATE_STOPPED;
+    before = pc;
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 42, 100));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    pc.state = IRR_PC_STATE_IDLE;
+    pc.resource_locked = true;
+    before = pc;
+    TEST_ASSERT_FALSE(irr_pc_stop_op(&pc, 42, 100));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+}
+
+static void test_wire_start_retry_requires_original_intent_even_after_renewal(void)
+{
+    irr_msg_t start = {0};
+    start.type = IRR_MSG_PC_START;
+    start.u.pc_start.operation_id = 42;
+    start.u.pc_start.valve_index = 1;
+    start.u.pc_start.volume_ul = 100000;
+    start.u.pc_start.timeout_ms = 30000;
+    start.u.pc_start.permit_ms = 5000;
+    now_us = 700000000;
+    send_start_frame(&start);
+    irr_pc_t accepted = pc;
+    for (unsigned field = 0; field < 4; ++field) {
+        irr_msg_t changed = start;
+        if (field == 0) changed.u.pc_start.valve_index++;
+        if (field == 1) changed.u.pc_start.volume_ul += 500;
+        if (field == 2) changed.u.pc_start.timeout_ms++;
+        if (field == 3) changed.u.pc_start.permit_ms++;
+        send_start_frame(&changed);
+        assert_command_result(&got, changed.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+        TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+    }
+    send_start_frame(&start);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+    irr_msg_t renew = {0};
+    renew.type = IRR_MSG_PC_RENEW;
+    renew.u.pc_renew.operation_id = 42;
+    renew.u.pc_renew.renewal_seq = 1;
+    renew.u.pc_renew.permit_ms = 20000;
+    (void)send_msg_frame(&renew);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
+    accepted = pc;
+    now_us += 6000000; /* Original permit is past, current renewed permit is not. */
+    send_start_frame(&start);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+}
+
+static void test_core_start_retry_cannot_change_absolute_order(void)
+{
+    irr_pc_order_t order = {0};
+    order.volume_ul = 100000;
+    order.deadline = 30000000;
+    order.permit_expiry = 5000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    irr_pc_t accepted = pc;
+    for (unsigned field = 0; field < 4; ++field) {
+        irr_pc_order_t changed = order;
+        if (field == 0) changed.valve_index++;
+        if (field == 1) changed.volume_ul += 500;
+        if (field == 2) changed.deadline++;
+        if (field == 3) changed.permit_expiry++;
+        TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &changed, 42, 1000));
+        TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+    }
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42, 1, 10000000, 1000));
+    accepted = pc;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 2000));
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+    order.permit_expiry = pc.order.permit_expiry;
+    TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &order, 42, 2000));
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+}
+
+static void test_wire_renewal_retry_requires_same_duration(void)
+{
+    irr_msg_t msg = {0};
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.operation_id = 42;
+    msg.u.pc_start.volume_ul = 100000;
+    msg.u.pc_start.timeout_ms = 30000;
+    msg.u.pc_start.permit_ms = 5000;
+    send_start_frame(&msg);
+    msg.type = IRR_MSG_PC_RENEW;
+    msg.u.pc_renew.operation_id = 42;
+    msg.u.pc_renew.permit_ms = 10000;
+    irr_pc_t before = pc;
+    (void)send_msg_frame(&msg);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    msg.u.pc_renew.renewal_seq = 1;
+    (void)send_msg_frame(&msg);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
+    irr_pc_t accepted = pc;
+    for (unsigned permit = 5000; permit <= 15000; permit += 10000) {
+        msg.u.pc_renew.permit_ms = permit;
+        (void)send_msg_frame(&msg);
+        assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+        TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+    }
+    msg.u.pc_renew.permit_ms = 10000;
+    (void)send_msg_frame(&msg);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+}
+
+static void test_renewal_sequences_are_nonzero_and_never_wrap(void)
+{
+    irr_pc_order_t order = {0};
+    order.volume_ul = 100000;
+    order.deadline = 30000000;
+    order.permit_expiry = 5000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    irr_pc_t accepted = pc;
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42, 0, 10000000, 1000));
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42, 1, 10000000, 1000));
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42, UINT32_MAX, 10000000, 2000));
+    accepted = pc;
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42, UINT32_MAX, 10000000, 3000));
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42, 1, 10000000, 3000));
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42, 0, 10000000, 3000));
+    TEST_ASSERT_FALSE(irr_pc_renew(&pc, 10000000, 3000));
+    TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+}
+
+static void test_duplicate_renewal_does_not_bypass_expiry_or_real_fault(void)
+{
+    irr_pc_order_t order = {0};
+    order.volume_ul = 100000;
+    order.deadline = 30000000;
+    order.permit_expiry = 5000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42, 1, 10000000, 1000));
+    const irr_time_us expiry = pc.order.permit_expiry;
+    irr_pc_t before = pc;
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42, 1, 10000000, expiry));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    step_pc_wet(expiry);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    before = pc;
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42, 1, 10000000, expiry + 1));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+}
+
+static void test_idle_cancellation_preserves_completed_meter_evidence(void)
+{
+    irr_pc_order_t order = {0};
+    order.volume_ul = 5000;
+    order.deadline = 30000000;
+    order.permit_expiry = 30000000;
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    TEST_ASSERT_TRUE(irr_pc_renew_op(&pc, 42, 1, 30000000, 1000));
+    step_pc(0, true, true, 2000000);
+    step_pc(10, true, true, 2100000);
+    step_pc(10, true, false, 4100000);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_STOPPED, pc.state);
+    TEST_ASSERT_TRUE(pc.stop_verified);
+    TEST_ASSERT_TRUE(pc.dose_complete);
+    uint64_t measured;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID, irr_pc_measured_dose(&pc, &measured));
+    TEST_ASSERT_EQUAL_UINT64(5000, measured);
+    irr_pc_t before = pc;
+    TEST_ASSERT_FALSE(irr_pc_renew_op(&pc, 42, 1, 30000000, 4110000));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 4120000));
+    before = pc;
+    before.last_operation_id = 43;
+    now_us = 4130000;
+    irr_msg_t stop = {0};
+    stop.type = IRR_MSG_PC_STOP;
+    stop.u.pc_stop.operation_id = 43;
+    (void)send_msg_frame(&stop);
+    assert_command_result(&got, stop.type, 43, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID, irr_pc_measured_dose(&pc, &measured));
+    TEST_ASSERT_EQUAL_UINT64(5000, measured);
+    TEST_ASSERT_EQUAL_UINT64(0, pc.active_operation_id);
+    TEST_ASSERT_FALSE(pc.stop_verified);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+}
+
+static void test_invalid_volume_core_and_wire_never_mutate(void)
+{
+    const uint64_t invalid_volumes[] = {0, IRR_OPERATION_VOLUME_UNKNOWN};
+    irr_pc_order_t order = {0, 5000, 30000000, 30000000};
+    pc.cfg.dose_guard_min_pulses = 0;
+    for (unsigned active = 0; active < 2; ++active) {
+        if (active) TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+        for (unsigned i = 0; i < 2; ++i) {
+            irr_pc_t before = pc;
+            irr_pc_order_t invalid = order;
+            invalid.volume_ul = invalid_volumes[i];
+            TEST_ASSERT_FALSE(irr_pc_start(&pc, &invalid, 100));
+            TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &invalid, 42, 100));
+            TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+            irr_msg_t msg = {0};
+            msg.type = IRR_MSG_PC_START;
+            msg.u.pc_start.operation_id = 42;
+            msg.u.pc_start.volume_ul = invalid_volumes[i];
+            msg.u.pc_start.timeout_ms = 30000;
+            msg.u.pc_start.permit_ms = 30000;
+            send_start_frame(&msg);
+            assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_INVALID);
+            TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+        }
+    }
+}
+
+static void test_largest_known_finite_doses_complete_and_replay(void)
+{
+    const uint32_t scales[] = {1, 2, 500, UINT32_MAX};
+    for (unsigned i = 0; i < sizeof(scales) / sizeof(scales[0]); ++i) {
+        irr_pc_init(&pc, NULL);
+        pc.cfg.ul_per_pulse = scales[i];
+        const uint64_t pulses = (UINT64_MAX - 1) / scales[i];
+        const uint64_t finite = pulses * scales[i];
+        irr_msg_t msg = {0};
+        msg.type = IRR_MSG_PC_START;
+        msg.u.pc_start.operation_id = 42;
+        msg.u.pc_start.volume_ul = finite;
+        msg.u.pc_start.timeout_ms = 30000;
+        msg.u.pc_start.permit_ms = 30000;
+        send_start_frame(&msg);
+        TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
+        irr_pc_t accepted = pc;
+        send_start_frame(&msg);
+        TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
+        const irr_time_us t0 = pc.start_received_us;
+        step_pc(0, true, true, t0 + 2000000);
+        irr_pc_outputs_t out = step_pc(pulses, true, true, t0 + 2100000);
+        TEST_ASSERT_EQUAL_UINT64(finite, out.dose_ul);
+        TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, pc.state);
+        out = step_pc(pulses, true, false, t0 + 4000000);
+        TEST_ASSERT_TRUE(out.dose_complete);
+        TEST_ASSERT_TRUE(pc.dose_complete);
+        uint64_t measured = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID, irr_pc_measured_dose(&pc, &measured));
+        TEST_ASSERT_EQUAL_UINT64(finite, measured);
+        poll_status(NULL, NULL);
+        TEST_ASSERT_EQUAL_UINT8(1, got.u.pc_status_ack.dose_complete);
+        TEST_ASSERT_EQUAL_UINT64(finite, got.u.pc_status_ack.dose_ul);
+    }
+}
+
+static void test_volume_saturation_faults_without_fake_completion(void)
+{
+    const uint32_t scales[] = {1, 3, 500};
+    for (unsigned phase = 0; phase < 3; ++phase) {
+        for (unsigned i = 0; i < sizeof(scales) / sizeof(scales[0]); ++i) {
+            irr_pc_init(&pc, NULL);
+            pc.cfg.ul_per_pulse = scales[i];
+            irr_pc_order_t order = {0, 5000, 30000000, 30000000};
+            TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+            if (phase != 0) step_pc(0, true, true, 2000000);
+            if (phase == 2) TEST_ASSERT_TRUE(irr_pc_stop_op(&pc, 42, 2100000));
+            const uint64_t pulses = UINT64_MAX / scales[i] + (i == 2 ? 1 : 0);
+            irr_pc_outputs_t out = step_pc(pulses, true, phase != 2, 4000000);
+            TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+            TEST_ASSERT_EQUAL_INT(IRR_PC_FAULT_SENSOR, pc.fault);
+            TEST_ASSERT_FALSE(pc.dose_complete);
+            TEST_ASSERT_FALSE(out.dose_complete);
+            TEST_ASSERT_FALSE(out.pump_on);
+            TEST_ASSERT_FALSE(out.valve_open);
+            TEST_ASSERT_TRUE(pc.dose_latched);
+            uint64_t measured = 0;
+            TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID, irr_pc_measured_dose(&pc, &measured));
+            TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, measured);
+            step_pc(pulses, true, false, 5000000);
+            poll_status(NULL, NULL);
+            TEST_ASSERT_EQUAL_UINT8(IRR_VALIDITY_INVALID, got.u.pc_status_ack.dose_validity);
+            TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, got.u.pc_status_ack.dose_ul);
+            TEST_ASSERT_EQUAL_UINT8(0, got.u.pc_status_ack.dose_complete);
+            order.deadline = order.permit_expiry = 60000000;
+            TEST_ASSERT_FALSE(irr_pc_start_op(&pc, &order, 43, 5000001));
+        }
+    }
+}
+
+static void test_getter_rejects_active_and_latched_sentinel_products(void)
+{
+    irr_pc_order_t order = {0, 5000, 30000000, 30000000};
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    pc.flow_validity = IRR_VALIDITY_VALID;
+    pc.lifetime_pulses = UINT64_MAX;
+    uint64_t measured = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID, irr_pc_measured_dose(&pc, &measured));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, measured);
+    pc.order_active = false;
+    pc.dose_latched = true;
+    pc.dose_pulses_latched = UINT64_MAX;
+    pc.dose_complete = true; /* Inconsistent legacy evidence is not trusted on wire. */
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID, irr_pc_measured_dose(&pc, &measured));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, measured);
+    poll_status(NULL, NULL);
+    TEST_ASSERT_EQUAL_UINT8(IRR_VALIDITY_INVALID, got.u.pc_status_ack.dose_validity);
+    TEST_ASSERT_EQUAL_UINT8(0, got.u.pc_status_ack.dose_complete);
+}
+
+static void test_pulse_accumulator_overflow_is_sticky_not_finite_completion(void)
+{
+    pc.cfg.ul_per_pulse = 1;
+    pc.lifetime_pulses = UINT64_MAX - 10;
+    irr_pc_order_t order = {0, 5, 30000000, 30000000};
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    step_pc(0, true, true, 2000000);
+    /* Saturated subtraction would report a plausible finite dose of 10. */
+    irr_pc_outputs_t out = step_pc(11, true, true, 2100000);
+    TEST_ASSERT_EQUAL_UINT64(10, out.dose_ul);
+    TEST_ASSERT_TRUE(pc.lifetime_pulses_overflow);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_FALSE(pc.dose_complete);
+    TEST_ASSERT_FALSE(out.dose_complete);
+    uint64_t measured = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID, irr_pc_measured_dose(&pc, &measured));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, measured);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 2200000));
+    TEST_ASSERT_TRUE(pc.lifetime_pulses_overflow);
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 43, 2300000));
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_INVALID, irr_pc_measured_dose(&pc, &measured));
+    out = step_pc(12, true, true, 2400000);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    TEST_ASSERT_FALSE(out.pump_on);
+    TEST_ASSERT_FALSE(out.dose_complete);
+}
+
+static void test_lifetime_volume_saturation_preserves_finite_relative_dose(void)
+{
+    pc.lifetime_pulses = UINT64_MAX - 10;
+    irr_pc_order_t order = {0, 2500, 30000000, 30000000};
+    TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, 0));
+    step_pc(0, true, true, 2000000);
+    irr_pc_outputs_t out = step_pc(5, true, true, 2100000);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, out.lifetime_ul);
+    TEST_ASSERT_EQUAL_UINT64(2500, out.dose_ul);
+    out = step_pc(5, true, false, 4000000);
+    TEST_ASSERT_TRUE(out.dose_complete);
+    TEST_ASSERT_FALSE(pc.lifetime_pulses_overflow);
+    /* A subsequent idle accumulator overflow cannot alter terminal evidence. */
+    step_pc(11, true, false, 5000000);
+    TEST_ASSERT_TRUE(pc.lifetime_pulses_overflow);
+    uint64_t measured = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_VALIDITY_VALID, irr_pc_measured_dose(&pc, &measured));
+    TEST_ASSERT_EQUAL_UINT64(2500, measured);
+    TEST_ASSERT_TRUE(pc.dose_complete);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_invalid_volume_core_and_wire_never_mutate);
+    RUN_TEST(test_largest_known_finite_doses_complete_and_replay);
+    RUN_TEST(test_volume_saturation_faults_without_fake_completion);
+    RUN_TEST(test_getter_rejects_active_and_latched_sentinel_products);
+    RUN_TEST(test_pulse_accumulator_overflow_is_sticky_not_finite_completion);
+    RUN_TEST(test_lifetime_volume_saturation_preserves_finite_relative_dose);
     RUN_TEST(test_hello_ack_role_pc);
+    RUN_TEST(test_reordered_stop_fences_start_without_fabricating_completion);
+    RUN_TEST(test_idle_stop_fence_preserves_fault_and_uncertain_terminal);
+    RUN_TEST(test_wire_start_retry_requires_original_intent_even_after_renewal);
+    RUN_TEST(test_core_start_retry_cannot_change_absolute_order);
+    RUN_TEST(test_wire_renewal_retry_requires_same_duration);
+    RUN_TEST(test_renewal_sequences_are_nonzero_and_never_wrap);
+    RUN_TEST(test_duplicate_renewal_does_not_bypass_expiry_or_real_fault);
+    RUN_TEST(test_idle_cancellation_preserves_completed_meter_evidence);
     RUN_TEST(test_wire_zero_ids_refused_without_legacy_fallback);
     RUN_TEST(test_pc_command_acceptance_refusal_and_protective_stop);
     RUN_TEST(test_pc_faulted_stop_all_does_not_recover);

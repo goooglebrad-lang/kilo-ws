@@ -118,12 +118,14 @@ bus_service shall keep one outstanding transaction with SAFETY<CONTROL<POLL prio
 
 The subsystem shall store a 16-byte node identity (serial, role, address) in flash with CRC protection and a compile-time fallback, so identity survives reboot and supports on-wire discovery.
 
+Valid records shall also have a supported role and nonreserved unicast address, and firmware shall adopt only its expected role. Reserved rebinding and malformed provisioning arguments shall be refused before mutation or narrowing; these checks do not establish fleet uniqueness or authenticated provisioning.
+
 - **Origin:** S36
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-23
 - **Trace:** S36
-- **Verify:** test_node_identity
+- **Verify:** test_node_identity · test_node_runtime · test_node_id_builder
 - **Task:** —
-- **Evidence:** test_node_identity
+- **Evidence:** test_node_identity · test_node_runtime · test_node_id_builder
 - **Deprecated by:** —
 
 ### COM-T-011 — wire_budget computation  [priority: M · status: implemented] {NEW}

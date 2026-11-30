@@ -501,9 +501,75 @@ static void test_model_session_optin_is_not_implicit_qualification(void)
     TEST_ASSERT_FALSE(runtime.commissioning().find(100)->armed);
 }
 
+static void assert_configured_dose_budget_boundary()
+{
+    CcuRuntime runtime;
+    ControlOwner owner(runtime); open(owner);
+    auto z = zone();
+    z.plant_count = 4;
+    uint64_t id = 0, revision = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 0, id, revision, 0));
+    z.id = id;
+    irr_config_snapshot_t before{};
+    TEST_ASSERT_TRUE(runtime.configurationSnapshot(before));
+    const auto media = load(directory + "/" + files[0]);
+    z.policy = IRR_CONFIG_SCHEDULE;
+    z.dose_ul = 200000;
+    z.max_runtime_us = 30000000;
+    z.volume_limit_ul = 1000000; /* A ceiling is not the actual planned dose. */
+    z.recurrence.kind = IRR_RECUR_DAILY;
+    z.recurrence.window_minutes = 1;
+    uint64_t out_id = 99, out_rev = 98;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID, runtime.upsertZoneConfiguration(z, 1, out_id, out_rev, 0));
+    z.basis = IRR_CONFIG_PER_PLANT;
+    z.dose_ul = 25001; /* Effective dose 100004, not the unscaled 25001. */
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID, runtime.upsertZoneConfiguration(z, 1, out_id, out_rev, 0));
+    TEST_ASSERT_EQUAL_UINT64(99, out_id);
+    TEST_ASSERT_EQUAL_UINT64(98, out_rev);
+    irr_config_snapshot_t after{};
+    TEST_ASSERT_TRUE(runtime.configurationSnapshot(after));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
+    TEST_ASSERT_TRUE(media == load(directory + "/" + files[0]));
+    z.dose_ul = 25000;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 1, id, revision, 0));
+    TEST_ASSERT_EQUAL_UINT64(2, revision);
+    z.basis = IRR_CONFIG_PER_ZONE;
+    z.dose_ul = 100000;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 2, id, revision, 0));
+    TEST_ASSERT_EQUAL_UINT64(3, revision);
+    irr_budget_t budget{};
+    TEST_ASSERT_TRUE(runtime.budgetSnapshot(budget));
+    TEST_ASSERT_EQUAL_UINT64(0, irr_budget_spendable(&budget));
+    assert_disarmed(runtime);
+}
+
+static void test_configured_dose_must_fit_commissioned_rolling_cap()
+{
+    auto text = profile();
+    text.replace(text.find("\"rolling_cap_ul\":\"2000000\""),
+        std::strlen("\"rolling_cap_ul\":\"2000000\""), "\"rolling_cap_ul\":\"100000\"");
+    text.replace(text.find("\"initial_inventory_ul\":\"10000000\""),
+        std::strlen("\"initial_inventory_ul\":\"10000000\""), "\"initial_inventory_ul\":\"0\"");
+    save(profile_path, text);
+    assert_configured_dose_budget_boundary();
+}
+
+static void test_configured_dose_must_fit_maximum_usable_tank()
+{
+    auto text = profile();
+    text.replace(text.find("\"capacity_ul\":\"50000000\""),
+        std::strlen("\"capacity_ul\":\"50000000\""), "\"capacity_ul\":\"1100000\"");
+    text.replace(text.find("\"initial_inventory_ul\":\"10000000\""),
+        std::strlen("\"initial_inventory_ul\":\"10000000\""), "\"initial_inventory_ul\":\"0\"");
+    save(profile_path, text);
+    assert_configured_dose_budget_boundary();
+}
+
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(test_configured_dose_must_fit_commissioned_rolling_cap);
+    RUN_TEST(test_configured_dose_must_fit_maximum_usable_tank);
     RUN_TEST(test_qualification_digest_is_canonical_not_raw_profile_text);
     RUN_TEST(test_model_session_optin_is_not_implicit_qualification);
     RUN_TEST(test_invalid_combined_observation_bound_does_not_provision_media);

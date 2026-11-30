@@ -17,7 +17,6 @@
 #include "shared/comm/message.h"
 #include "hal/host/hal_host.h"
 #include "shared/comm/json.h"
-#include "sim/scenario/runner.h"
 #include "sim/world/environment.h"
 #include "sim/world/fault.h"
 #include "sim/world/system.h"
@@ -57,6 +56,8 @@ bool g_model_session_config_allowed = false;
 
 /* Borrowed for the process lifetime. Never construct, reset or replace an owner. */
 irr::wc::CcuRuntime *g_runtime = nullptr;
+bool g_transport_fault_notified = false;
+irr_sim_scenario_source_t g_scenario_source{};
 uint64_t g_vc_renewal_operation_id = IRR_OPERATION_ID_NONE;
 uint32_t g_vc_renewal_seq = 0;
 uint64_t g_vc_open_operation_id = IRR_OPERATION_ID_NONE;
@@ -239,6 +240,16 @@ static void sample_zone_moisture(void *ctx, uint32_t vc_serial,
     if (vc_serial != 0) (void)g_network.vcMoistureTelemetry(vc_serial, now_us, out);
 }
 
+static void fence_transport_fault(int64_t now_us)
+{
+    if (g_network.transportFault() == IRR_MASTER_TX_OK) return;
+    g_runtime->recordBootCheck(IRR_CCU_BOOT_CHECK_BUS, false, now_us);
+    if (!g_transport_fault_notified) {
+        g_transport_fault_notified = true;
+        g_runtime->abortAll(now_us);
+    }
+}
+
 /** @brief Step the watering loop and apply its resulting bus commands. */
 void stepWatering(int64_t now_us)
 {
@@ -334,6 +345,7 @@ void stepWatering(int64_t now_us)
             (void)g_runtime->noteFreshSession(evidence);
         }
     }
+    fence_transport_fault(now_us);
     const irr::wc::WcCommand cmd = g_runtime->step(
         now_us, fb, sample_zone_moisture, nullptr);
     const irr::wc::DeliveryRequest &order = g_runtime->commandRequest();
@@ -396,6 +408,9 @@ void stepWatering(int64_t now_us)
     default:
         break;
     }
+    /* Dispatch can discover exhaustion after step() produced a command. Fence
+     * before another HTTP handler can reset/reconfigure the model transport. */
+    fence_transport_fault(now_us);
 }
 
 /** @brief Send a JSON writer buffer as an HTTP response. */
@@ -1599,34 +1614,25 @@ void handle_engine(const irr_http_request_t *req, irr_http_response_t *resp)
     write_json_body(resp, 200, &w);
 }
 
-/** @brief POST /scenarios/run: run the built-in reach scenario. */
-void handle_scenario_run(const irr_http_request_t *req, irr_http_response_t *resp)
-{
-    (void)req;
-    /* Built-in trivial scenario: one observation starts at 0 and is set to 5 at
-     * t=10ms; assert it reaches 5. */
-    irr::Config cfg;
-    cfg.observations["level"] = {0, "ml"};
-    irr::Scenario sc;
-    sc.id = "builtin-reach";
-    sc.duration_ms = 20;
-    sc.inputs.push_back({10, "level", 5});
-    sc.assertions.push_back({irr::AssertionKind::EVENTUALLY_WITHIN, "level",
-                             irr::CmpOp::EQ, 5, 20});
-
-    irr::RunResult result = irr::runScenario(sc, cfg);
-
-    char buf[512];
-    irr_json_writer_t w;
-    irr_json_writer_init(&w, buf, sizeof(buf));
-    irr_json_w_obj_begin(&w);
-    irr_json_w_key(&w, "ok");
-    irr_json_w_bool(&w, result.ok);
-    irr_json_w_comma(&w);
-    irr_json_w_key(&w, "id");
-    irr_json_w_string(&w, sc.id.c_str());
-    irr_json_w_obj_end(&w);
-    write_json_body(resp, 200, &w);
+static void scenario_unavailable(irr_http_response_t *response) {
+    static constexpr char body[] = "{\"error\":\"scenario_service_unavailable\"}";
+    irr_http_respond_json(response, 503, body, sizeof(body) - 1);
+}
+void handle_scenario_catalog(const irr_http_request_t *r, irr_http_response_t *s) {
+    if (g_scenario_source.catalog) g_scenario_source.catalog(g_scenario_source.ctx, r, s);
+    else scenario_unavailable(s);
+}
+void handle_scenario_run(const irr_http_request_t *r, irr_http_response_t *s) {
+    if (g_scenario_source.start) g_scenario_source.start(g_scenario_source.ctx, r, s);
+    else scenario_unavailable(s);
+}
+void handle_scenario_status(const irr_http_request_t *r, irr_http_response_t *s) {
+    if (g_scenario_source.status) g_scenario_source.status(g_scenario_source.ctx, r, s);
+    else scenario_unavailable(s);
+}
+void handle_scenario_cancel(const irr_http_request_t *r, irr_http_response_t *s) {
+    if (g_scenario_source.cancel) g_scenario_source.cancel(g_scenario_source.ctx, r, s);
+    else scenario_unavailable(s);
 }
 
 /** @brief Simulator HTTP route table. */
@@ -1637,6 +1643,9 @@ const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/control", handle_control},
     {"GET", "/api/v1/engine", handle_engine},
     {"POST", "/api/v1/scenarios/run", handle_scenario_run},
+    {"GET", "/api/v1/scenarios/catalog", handle_scenario_catalog},
+    {"GET", "/api/v1/scenarios/job", handle_scenario_status},
+    {"POST", "/api/v1/scenarios/cancel", handle_scenario_cancel},
     {"GET", "/api/v1/topology", handle_topology_get},
     {"POST", "/api/v1/topology/settings", handle_topology_settings},
     {"POST", "/api/v1/topology/wc", handle_topology_wc},
@@ -1713,6 +1722,7 @@ bool irr_sim_api_attach_runtime(void *runtime)
     if (!g_network.snapshot(&topo) || !supportedWateringTopology(topo) ||
         !ownerInventoryMatches(*owner, topo)) return false;
     g_runtime = owner;
+    g_transport_fault_notified = false;
     const bool identity_matches = owner->commissioning().count() != 0;
     /* Host-model identity evidence is the discovered serial/role/address match
      * above, not profile presence or a claim about physical MCU self-tests. */
@@ -1786,6 +1796,14 @@ const irr_http_route_t *irr_sim_api_routes(size_t *count)
 {
     *count = sizeof(g_routes) / sizeof(g_routes[0]);
     return g_routes;
+}
+
+bool irr_sim_api_set_scenario_source(const irr_sim_scenario_source_t *source)
+{
+    if (!source) { g_scenario_source = {}; return true; }
+    if (!source->ctx || !source->catalog || !source->start || !source->status || !source->cancel) return false;
+    g_scenario_source = *source;
+    return true;
 }
 
 /**

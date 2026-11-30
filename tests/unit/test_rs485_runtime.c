@@ -5,6 +5,7 @@
 
 #include "controllers/vc/vc_controller.h"
 #include "controllers/vc/vc_node.h"
+#include "controllers/pc/pc_controller.h"
 #include "shared/comm/bus_byte_link.h"
 #include "shared/comm/link.h"
 #include "shared/comm/master_runtime.h"
@@ -297,6 +298,134 @@ static void test_set_address_rebinds(void)
     drive_until(status_ack_received, 1000);
 }
 
+static void test_vc_tick_rollover_preserves_lease_and_protective_close(void)
+{
+    for (unsigned protect = 0; protect < 2; ++protect) {
+        irr_tick_clock_t clock = {0};
+        irr_vc_init(&vc[0], NULL);
+        irr_vc_boot(&vc[0], 1, 0);
+        now_us = irr_time_tick_ms(&clock, UINT32_MAX - 100);
+        const irr_time_us start = now_us;
+        TEST_ASSERT_EQUAL_INT(IRR_VC_RESULT_APPLIED,
+            irr_vc_open_op(&vc[0], 1, 42, 200000, 500000, now_us));
+        step_vc(0);
+        TEST_ASSERT_TRUE(vc_out[0].valve_open);
+        now_us = irr_time_tick_ms(&clock, UINT32_MAX);
+        step_vc(0);
+        TEST_ASSERT_TRUE(vc_out[0].valve_open);
+        now_us = irr_time_tick_ms(&clock, 0);
+        TEST_ASSERT_EQUAL_INT64(start + 101000, now_us);
+        if (protect) {
+            TEST_ASSERT_EQUAL_INT(IRR_VC_RESULT_APPLIED,
+                irr_vc_close_op(&vc[0], 1, 42, now_us));
+        } else {
+            now_us = irr_time_tick_ms(&clock, 98);
+            step_vc(0);
+            TEST_ASSERT_TRUE(vc_out[0].valve_open);
+            now_us = irr_time_tick_ms(&clock, 99);
+            TEST_ASSERT_EQUAL_INT64(start + 200000, now_us);
+        }
+        step_vc(0);
+        TEST_ASSERT_FALSE(vc_out[0].valve_open);
+        TEST_ASSERT_EQUAL_UINT64(0, vc[0].lease_expiry_us);
+        TEST_ASSERT_EQUAL_INT(IRR_VC_RESULT_STALE,
+            irr_vc_renew_op(&vc[0], 1, 42, 1, 200000, now_us));
+    }
+}
+
+static void test_pc_tick_rollover_preserves_permit_deadline_and_stop(void)
+{
+    for (unsigned reason = 0; reason < 3; ++reason) {
+        irr_tick_clock_t clock = {0};
+        irr_pc_t pc;
+        irr_pc_config_t cfg;
+        irr_pc_inputs_t in = {0};
+        irr_pc_outputs_t out;
+        irr_pc_config_default(&cfg);
+        cfg.prime_us = 150000;
+        irr_pc_init(&pc, &cfg);
+        TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
+        irr_time_us now = irr_time_tick_ms(&clock, UINT32_MAX - 100);
+        const irr_time_us start = now;
+        irr_pc_order_t order = {0};
+        order.volume_ul = 1000000;
+        order.deadline = start + (reason == 1 ? 200000 : 300000);
+        order.permit_expiry = start + (reason == 1 ? 300000 : 200000);
+        TEST_ASSERT_TRUE(irr_pc_start_op(&pc, &order, 42, now));
+        in.pressure_in_pa.value = 300000;
+        in.pressure_in_pa.quality = IRR_QUALITY_VALID;
+        in.pressure_out_pa = in.pressure_in_pa;
+        in.flow_lps.value = 500;
+        in.flow_lps.scale = -3;
+        in.flow_lps.quality = IRR_QUALITY_VALID;
+        in.tank_level.value = 1000;
+        in.tank_level.quality = IRR_QUALITY_VALID;
+        in.flow_sensor_ok = true;
+        in.vc_open = true;
+        in.valve_open_feedback = true;
+        in.now_us = now;
+        irr_pc_step(&pc, &in, &out);
+        TEST_ASSERT_TRUE(out.pump_on);
+        in.now_us = irr_time_tick_ms(&clock, UINT32_MAX - 99);
+        irr_pc_step(&pc, &in, &out);
+        TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+        in.now_us = irr_time_tick_ms(&clock, 0);
+        TEST_ASSERT_EQUAL_INT64(start + 101000, in.now_us);
+        if (reason == 2) {
+            TEST_ASSERT_TRUE(irr_pc_stop_op(&pc, 42, in.now_us));
+        } else {
+            irr_pc_step(&pc, &in, &out);
+            TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+            in.now_us = irr_time_tick_ms(&clock, 48);
+            irr_pc_step(&pc, &in, &out);
+            TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+            in.now_us = irr_time_tick_ms(&clock, 49);
+            irr_pc_step(&pc, &in, &out);
+            TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_DELIVERING, pc.state);
+            in.now_us = irr_time_tick_ms(&clock, 98);
+            irr_pc_step(&pc, &in, &out);
+            TEST_ASSERT_TRUE(out.pump_on);
+            in.now_us = irr_time_tick_ms(&clock, 99);
+            TEST_ASSERT_EQUAL_INT64(start + 200000, in.now_us);
+        }
+        irr_pc_step(&pc, &in, &out);
+        TEST_ASSERT_FALSE(out.pump_on);
+        TEST_ASSERT_FALSE(pc.dose_complete);
+    }
+}
+
+static void test_vc_opening_timeout_crosses_tick_rollover(void)
+{
+    irr_tick_clock_t clock = {0};
+    irr_vc_config_t cfg;
+    irr_vc_inputs_t in = {0};
+    irr_vc_outputs_t out;
+    irr_vc_config_default(&cfg);
+    cfg.open_timeout_us = 150000;
+    irr_vc_init(&vc[0], &cfg);
+    irr_vc_boot(&vc[0], 1, 0);
+    now_us = irr_time_tick_ms(&clock, UINT32_MAX - 100);
+    TEST_ASSERT_EQUAL_INT(IRR_VC_RESULT_APPLIED,
+        irr_vc_open_op(&vc[0], 1, 42, 200000, 500000, now_us));
+    in.feedback_supported = true;
+    in.coil_ok = true;
+    in.supply_ok = true;
+    in.coil_current_ma.quality = IRR_QUALITY_VALID;
+    in.supply_mv.quality = IRR_QUALITY_VALID;
+    in.now_us = irr_time_tick_ms(&clock, 0);
+    irr_vc_step(&vc[0], &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VC_STATE_OPENING, vc[0].state);
+    TEST_ASSERT_TRUE(out.valve_energized);
+    in.now_us = irr_time_tick_ms(&clock, 48);
+    irr_vc_step(&vc[0], &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VC_STATE_OPENING, vc[0].state);
+    in.now_us = irr_time_tick_ms(&clock, 49);
+    irr_vc_step(&vc[0], &in, &out);
+    TEST_ASSERT_EQUAL_INT(IRR_VC_STATE_FAULT, vc[0].state);
+    TEST_ASSERT_EQUAL_INT(IRR_VC_FAULT_STUCK, vc[0].fault);
+    TEST_ASSERT_FALSE(out.valve_energized);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -305,5 +434,8 @@ int main(void)
     RUN_TEST(test_corrupt_frame_resyncs);
     RUN_TEST(test_telemetry_response);
     RUN_TEST(test_set_address_rebinds);
+    RUN_TEST(test_vc_tick_rollover_preserves_lease_and_protective_close);
+    RUN_TEST(test_pc_tick_rollover_preserves_permit_deadline_and_stop);
+    RUN_TEST(test_vc_opening_timeout_crosses_tick_rollover);
     return UNITY_END();
 }

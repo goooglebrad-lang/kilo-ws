@@ -310,6 +310,12 @@ bool CcuRuntime::operationView(irr_operation_id_t id, irr_operation_view_t &out)
     return true;
 }
 
+irr_operation_store_status_t CcuRuntime::operationHistory(uint16_t offset,
+    const uint8_t *generation, irr_operation_page_t &out) const
+{
+    return irr_operation_query_page(&operation_store_, offset, generation, &out);
+}
+
 irr_operation_store_status_t CcuRuntime::startClientOperation(irr_zone_id_t zone_id,
     uint64_t expected_revision, const irr_operation_key_t &key,
     irr_time_us now_us, irr_operation_view_t &out, bool &duplicate)

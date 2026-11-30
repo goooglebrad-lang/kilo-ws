@@ -120,6 +120,7 @@ typedef struct {
 #include "controllers/wc/ccu/wc_coordinator.h"
 #include "shared/control/quality.h"
 #include "shared/data/operation_store.h"
+#include "shared/data/operation_query.h"
 #include "shared/data/clock_store.h"
 #include "shared/data/config_service.h"
 
@@ -324,6 +325,8 @@ public:
         uint64_t expected_revision, const irr_operation_key_t &key,
         irr_time_us now_us, irr_operation_view_t &out, bool &duplicate);
     bool operationView(irr_operation_id_t id, irr_operation_view_t &out);
+    irr_operation_store_status_t operationHistory(uint16_t offset,
+        const uint8_t *generation, irr_operation_page_t &out) const;
     /**
      * @brief True when the clock store is attached and ready.
      * @return true when the clock store is usable.

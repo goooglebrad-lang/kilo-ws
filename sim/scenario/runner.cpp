@@ -117,22 +117,34 @@ bool evaluateAssertions(const Scenario &scenario,
 /**
  * @brief Build the JSON report text for a completed run.
  */
+std::string quoted(const std::string &text)
+{
+    std::string out = "\"";
+    static constexpr char hex[] = "0123456789abcdef";
+    for (unsigned char c : text) {
+        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+        else if (c < 32) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
+        else out += static_cast<char>(c);
+    }
+    out += '"'; return out;
+}
+
 std::string buildReport(const Scenario &scenario, bool ok,
                         const std::vector<AssertionOutcome> &outcomes)
 {
     std::ostringstream json;
     json << "{\n";
-    json << "  \"scenario\": \"" << scenario.id << "\",\n";
+    json << "  \"scenario\": " << quoted(scenario.id) << ",\n";
     json << "  \"passed\": " << (ok ? "true" : "false") << ",\n";
     json << "  \"assertions\": [\n";
     for (size_t i = 0; i < outcomes.size(); ++i) {
         const auto &o = outcomes[i];
-        json << "    {\"kind\":\"" << o.kind << "\","
-             << "\"observation\":\"" << o.observation << "\","
-             << "\"op\":\"" << o.op << "\","
+        json << "    {\"kind\":" << quoted(o.kind) << ","
+             << "\"observation\":" << quoted(o.observation) << ","
+             << "\"op\":" << quoted(o.op) << ","
              << "\"value\":" << o.value << ","
              << "\"passed\":" << (o.passed ? "true" : "false") << ","
-             << "\"reason\":\"" << o.reason << "\"}";
+             << "\"reason\":" << quoted(o.reason) << "}";
         if (i + 1 < outcomes.size()) {
             json << ",";
         }

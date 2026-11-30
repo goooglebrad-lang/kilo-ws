@@ -113,6 +113,18 @@ static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
     return true;
 }
 
+bool irr_config_zone_budget_feasible(const irr_config_zone_t *zone,
+    uint64_t capacity_ul, uint64_t reserve_ul, uint64_t rolling_cap_ul)
+{
+    irr_config_zone_t z;
+    if (capacity_ul == 0 || capacity_ul == UINT64_MAX || reserve_ul >= capacity_ul ||
+        rolling_cap_ul == 0 || rolling_cap_ul == UINT64_MAX ||
+        !normalize(zone, &z)) return false;
+    if (z.policy == IRR_CONFIG_OFF) return true;
+    uint64_t dose = z.dose_ul * (z.basis == IRR_CONFIG_PER_PLANT ? z.plant_count : 1u);
+    return dose <= rolling_cap_ul && dose <= capacity_ul - reserve_ul;
+}
+
 /**
  * @brief Encode a zone configuration record.
  *

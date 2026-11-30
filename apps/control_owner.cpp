@@ -323,6 +323,7 @@ bool validateBinding(void *ctx, const irr_config_zone_t *z)
             b.outlet == z->outlet && b.network == z->network && z->plant_count != 0 &&
             z->plant_count <= b.plants && z->volume_limit_ul <= b.volume &&
             z->max_runtime_us >= 0 && uint64_t(z->max_runtime_us) <= b.runtime &&
+            irr_config_zone_budget_feasible(z, p.capacity, p.reserve, b.rolling_cap) &&
             (z->network != IRR_NETWORK_PYRAMID || !(z->plant_count & (z->plant_count - 1)));
     return false;
 }

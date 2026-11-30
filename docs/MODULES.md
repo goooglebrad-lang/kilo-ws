@@ -56,6 +56,15 @@ quick file/function lookup use `docs/FILE-INDEX.md`; for the persistence formats
 
 - `irr_standalone_t`; `load`/`readback` (sets valid)/`enable` (explicit)/
   `set_mode` (rejects during delivery; AUTO needs valid+enabled).
+- `irr_standalone_program_valid` checks count, selected recurrence semantics and
+  positive non-sentinel doses, independently of caller authority flags. Empty
+  programs can be loaded disabled but cannot become verified/enabled AUTO work.
+- Loading during delivery is refused; accepted replacement clears valid/enabled.
+  Readback validates both copies before comparison and any failure revokes both
+  authority flags, without inventing an actuator stop. Successful verification
+  does not grant enable. Undefined modes are rejected. These are portable contract
+  guards, not complete PC-only scheduling, persistent boot authority or hardware
+  calibration/diagnostic integration.
 
 ### `maintenance` — fill/blow-out/refill/counters/power-off (WC-F-006)
 

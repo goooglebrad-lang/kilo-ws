@@ -35,6 +35,8 @@ bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
         order.permit_expiry = irr_time_add_us(now_us,
                               (irr_time_us)in->u.pc_start.permit_ms * 1000);
         invalid = operation_id == 0 || now_us < 0 ||
+            order.volume_ul == 0 ||
+            order.volume_ul == IRR_OPERATION_VOLUME_UNKNOWN ||
             order.valve_index > IRR_PC_VALVE_INDEX_MAX ||
             c->core->cfg.ul_per_pulse == 0 ||
             order.volume_ul / c->core->cfg.ul_per_pulse <
@@ -42,6 +44,14 @@ bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
             order.deadline == IRR_TIME_NEVER || order.permit_expiry == IRR_TIME_NEVER ||
             order.deadline <= now_us || order.permit_expiry <= now_us;
         if (!invalid) {
+            if (c->core->order_active && c->core->active_operation_id == operation_id) {
+                /* A relative wire retry denotes its original receipt, not a
+                 * later deadline or the currently renewed permit. */
+                order.deadline = irr_time_add_us(c->core->start_received_us,
+                    (irr_time_us)in->u.pc_start.timeout_ms * 1000);
+                order.permit_expiry = irr_time_add_us(c->core->start_received_us,
+                    (irr_time_us)in->u.pc_start.permit_ms * 1000);
+            }
             applied = irr_pc_start_op(c->core, &order, operation_id, now_us);
         }
         break;
@@ -57,7 +67,8 @@ bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
 
     case IRR_MSG_PC_RENEW:
         operation_id = in->u.pc_renew.operation_id;
-        invalid = operation_id == 0 || in->u.pc_renew.permit_ms == 0;
+        invalid = operation_id == 0 || in->u.pc_renew.permit_ms == 0 ||
+            in->u.pc_renew.renewal_seq == 0;
         if (!invalid) {
             applied = irr_pc_renew_op(
                 c->core, operation_id, in->u.pc_renew.renewal_seq,
@@ -96,7 +107,8 @@ bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
         out->u.pc_status_ack.fault = (uint8_t)c->core->fault;
         /* A fault is terminal and can never also be a completed dose. */
         out->u.pc_status_ack.dose_complete =
-            (!faulted && c->core->dose_complete) ? 1u : 0u;
+            (!faulted && validity == IRR_VALIDITY_VALID &&
+             c->core->dose_complete) ? 1u : 0u;
         out->u.pc_status_ack.dose_ul = dose_ul;
         out->u.pc_status_ack.dose_validity = (uint8_t)validity;
         return true;

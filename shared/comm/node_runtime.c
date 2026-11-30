@@ -94,8 +94,29 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
 
     node->rx_frames++;
 
+    bool request;
+    switch (in.type) {
+    case IRR_MSG_PING: case IRR_MSG_TELEMETRY: case IRR_MSG_HELLO:
+    case IRR_MSG_OPEN: case IRR_MSG_CLOSE: case IRR_MSG_STATUS:
+    case IRR_MSG_PC_START: case IRR_MSG_PC_STOP: case IRR_MSG_PC_RENEW:
+    case IRR_MSG_PC_STATUS: case IRR_MSG_SET_ADDRESS: case IRR_MSG_VC_RENEW:
+    case IRR_MSG_STOP_ALL:
+        request = true;
+        break;
+    default:
+        request = false;
+    }
+    if (!request || frame->src != IRR_LINK_ADDR_MASTER ||
+        !frame->session || !frame->seq || frame->dst == IRR_LINK_ADDR_MASTER ||
+        (frame->dst == IRR_LINK_ADDR_BROADCAST &&
+         in.type != IRR_MSG_HELLO && in.type != IRR_MSG_STOP_ALL)) {
+        node->rx_rejected++;
+        return;
+    }
+
     /* Backpressure must not prevent protection, but cannot reserve another ACK. */
-    if (node->pending) {
+    if (node->pending ||
+        (frame->dst == IRR_LINK_ADDR_BROADCAST && in.type == IRR_MSG_STOP_ALL)) {
         if (node->apply != NULL &&
             (in.type == IRR_MSG_STOP_ALL || in.type == IRR_MSG_PC_STOP ||
              in.type == IRR_MSG_CLOSE)) {
@@ -110,6 +131,11 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
 
     /* Generic address rebinding is handled by the runtime, not the role. */
     if (in.type == IRR_MSG_SET_ADDRESS) {
+        if (in.u.set_address.address == IRR_LINK_ADDR_MASTER ||
+            in.u.set_address.address == IRR_LINK_ADDR_BROADCAST) {
+            node->rx_rejected++;
+            return;
+        }
         node->addr = in.u.set_address.address;
         if (node->rebind != NULL) {
             node->rebind(node->rebind_ctx, node->addr);

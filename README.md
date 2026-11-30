@@ -180,17 +180,34 @@ The configured structure is persisted as `configs/simui_topology.json`
 (falling back to the default WC + 1 PC + 4 lines, 2/1/1/0 VCs) and round-tripped
 by the `POST /api/v1/topology/save` and `/load` routes. The legacy ground-truth
 (`/world`), numeric fault-injection (`/faults`), execution-control (`/control`),
-engine and scenario routes remain unchanged.
+and engine routes remain unchanged. Scenario execution is now explicit isolated
+fixture evidence rather than the old ignored-input built-in reach check:
+
+```sh
+# Model-only example; no owner provisioning or watering permission is implied.
+./build/host/bin/sim_wc_server --ephemeral --scenario-jobs
+# Or opt in through the existing launcher:
+SCENARIO_JOBS=1 ./start.sh
+```
+
+The Simulator UI reads a registered catalog and requires a selected exact file.
+Jobs run in a separate headless process, not the live world's HAL context. Status,
+scoped cancellation, limits and bounded captured records are available; progress
+is explicitly unknown rather than a fabricated percentage. Active/owned/recovering
+control is not silently stopped for tests. Results never qualify physical hardware
+or grant owner authority. Without opt-in/dependencies, execution is unavailable,
+not a built-in substitute. See `docs/API.md` for limits and coverage details.
 
 Both UIs use relative API URLs and must be served from their own listener;
 `file://` and cross-origin mutation access are deliberately unsupported. The
 server rejects foreign/null origins, cross-site fetch metadata and browser-simple
 body media types before mutation routing. JSON and binary clients without Origin,
 and existing bodyless command clients, remain supported. Wildcard CORS has been
-removed. This is local containment, not authentication: trusted-Host/session-token
-policy and nonblocking I/O remain GP-26 work. Listeners bind `127.0.0.1` by
-default; a configurable bind address (`--bind`, and `BIND` in `start.sh`) lets the
-UI/API be reached from another device on the LAN (see §4).
+removed. Trusted hosts, listener-port matching and API read/preflight containment
+are now enforced by the host service. This is not authentication: native clients
+can forge headers, and session-token/TLS/target transport qualification remain
+GP-26 work. Both the server and `start.sh` default to `127.0.0.1`. LAN exposure
+requires an explicit opt-in and configured hosts (see §4).
 
 ### 4. Connecting from another device (LAN)
 
@@ -198,16 +215,29 @@ Both listeners bind `127.0.0.1` by default (local only). To reach the WC and
 simulator UIs from a second notebook on the same network, bind the server to the
 LAN:
 
+Replace `192.168.1.20` below with an address assigned to this server:
+
 ```sh
-./build/host/bin/sim_wc_server --bind 0.0.0.0        # all interfaces
-# or: BIND=0.0.0.0 ./start.sh
+# Exposure-only ephemeral example; this does not provision or arm an owner.
+./build/host/bin/sim_wc_server --ephemeral --bind 192.168.1.20 --allow-lan
+
+# Wildcard bind also requires explicit trusted DNS names or IPv4 addresses.
+./build/host/bin/sim_wc_server --ephemeral --bind 0.0.0.0 --allow-lan --trusted-host 192.168.1.20
+
+# Inspect the launcher's existing JSON-mode command without starting or writing state.
+BIND=0.0.0.0 ALLOW_LAN=1 TRUSTED_HOSTS=192.168.1.20,garden.local ./start.sh --dry-run
+# Remove --dry-run to launch. The binary still validates the host-name grammar.
 ```
 
 Then open `http://<host-lan-ip>:8080/` (WC) and `http://<host-lan-ip>:8081/`
 (simulator) from the other device. The product UI uses a relative API base
 (`webui/js/api.js`), so no frontend change is needed. This is local containment,
-not authentication: same-origin mutation checks still apply, but
-trusted-Host/session-token hardening (GP-26) remains pending.
+not authentication or Internet-exposure protection: keep the service behind a
+trusted network/firewall, never on a public network. Up to eight distinct
+`--trusted-host` names may be provided, without ports or wildcards; DNS must resolve
+those names to the server. A specific numeric bind address is trusted automatically.
+For a qualified persistent owner, add the exposure flags to the existing explicit
+storage/profile command rather than replacing its provisioning/qualification flow.
 
 ## Build instructions
 

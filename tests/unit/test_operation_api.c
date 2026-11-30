@@ -5,7 +5,7 @@
 #include "controllers/wc/api/operation_api.h"
 #include "controllers/wc/api/wc_api.h"
 
-static char response[2048];
+static char response[8192];
 static size_t response_size;
 static bool ready, duplicate, stopped;
 static unsigned starts;
@@ -18,6 +18,9 @@ static irr_operation_key_t received_key;
 static irr_operation_store_identity_t identity;
 static bool identity_available;
 static unsigned identities;
+static irr_operation_page_t history_page;
+static irr_operation_store_status_t history_status;
+static unsigned history_reads;
 
 static int write_response(void *ctx, const uint8_t *data, size_t length)
 {
@@ -86,6 +89,15 @@ static bool owner_budget(void *ctx, irr_budget_t *out,
     return true;
 }
 
+static irr_operation_store_status_t owner_history(void *ctx, uint16_t offset,
+    const uint8_t *generation, irr_operation_page_t *out)
+{
+    (void)ctx; (void)offset; (void)generation;
+    ++history_reads;
+    *out = history_page;
+    return history_status;
+}
+
 void setUp(void)
 {
     (void)irr_wc_operation_set_source(NULL);
@@ -110,6 +122,16 @@ void setUp(void)
     identity.bytes[1] = 0xab;
     identity.bytes[15] = 0xff;
     identity_available = true; identities = 0;
+    memset(&history_page, 0, sizeof(history_page));
+    history_page.identity = identity;
+    memset(history_page.generation, 0x11, sizeof(history_page.generation));
+    history_page.total = history_page.count = 1;
+    history_page.retained_highwater_id = view.id;
+    history_page.entries[0] = view;
+    history_page.entries[0].started_us = IRR_TIME_NEVER;
+    history_page.entries[0].finished_us = IRR_TIME_NEVER;
+    history_status = IRR_OPERATION_STORE_OK;
+    history_reads = 0;
 }
 void tearDown(void) { (void)irr_wc_operation_set_source(NULL); }
 
@@ -118,6 +140,7 @@ static void attach(void)
     irr_wc_operation_source_t source = {0};
     source.ready = owner_ready; source.start = owner_start;
     source.get = owner_get; source.stop = owner_stop; source.durable = true;
+    source.history = owner_history;
     TEST_ASSERT_TRUE(irr_wc_operation_set_source(&source));
 }
 
@@ -125,6 +148,7 @@ static void call(irr_http_handler_t handler, const char *body, const char *query
 {
     irr_http_request_t req;
     memset(&req, 0, sizeof(req));
+    if (handler == irr_wc_operation_history) memcpy(req.method, "GET", 4);
     if (body) { req.body_len = strlen(body); memcpy(req.body, body, req.body_len); }
     if (query) snprintf(req.query, sizeof(req.query), "%s", query);
     irr_http_stream_t stream = {NULL, NULL, write_response};
@@ -505,9 +529,84 @@ static void test_authority_query_route_and_atomic_source_replacement(void)
     TEST_ASSERT_EQUAL_UINT32(0, aborts);
 }
 
+static void test_history_exact_values_unknowns_and_read_only_scope(void)
+{
+    attach(); ready = false;
+    call(irr_wc_operation_history, NULL, "offset=0");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"coverage\":\"recent_owner_projection\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"complete_history\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"requested_ul\":\"9007199254740995\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"common_meter_ul\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"started_us\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":null"));
+    TEST_ASSERT_NULL(strstr(response, "\"new_admission\""));
+    TEST_ASSERT_NULL(strstr(response, "\"ready\""));
+    TEST_ASSERT_EQUAL_UINT(1, history_reads);
+    TEST_ASSERT_EQUAL_UINT(0, starts + stops + aborts);
+}
+static void test_history_strict_queries_never_call_owner(void)
+{
+    attach();
+    const char *bad[] = {"offset=01", "offset=-1", "offset=1", "limit=100", "offset=0&", "offset=0&offset=0",
+        "generation=abcd", "generation=111111111111111111111111111111111111111111111111111111111111111G"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        call(irr_wc_operation_history, NULL, bad[i]);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    }
+    call(irr_wc_operation_history, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    TEST_ASSERT_EQUAL_UINT(0, history_reads);
+}
+static void test_history_stale_unavailable_and_invalid_projection(void)
+{
+    attach();
+    call(irr_wc_operation_history, NULL,
+        "generation=2222222222222222222222222222222222222222222222222222222222222222");
+    TEST_ASSERT_NOT_NULL(strstr(response, "409 Conflict"));
+    history_status = IRR_OPERATION_STORE_ERR_CONFLICT;
+    call(irr_wc_operation_history, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "snapshot_changed"));
+    history_status = IRR_OPERATION_STORE_ERR_STORAGE;
+    call(irr_wc_operation_history, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "HTTP/1.1 503 "));
+    TEST_ASSERT_NULL(strstr(response, "\"entries\""));
+    history_status = IRR_OPERATION_STORE_OK;
+    history_page.count = IRR_OPERATION_PAGE_SIZE + 1;
+    call(irr_wc_operation_history, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "invalid_history_projection"));
+    (void)irr_wc_operation_set_source(NULL);
+    call(irr_wc_operation_history, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "history_unavailable"));
+}
+static void test_history_maximum_width_full_page_fits(void)
+{
+    attach();
+    history_page.total = history_page.count = IRR_OPERATION_PAGE_SIZE;
+    history_page.retained_highwater_id = UINT64_MAX;
+    for (unsigned i = 0; i < IRR_OPERATION_PAGE_SIZE; ++i) {
+        history_page.entries[i] = view;
+        history_page.entries[i].id = UINT64_MAX - i;
+        history_page.entries[i].zone_id = UINT64_MAX;
+        history_page.entries[i].requested_ul = UINT64_MAX;
+        history_page.entries[i].reserved_ul = UINT64_MAX;
+        history_page.entries[i].accepted_us = INT64_MAX - 1;
+        history_page.entries[i].started_us = INT64_MAX - 1;
+        history_page.entries[i].finished_us = INT64_MAX - 1;
+    }
+    call(irr_wc_operation_history, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "18446744073709551612"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"finished_us\":\"9223372036854775806\""));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_history_exact_values_unknowns_and_read_only_scope);
+    RUN_TEST(test_history_strict_queries_never_call_owner);
+    RUN_TEST(test_history_stale_unavailable_and_invalid_projection);
+    RUN_TEST(test_history_maximum_width_full_page_fits);
     RUN_TEST(test_keyed_start_and_duplicate_outcomes_are_lossless);
     RUN_TEST(test_strict_start_rejects_invalid_input_before_owner);
     RUN_TEST(test_lifecycle_readback_and_failed_source_replacement);

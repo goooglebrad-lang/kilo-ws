@@ -215,3 +215,19 @@ test("unattached legacy maintenance retains its existing actions", async () => {
     c.path === "/maintenance" ? { capacity_ul: 1000000 } : undefined });
   assert.ok(h.button("Fill")); assert.ok(h.button("Blow-out")); assert.ok(h.button("Load"));
 });
+
+test("an older maintenance response cannot replace a newer ledger observation", async () => {
+  let reads = 0, release;
+  const h = await harness({ section: "maintenance", handler: c => {
+    if (c.path !== "/maintenance") return undefined;
+    if (++reads === 2) return new Promise(resolve => { release = resolve; });
+    return ledger({ inventory_ul: "333" });
+  } });
+  const old = vm.runInContext("loadMaintenance()", h.context);
+  await flush();
+  await vm.runInContext("loadMaintenance()", h.context);
+  release(ledger({ inventory_ul: "222" }));
+  await old;
+  assert.match(h.text(), /333/);
+  assert.doesNotMatch(h.text(), /222/);
+});

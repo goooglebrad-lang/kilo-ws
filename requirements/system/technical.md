@@ -186,12 +186,14 @@ The system shall provide checked scaled arithmetic with saturating addition and 
 
 The system shall maintain a two-clock time contract separating a saturating monotonic microsecond counter from a calendar time carrying explicit validity and a fixed UTC offset, so safety timing never depends on civil-clock validity.
 
+PC/VC task adapters shall extend wrapping RTOS ticks before conversion under declared tick-width, rate and sampling assumptions; raw tick rollover shall not postpone established monotonic expiry.
+
 - **Origin:** S03
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-11-23
 - **Trace:** S03 · GP-06
-- **Verify:** test_time
+- **Verify:** test_time · test_rs485_runtime
 - **Task:** —
-- **Evidence:** test_time
+- **Evidence:** test_time · test_rs485_runtime
 - **Deprecated by:** —
 
 ### SYS-T-017 — Static allocation and resource size gates  [priority: M · status: planned] {CHANGED:2026-11-14}

@@ -55,9 +55,9 @@ void irr_node_identity_make(irr_node_identity_t *out, uint32_t serial,
                             uint8_t role, uint8_t address);
 
 /**
- * @brief Validate the magic and CRC without touching media.
+ * @brief Validate magic, CRC, role (VC=0/PC=1) and address (1..254).
  * @param in  Record.
- * @return    true when the record is intact.
+ * @return    true when intact and semantically valid; callers check expected role.
  */
 bool irr_node_identity_valid(const irr_node_identity_t *in);
 
@@ -69,10 +69,18 @@ bool irr_node_identity_valid(const irr_node_identity_t *in);
  * @return        true when a valid record was read.
  */
 bool irr_node_identity_load(const irr_media_t *media, uint32_t offset,
-                            irr_node_identity_t *out);
+                             irr_node_identity_t *out);
+
+/** Load only the role commissioned for this firmware; CRC alone cannot qualify
+ * a PC identity for a VC (or vice versa). No stored/wire layout changes. */
+static inline bool irr_node_identity_load_role(const irr_media_t *media,
+    uint32_t offset, uint8_t role, irr_node_identity_t *out)
+{
+    return irr_node_identity_load(media, offset, out) && out->role == role;
+}
 
 /**
- * @brief Write a record to flash (erase + program for NOR).
+ * @brief Validate then write a record to flash (erase + program for NOR).
  * @param media   Backing media.
  * @param offset  Record offset.
  * @param in      Record to write.

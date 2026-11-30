@@ -333,7 +333,10 @@ static void bus_master_task(__unused void *params)
         feedback.pc_dose_ul = 0;
         feedback.pc_dose_validity = (uint8_t)IRR_VALIDITY_UNKNOWN;
         if (bus_up) {
-            (void)irr_wc_bus_adapter_step(&adapter, (irr_time_us)now);
+            if (irr_wc_bus_adapter_step(&adapter, (irr_time_us)now) == IRR_BUS_EVENT_BUS_FAULT) {
+                irr_ccu_runtime_record_boot(IRR_CCU_BOOT_CHECK_BUS, false, now);
+                irr_ccu_runtime_abort_all(now);
+            }
         }
 
         uint32_t serial = 0;

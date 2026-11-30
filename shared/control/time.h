@@ -45,6 +45,18 @@ typedef int64_t irr_time_us;
  */
 #define IRR_TIME_NEVER INT64_MAX
 
+/** Single-task extension of a wrapping 32-bit, 1 ms tick source. Initialize to
+ * zero before the first sample; sample at least once per full 32-bit period.
+ * This is elapsed boot time, not continuity across tick-source reset/reboot. */
+typedef struct {
+    irr_time_us elapsed_us;
+    uint32_t previous_tick;
+} irr_tick_clock_t;
+
+/** Accumulate unsigned modular tick deltas, saturating instead of rolling back.
+ * Only the owning task may update this state; it is not an ISR/shared clock. */
+irr_time_us irr_time_tick_ms(irr_tick_clock_t *clock, uint32_t tick);
+
 /**
  * @brief Calendar (UTC wall-clock) time with validity and local offset.
  *

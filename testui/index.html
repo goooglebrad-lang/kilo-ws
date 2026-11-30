@@ -29,7 +29,12 @@
     </label>
     <button id="t-save" type="button">Save</button>
     <button id="t-load" type="button">Load</button>
-    <button id="s-run" type="button">Run scenario</button>
+    <label class="toolbar-field" for="s-scenario">Fixture
+      <select id="s-scenario" aria-label="Registered isolated scenario"></select>
+    </label>
+    <button id="s-run" type="button" disabled>Run isolated fixture</button>
+    <button id="s-refresh" type="button">Read catalog/job</button>
+    <button id="s-cancel" type="button" disabled>Cancel displayed job</button>
     <span id="sim-clock-field" class="toolbar-field">
       <span class="clock-label">Sim time</span>
       <span id="sim-clock" aria-label="Simulation date and time">—</span>
@@ -37,6 +42,17 @@
     <span id="engine-status" role="status"></span>
   </div>
 </header>
+
+<details id="scenario-panel">
+  <summary>Isolated scenario evidence</summary>
+  <p>These fixtures run in a separate headless model, not this live world/owner.
+    Results are assertions for the selected fixture, not physical qualification or watering permission.
+    Enable the service with <code>--scenario-jobs</code> (<code>SCENARIO_JOBS=1</code> in the launcher).
+    Starting is refused while live control is owned, busy or recovering; release it explicitly rather than expecting a test to pause it.</p>
+  <p id="s-job-status" role="status">Reading registered fixture catalog...</p>
+  <a id="s-artifact" hidden>Download bounded job record</a>
+  <pre id="s-job-output" aria-label="Captured model job output"></pre>
+</details>
 
 <div id="layout">
   <aside id="tree" aria-labelledby="h-tree">
@@ -49,6 +65,7 @@
 </div>
 
 <script src="js/api.js"></script>
+<script src="js/scenarios.js"></script>
 <script src="js/tree.js"></script>
 <script src="js/properties.js"></script>
 <script src="js/app.js"></script>

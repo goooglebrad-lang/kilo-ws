@@ -466,13 +466,13 @@ static int reject_request(irr_http_response_t *resp, int status)
  * @brief Test whether a mutation request's Origin is acceptable.
  *
  * The origin authority must be a single exact Host value, not a URL prefix.
- * This does not replace the listener's future trusted-Host/rebinding policy.
+ * This does not replace the listener's trusted-Host/rebinding policy.
  *
  * @param req  Parsed request.
  * @return     true when no Origin was supplied (non-browser client) or the
  *             http:// authority exactly matches Host; false otherwise.
  */
-static bool mutation_origin_allowed(const irr_http_request_t *req)
+bool irr_http_request_origin_allowed(const irr_http_request_t *req)
 {
     if (ci_equal(req->fetch_site, "cross-site")) return false;
     if (req->origin[0] == '\0') return true; /* non-browser client */
@@ -510,9 +510,9 @@ static bool mutation_type_allowed(const char *value)
  *                     built-in 404.
  *                     connection should close after a rejected request.
  */
-int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
+int irr_http_serve_guarded(irr_http_stream_t *stream, irr_http_request_t *req,
                       const irr_http_route_t *routes, size_t route_count,
-                      irr_http_handler_t fallback)
+                      irr_http_handler_t fallback, irr_http_guard_t guard, void *guard_ctx)
 {
     irr_http_response_t resp;
     resp.stream = stream;
@@ -609,8 +609,12 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
         }
     }
 
+    if (guard && !guard(guard_ctx, req, &resp)) {
+        if (!resp.headers_sent) return reject_request(&resp, 403);
+        return 0;
+    }
     if (strcmp(req->method, "POST") == 0 || strcmp(req->method, "OPTIONS") == 0) {
-        if (!mutation_origin_allowed(req)) return reject_request(&resp, 403);
+        if (!irr_http_request_origin_allowed(req)) return reject_request(&resp, 403);
     }
     if (have_length && content_length > IRR_HTTP_MAX_BODY) {
         req->body_too_large = true;
@@ -669,6 +673,12 @@ int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
  * @brief Handle a single request on the stream: parse, dispatch, respond.
  *                     connection should close after a rejected request.
  */
+int irr_http_serve_ex(irr_http_stream_t *stream, irr_http_request_t *req,
+    const irr_http_route_t *routes, size_t route_count, irr_http_handler_t fallback)
+{
+    return irr_http_serve_guarded(stream, req, routes, route_count, fallback, NULL, NULL);
+}
+
 int irr_http_serve(irr_http_stream_t *stream, irr_http_request_t *req,
                    const irr_http_route_t *routes, size_t route_count)
 {

@@ -1,8 +1,28 @@
 # Resource Budgets
 
-As-built buffer, stack and firmware budget for the communication paths. All
-numbers are measured from the S39 tree (`build/target/firmware/*.size.json`)
-unless marked as a compile-time bound.
+As-built buffer, stack and firmware budget for the communication paths. Historical
+S39 and per-increment snapshots remain below; they are not current target-fit or
+attachment claims. Compile-time bounds are identified separately.
+
+## Latest Firmware Fit (2026-11-30)
+
+Reconfigured and clean-built `/tmp/kilo/config-control-target`; all four resource
+reports were verified against their ELFs with unchanged limits. Input hash:
+`157b2646631d5d04e0dbbaf9e1806fb7c45a1ea42d96218597f1d15463385d69`.
+
+| Target | Flash used / limit | RAM used / limit |
+| --- | --- | --- |
+| `pc` | 15584 / 47104 B | 3460 / 8192 B |
+| `vc` | 14192 / 14336 B | 3428 / 8192 B |
+| `wc_psu` | 10028 / 14336 B | 2828 / 8192 B |
+| `wc_ccu` | 343452 / 4194304 B | 314892 / 524288 B |
+
+The time/evidence/identity batch adds 68 B VC flash beyond the preceding
+checkpoint, leaving **144 B**. Each PC/VC task owns a 16-byte tick extension state
+(plus linker alignment); PC also retains pulse-overflow evidence. No heap/cache
+or hardware was introduced. ELF fit does not measure stack peaks, hardware stop
+latency, oscillator accuracy or UART/DE timing. See `implementing.md` for the
+scoped software evidence and remaining qualification gates.
 
 ## Link buffers
 

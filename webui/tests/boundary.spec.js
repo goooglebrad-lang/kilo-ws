@@ -16,36 +16,48 @@ async function setup(page, script) {
 test("WiFi preserves an untouched secret and requires an explicit clear", async ({ page }) => {
   await setup(page, "sections/configuration.js");
   await page.evaluate(() => {
-    window.loadConfiguration = async () => {};
-    renderProvisioning(document.querySelector("#root"), { ssid: "old", passphrase_set: true });
+    window.postJson = async (url, body) => {
+      window.calls.push({ url, body });
+      return { ssid: body.ssid, passphrase_set: body.passphrase !== "", revision: body.expected_revision + 1 };
+    };
+    renderProvisioning(document.querySelector("#root"), { ssid: "old", passphrase_set: true, revision: 7 });
   });
   const root = page.locator("#root");
   await root.locator('input:not([type])').fill("new");
-  await root.locator("button").click();
-  expect(await page.evaluate(() => window.calls)).toEqual([{ url: "/config/network", body: { ssid: "new" } }]);
+  const save = root.getByRole("button", { name: "config_wifi_save", exact: true });
+  await save.click();
+  expect(await page.evaluate(() => window.calls)).toEqual([{ url: "/config/network", body: { ssid: "new", expected_revision: 7 } }]);
   await root.locator('input[type="checkbox"]').check();
   await root.locator('input[type="password"]').fill("secret");
-  await root.locator("button").click();
+  await save.click();
   await expect(root.locator('[role="alert"]')).toHaveText("config_wifi_clear_conflict");
   expect(await page.evaluate(() => window.calls.length)).toBe(1);
   await root.locator('input[type="password"]').fill("");
-  await root.locator("button").click();
-  expect(await page.evaluate(() => window.calls[1])).toEqual({ url: "/config/network", body: { ssid: "new", passphrase: "" } });
+  await save.click();
+  expect(await page.evaluate(() => window.calls[1])).toEqual({ url: "/config/network", body: { ssid: "new", passphrase: "", expected_revision: 8 } });
 });
 
-test("WiFi replacement is sent and unknown credential state preserves the secret", async ({ page }) => {
+test("WiFi requires a revision; unknown credential state still preserves the secret", async ({ page }) => {
   await setup(page, "sections/configuration.js");
   await page.evaluate(() => {
-    window.loadConfiguration = async () => {};
     renderProvisioning(document.querySelector("#root"), null);
   });
   const root = page.locator("#root");
-  await root.locator("button").click();
-  expect(await page.evaluate(() => window.calls[0].body)).toEqual({ ssid: "" });
-  await root.locator('input:not([type])').fill("network");
+  const save = root.getByRole("button", { name: "config_wifi_save", exact: true });
+  await expect(save).toBeDisabled();
+  expect(await page.evaluate(() => window.calls)).toEqual([]);
+  await page.evaluate(() => {
+    window.postJson = async (url, body) => {
+      window.calls.push({ url, body });
+      return { ssid: body.ssid, revision: body.expected_revision + 1 };
+    };
+    renderProvisioning(document.querySelector("#root"), { ssid: "network", revision: 3 });
+  });
+  await save.click();
+  expect(await page.evaluate(() => window.calls[0].body)).toEqual({ ssid: "network", expected_revision: 3 });
   await root.locator('input[type="password"]').fill("replacement");
-  await root.locator("button").click();
-  expect(await page.evaluate(() => window.calls[1].body)).toEqual({ ssid: "network", passphrase: "replacement" });
+  await save.click();
+  expect(await page.evaluate(() => window.calls[1].body)).toEqual({ ssid: "network", passphrase: "replacement", expected_revision: 4 });
 });
 
 test("settings reject blank, fractional, nonfinite and out-of-range values", async ({ page }) => {

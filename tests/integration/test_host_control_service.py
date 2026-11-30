@@ -97,7 +97,7 @@ def main():
             print(f"elapsed-time pacing: idle={idle}; HTTP-loaded={busy}")
             partials = (
                 b"GET /api/v1/engine HTTP/1.1\r\nHost:",
-                b"POST /not-a-route HTTP/1.1\r\nContent-Type: application/json\r\n"
+                b"POST /not-a-route HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
                 b"Content-Length: 8\r\n\r\n{",
             )
             # Both incomplete headers and bodies on either listener must leave
@@ -169,7 +169,7 @@ def main():
                     client.settimeout(1)
                     client.connect(("127.0.0.1", wc))
                     started = time.monotonic()
-                    client.sendall(f"GET {path} HTTP/1.1\r\n\r\n".encode())
+                    client.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{wc}\r\n\r\n".encode())
                     # Observe response dispatch without consuming any bytes.
                     assert client.recv(5, socket.MSG_PEEK) == b"HTTP/"
                     if baseline_fds is not None:
@@ -180,7 +180,11 @@ def main():
                     assert 50000 <= engine(sim) - before <= 400000, "nonreader affected tick pacing"
                     request(wc, "/api/v1/config/owner")
                     if baseline_fds is not None:
-                        assert len(list(descriptors.iterdir())) == baseline_fds + 1, "response did not remain backpressured"
+                        # The preceding short response can be read before its
+                        # server fd closes. Require that transient fd to leave
+                        # while the nonreader still retains its own slot.
+                        wait_until(lambda: len(list(descriptors.iterdir())) == baseline_fds + 1,
+                                   1, "response did not remain backpressured")
                         wait_until(lambda: len(list(descriptors.iterdir())) == baseline_fds,
                                    max(0, started + 6 - time.monotonic()),
                                    "send deadline did not reclaim slot")
@@ -224,7 +228,9 @@ def main():
             assert process.poll() is None
             request(sim, "/api/v1/engine")
             if baseline_fds is not None:
-                assert len(list(descriptors.iterdir())) <= baseline_fds, "client descriptor leak"
+                # A client can read the final bytes before the owner closes its fd.
+                wait_until(lambda: len(list(descriptors.iterdir())) <= baseline_fds,
+                           2, "client descriptor leak after bounded reclamation")
     print("host control service: elapsed-time pacing, incomplete/nonreading clients, "
           "framing, slot/deadline reclaim, response cap, static routes passed")
 

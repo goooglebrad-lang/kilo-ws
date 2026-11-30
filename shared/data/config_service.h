@@ -67,6 +67,18 @@ typedef struct {
     uint64_t volume_limit_ul;    /**< Configured ceiling, not an actuation permit. */
 } irr_config_zone_t;
 
+/**
+ * @brief Validate an identified candidate against permanent commissioned budgets.
+ *
+ * Uses normal zone validation and the effective per-zone/per-plant dose, not
+ * the configured ceiling. Active policies must fit both the rolling cap and
+ * capacity minus reserve; equality is allowed. OFF has no dose requirement.
+ * Capacity/cap must be finite positive; reserve must be below capacity. Current inventory, ledger
+ * usage and admission/arming authority are deliberately not inputs.
+ */
+bool irr_config_zone_budget_feasible(const irr_config_zone_t *zone,
+    uint64_t capacity_ul, uint64_t reserve_ul, uint64_t rolling_cap_ul);
+
 /** @brief Configuration service result codes. */
 typedef enum {
     IRR_CONFIG_OK = 0,        /**< Success. */

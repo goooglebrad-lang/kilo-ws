@@ -4,6 +4,8 @@
 #include "unity.h"
 
 #include <pthread.h>
+#include <netinet/in.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,18 +22,17 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-#define TEST_PORT 18080
+static uint16_t test_port;
+static int test_listener;
+static atomic_bool server_stop;
 
 static void *server_thread(void *arg)
 {
     (void)arg;
     size_t route_count = 0;
     const irr_http_route_t *routes = irr_wc_api_routes(&route_count);
-    int lfd = irr_socket_listen(TEST_PORT);
-    if (lfd < 0) {
-        return (void *)1;
-    }
-    for (;;) {
+    int lfd = test_listener;
+    while (!atomic_load(&server_stop)) {
         int cfd = irr_socket_accept(lfd);
         if (cfd < 0) {
             continue;
@@ -42,12 +43,13 @@ static void *server_thread(void *arg)
         (void)irr_http_serve(&stream, &req, routes, route_count);
         irr_socket_close(cfd);
     }
+    return NULL;
 }
 
 /* Send a request, read the full response (server closes after each). */
 static size_t request(const char *text, uint8_t *out, size_t cap)
 {
-    int fd = irr_socket_connect(TEST_PORT);
+    int fd = irr_socket_connect(test_port);
     TEST_ASSERT_TRUE(fd >= 0);
     size_t tl = strlen(text);
     size_t off = 0;
@@ -56,6 +58,7 @@ static size_t request(const char *text, uint8_t *out, size_t cap)
         TEST_ASSERT_TRUE(n > 0);
         off += (size_t)n;
     }
+    TEST_ASSERT_EQUAL_INT(0, shutdown(fd, SHUT_WR));
     size_t total = 0;
     for (;;) {
         ssize_t n = recv(fd, out + total, cap - total - 1u, 0);
@@ -103,9 +106,11 @@ static void test_mutation_origin_boundary_over_socket(void)
     char *body = strstr((char *)out, "\r\n\r\n");
     TEST_ASSERT_NOT_NULL(body);
     strcpy(original, body + 4);
+    /* Rejected headers must respond without reading a declared body. Sending
+     * that unread body would let TCP close/reset race the denial response. */
     size_t n = request("POST /api/v1/control/mode HTTP/1.1\r\nHost: localhost\r\n"
         "Origin: http://evil.example\r\nContent-Type: application/json\r\n"
-        "Content-Length: 15\r\n\r\n{\"mode\":\"test\"}", out, sizeof(out));
+        "Content-Length: 15\r\n\r\n", out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "403 Forbidden"));
     TEST_ASSERT_NULL(strstr((char *)out, "Access-Control-Allow-Origin:"));
@@ -115,7 +120,7 @@ static void test_mutation_origin_boundary_over_socket(void)
     TEST_ASSERT_NOT_NULL(body);
     TEST_ASSERT_EQUAL_STRING(original, body + 4);
     n = request("POST /api/v1/control/mode HTTP/1.1\r\nHost: localhost\r\n"
-        "Content-Type: text/plain\r\nContent-Length: 15\r\n\r\n{\"mode\":\"test\"}",
+        "Content-Type: text/plain\r\nContent-Length: 15\r\n\r\n",
         out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "415 Unsupported Media Type"));
@@ -671,11 +676,12 @@ static void test_config_network_provisioning(void)
 {
     uint8_t out[2048];
     size_t n = post_json("/api/v1/config/network",
-                         "{\"ssid\":\"GardenNet\",\"passphrase\":\"correct-horse\"}",
+                         "{\"ssid\":\"GardenNet\",\"passphrase\":\"correct-horse\",\"expected_revision\":0}",
                          out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"GardenNet\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":1"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"status\":\"disconnected\""));
 
@@ -686,8 +692,9 @@ static void test_config_network_provisioning(void)
                 out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "GardenNet"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":1"));
 
-    n = post_json("/api/v1/config/network", "{\"ssid\":\"\"}", out, sizeof(out));
+    n = post_json("/api/v1/config/network", "{\"ssid\":\"\",\"expected_revision\":1}", out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0u);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
 }
@@ -738,41 +745,92 @@ static void assert_persisted_passphrase(const char *expected)
 static void test_network_passphrase_preservation(void)
 {
     uint8_t out[2048];
-    (void)post_json("/api/v1/config/network",
-                    "{\"ssid\":\"GardenNet\",\"passphrase\":\"correct-horse\"}", out, sizeof(out));
+    (void)request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
-    (void)post_json("/api/v1/config/network", "{\"ssid\":\"RenamedNet\"}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":1"));
+    (void)post_json("/api/v1/config/network", "{\"ssid\":\"RenamedNet\",\"expected_revision\":1}", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"RenamedNet\""));
     TEST_ASSERT_NULL(strstr((char *)out, "correct-horse"));
     assert_persisted_passphrase("correct-horse");
 
+    /* A second editor's explicit clear is stale after the first editor's rename. */
+    (void)post_json("/api/v1/config/network",
+                    "{\"ssid\":\"StaleEditor\",\"passphrase\":\"\",\"expected_revision\":1}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+    (void)request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"RenamedNet\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
+    assert_persisted_passphrase("correct-horse");
+
     const char *invalid[] = {
-        "{\"ssid\":\"Rejected\",\"passphrase\":\"short\"}",
-        "{\"ssid\":\"Rejected\",\"passphrase\":null}",
-        "{\"ssid\":\"Rejected\",\"passphrase\":12345678}",
-        "{\"ssid\":\"Rejected\",\"passphrase\":\"\",\"passphrase\":\"replacement\"}",
-        "{\"ssid\":\"Rejected\",\"ssid\":\"Other\"}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":\"short\",\"expected_revision\":2}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":null,\"expected_revision\":2}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":12345678,\"expected_revision\":2}",
+        "{\"ssid\":\"Rejected\",\"passphrase\":\"\",\"passphrase\":\"replacement\",\"expected_revision\":2}",
+        "{\"ssid\":\"Rejected\",\"ssid\":\"Other\",\"expected_revision\":2}",
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         (void)post_json("/api/v1/config/network", invalid[i], out, sizeof(out));
         TEST_ASSERT_NOT_NULL(strstr((char *)out, "400"));
         (void)request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":2"));
         TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"RenamedNet\""));
         TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
     }
     assert_persisted_passphrase("correct-horse");
     (void)post_json("/api/v1/config/network",
-                    "{\"ssid\":\"RenamedNet\",\"passphrase\":\"replacement\"}", out, sizeof(out));
+                    "{\"ssid\":\"RenamedNet\",\"passphrase\":\"replacement\",\"expected_revision\":2}", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NULL(strstr((char *)out, "replacement"));
     assert_persisted_passphrase("replacement");
     (void)post_json("/api/v1/config/network",
-                    "{\"ssid\":\"RenamedNet\",\"passphrase\":\"\"}", out, sizeof(out));
+                    "{\"ssid\":\"RenamedNet\",\"passphrase\":\"\",\"expected_revision\":3}", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":false"));
     assert_persisted_passphrase("");
+}
+
+static void test_network_revision_survives_saved_backing_reload(void)
+{
+    uint8_t out[2048];
+    (void)post_json("/api/v1/config/network",
+                    "{\"ssid\":\"RestartNet\",\"passphrase\":\"restart-secret\",\"expected_revision\":4}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":5"));
+
+    const char *tmpdir = getenv("TMPDIR");
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/irr-net-revision-XXXXXX",
+                     tmpdir != NULL && *tmpdir != '\0' ? tmpdir : "/tmp");
+    TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(path));
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    int saved = irr_wc_api_persist_save(path);
+    irr_wc_api_init();
+    int loaded = irr_wc_api_persist_load(path);
+    irr_wc_api_set_network_persistence(NULL, NULL, true);
+    char sdpath[sizeof(path) + 3u];
+    snprintf(sdpath, sizeof(sdpath), "%s.sd", path);
+    int removed = unlink(path);
+    int removed_sd = unlink(sdpath);
+    TEST_ASSERT_EQUAL_INT(0, saved);
+    TEST_ASSERT_EQUAL_INT(0, loaded);
+    TEST_ASSERT_EQUAL_INT(0, removed);
+    TEST_ASSERT_EQUAL_INT(0, removed_sd);
+
+    (void)request("GET /api/v1/config/network HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":5"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ssid\":\"RestartNet\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"passphrase_set\":true"));
+    TEST_ASSERT_NULL(strstr((char *)out, "restart-secret"));
+    (void)post_json("/api/v1/config/network",
+                    "{\"ssid\":\"StaleRestartEditor\",\"passphrase\":\"\",\"expected_revision\":4}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+    assert_persisted_passphrase("restart-secret");
 }
 
 static void test_watering_no_source(void)
@@ -810,6 +868,7 @@ int main(void)
 
     irr_wc_api_init();
     /* Seed telemetry for the aggregation test. */
+    irr_wc_api_set_network_persistence(NULL, NULL, true);
     irr_wc_api_append_telemetry(1000, 10, (uint8_t)(0x01u | 0x02u));
     irr_wc_api_append_telemetry(1050, 20, (uint8_t)(0x01u | 0x02u));
     irr_wc_api_append_telemetry(1099, 30, (uint8_t)(0x01u | 0x02u));
@@ -820,8 +879,15 @@ int main(void)
     irr_wc_api_append_watering(2050, 30, (uint8_t)(0x01u | 0x02u));
 
     pthread_t tid;
+    /* Retain the assigned listener so concurrent build suites cannot collide. */
+    test_listener = irr_socket_listen(0);
+    TEST_ASSERT_TRUE(test_listener >= 0);
+    struct sockaddr_in address;
+    socklen_t length = sizeof(address);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(test_listener, (struct sockaddr *)&address, &length));
+    test_port = ntohs(address.sin_port);
+    atomic_init(&server_stop, false);
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&tid, NULL, server_thread, NULL));
-    usleep(200000); /* let the listener bind */
 
     RUN_TEST(test_status);
     RUN_TEST(test_mutation_origin_boundary_over_socket);
@@ -865,6 +931,12 @@ int main(void)
     RUN_TEST(test_history_usage);
     RUN_TEST(test_maintenance_lifecycle);
     RUN_TEST(test_history_export_streams_pages);
+    /* Reset/reload only after the other cases have used their seeded history. */
+    RUN_TEST(test_network_revision_survives_saved_backing_reload);
 
+    atomic_store(&server_stop, true);
+    (void)shutdown(test_listener, SHUT_RDWR);
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(tid, NULL));
+    irr_socket_close(test_listener);
     return UNITY_END();
 }

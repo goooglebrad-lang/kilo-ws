@@ -11,6 +11,7 @@
  */
 
 // REQ: COM-T-010 — host node identity image builder
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,34 +27,53 @@ static void usage(void)
             "[--image file.bin] [--offset 0]\n");
 }
 
+static int parse_u32(const char *text, uint32_t *out)
+{
+    char *end;
+    unsigned long value;
+    if (text[0] < '0' || text[0] > '9') {
+        return 0;
+    }
+    errno = 0;
+    value = strtoul(text, &end, 0);
+    if (errno != 0 || *end != '\0' || value > UINT32_MAX) {
+        return 0;
+    }
+    *out = (uint32_t)value;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t serial = 0;
     uint8_t role = 0;
-    uint8_t address = 0;
+    uint32_t address = 0;
     int have_serial = 0, have_role = 0, have_address = 0;
     const char *image = NULL;
-    long offset = 0;
+    uint32_t offset = 0;
+    int have_offset = 0;
     int i;
 
     for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--serial") == 0 && i + 1 < argc) {
-            serial = (uint32_t)strtoul(argv[++i], NULL, 0);
+        if (strcmp(argv[i], "--serial") == 0 && i + 1 < argc && !have_serial) {
+            if (!parse_u32(argv[++i], &serial)) goto invalid;
             have_serial = 1;
-        } else if (strcmp(argv[i], "--role") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--role") == 0 && i + 1 < argc && !have_role) {
             const char *r = argv[++i];
+            if (strcmp(r, "pc") != 0 && strcmp(r, "vc") != 0) goto invalid;
             role = (strcmp(r, "pc") == 0) ? 1u : 0u;
             have_role = 1;
-        } else if (strcmp(argv[i], "--address") == 0 && i + 1 < argc) {
-            address = (uint8_t)strtoul(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--address") == 0 && i + 1 < argc && !have_address) {
+            if (!parse_u32(argv[++i], &address)) goto invalid;
             have_address = 1;
-        } else if (strcmp(argv[i], "--image") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--image") == 0 && i + 1 < argc && image == NULL) {
             image = argv[++i];
-        } else if (strcmp(argv[i], "--offset") == 0 && i + 1 < argc) {
-            offset = strtol(argv[++i], NULL, 0);
+            if (*image == '\0') goto invalid;
+        } else if (strcmp(argv[i], "--offset") == 0 && i + 1 < argc && !have_offset) {
+            if (!parse_u32(argv[++i], &offset)) goto invalid;
+            have_offset = 1;
         } else {
-            usage();
-            return 2;
+            goto invalid;
         }
     }
 
@@ -61,17 +81,18 @@ int main(int argc, char **argv)
         usage();
         return 2;
     }
-    if (address == 0) {
-        fprintf(stderr, "node_id_builder: address must be non-zero\n");
+    if (address < 1u || address > 254u) {
+        fprintf(stderr, "node_id_builder: address must be 1..254\n");
         return 2;
     }
-    if (offset < 0 || offset + IRR_NODE_IDENTITY_REGION_SIZE > IMAGE_CAP) {
+    if (offset > IMAGE_CAP - IRR_NODE_IDENTITY_REGION_SIZE ||
+        offset % IRR_NODE_IDENTITY_REGION_SIZE != 0u) {
         fprintf(stderr, "node_id_builder: offset out of range\n");
         return 2;
     }
 
     irr_node_identity_t id;
-    irr_node_identity_make(&id, serial, role, address);
+    irr_node_identity_make(&id, serial, role, (uint8_t)address);
 
     if (image == NULL) {
         const uint8_t *p = (const uint8_t *)&id;
@@ -126,4 +147,8 @@ int main(int argc, char **argv)
     }
     fclose(f);
     return 0;
+
+invalid:
+    usage();
+    return 2;
 }

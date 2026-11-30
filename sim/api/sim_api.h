@@ -98,6 +98,18 @@ irr_time_us irr_sim_api_now_us(void);
  */
 const irr_http_route_t *irr_sim_api_routes(size_t *count);
 
+/** Optional borrowed, isolated model-job service. No built-in substitute.
+ * All callbacks run on the owner thread; tick/progress belongs to the host loop,
+ * never a status GET. Context must outlive registration. NULL detaches. */
+typedef struct {
+    void *ctx;
+    void (*catalog)(void *, const irr_http_request_t *, irr_http_response_t *);
+    void (*start)(void *, const irr_http_request_t *, irr_http_response_t *);
+    void (*status)(void *, const irr_http_request_t *, irr_http_response_t *);
+    void (*cancel)(void *, const irr_http_request_t *, irr_http_response_t *);
+} irr_sim_scenario_source_t;
+bool irr_sim_api_set_scenario_source(const irr_sim_scenario_source_t *source);
+
 /**
  * @brief Project the topology's physical/observed state into a WC world view.
  *

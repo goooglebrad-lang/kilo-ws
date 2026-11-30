@@ -576,9 +576,27 @@ static void test_model_session_never_bootstraps_after_dispatch(void)
     TEST_ASSERT_FALSE(net.configureModelSessions(true, 11, 10, 50000));
 }
 
+static void test_last_transport_token_is_valid_then_fences_without_rollover()
+{
+    Rs485Network net; SimTopology topology = makeDefaultTopology();
+    net.resync(topology); net.step(topology, 0);
+    net.master_.tx_seq = UINT16_MAX - 1u;
+    irr_msg_pc_status_ack_t status{};
+    TEST_ASSERT_TRUE(net.readPcStatus(1, 0, &status));
+    TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, net.master_.tx_seq);
+    TEST_ASSERT_EQUAL_INT(IRR_MASTER_TX_OK, net.transportFault());
+    TEST_ASSERT_FALSE(net.readPcStatus(1, 1000, &status));
+    TEST_ASSERT_EQUAL_INT(IRR_MASTER_TX_EXHAUSTED, net.transportFault());
+    TEST_ASSERT_FALSE(net.readPcStatus(1, 2000, &status));
+    TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, net.master_.tx_seq);
+    irr_wc_topology_t projected{};
+    TEST_ASSERT_TRUE(net.snapshot(&projected)); TEST_ASSERT_TRUE(projected.wc_fault_rs485);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_last_transport_token_is_valid_then_fences_without_rollover);
     RUN_TEST(test_discovery_snapshot);
     RUN_TEST(test_multi_pc_discovery);
     RUN_TEST(test_pc_fault_rs485_offline);

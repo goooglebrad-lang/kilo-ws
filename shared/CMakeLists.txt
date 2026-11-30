@@ -48,6 +48,7 @@ add_library(irr_shared_c STATIC
     data/append_log.c
     data/revision.c
     data/operation_store.c
+    data/operation_query.c
     data/operation_compact.c
     data/history.c
     data/query.c

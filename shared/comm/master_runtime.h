@@ -32,16 +32,21 @@ extern "C" {
 
 /** @brief Default idle gap (in beats) that closes a master RX frame. */
 #define IRR_MASTER_IDLE_GAP 1u
+/** One poll performs at most two maximum-frame lengths of one-byte reads. */
+#define IRR_MASTER_RX_BUDGET (2u * IRR_LINK_FRAME_MAX)
 
 /** @brief Master runtime state. */
 typedef struct {
     const irr_byte_link_t *link; /**< Transport byte link. */
     irr_link_addr_t addr;        /**< Master address. */
     uint16_t session;            /**< Current link session. */
-    uint16_t tx_seq;             /**< Next outgoing sequence. */
+    uint16_t tx_seq;             /**< Last consumed sequence; never wraps. */
 
     irr_stream_parser_t parser;  /**< Inbound frame parser. */
     uint32_t rx_messages;        /**< Messages decoded. */
+    uint32_t rx_read_errors;     /**< Invalid transport counts (saturating). */
+    uint32_t rx_read_stalls;     /**< Available-but-zero reads (saturating). */
+    bool rx_contract_fault;     /**< Invalid RX count fenced this runtime. */
 } irr_master_t;
 
 /** @brief Transmission outcome including partial-write uncertainty. */
@@ -50,7 +55,11 @@ typedef enum {
     IRR_MASTER_TX_BUSY = 1,        /**< Wire is busy. */
     IRR_MASTER_TX_PACK_FAILED = 2, /**< Message could not be encoded. */
     IRR_MASTER_TX_REJECTED = 3,    /**< Transport accepted no bytes. */
-    IRR_MASTER_TX_PARTIAL = 4      /**< Some bytes may have reached the wire. */
+    IRR_MASTER_TX_PARTIAL = 4,     /**< Some bytes may have reached the wire. */
+    IRR_MASTER_TX_EXHAUSTED = 5,   /**< Fresh sequence capacity exhausted; no TX. */
+    IRR_MASTER_TX_INVALID_SESSION = 6, /**< Zero/mismatched session. */
+    IRR_MASTER_TX_INVALID_TOKEN = 7, /**< Exact send did not name a consumed token. */
+    IRR_MASTER_TX_LINK_FAULT = 8 /**< RX contract is fenced; no new TX. */
 } irr_master_tx_result_t;
 
 /**
@@ -73,7 +82,16 @@ typedef struct {
  * @param addr  Master address.
  */
 void irr_master_init(irr_master_t *m, const irr_byte_link_t *link,
-                     irr_link_addr_t addr);
+                      irr_link_addr_t addr);
+/** Correlation-token capacity only, never boot/session or watering authority.
+ * Reinitialization/rotation is a separate caller qualification obligation. */
+bool irr_master_tokens_available(const irr_master_t *m);
+
+/** Shared one-byte-read-attempt budget; zero budget never fabricates an idle gap.
+ * No callback-count error or partial parse is published as a decoded message.
+ * Caller must serialize access and supply a finite budget. */
+bool irr_master_receive_meta_budget(irr_master_t *m, irr_msg_t *out,
+    irr_master_rx_meta_t *meta, size_t *remaining_reads);
 
 /**
  * @brief Encode and queue a payloadless command frame to a node.

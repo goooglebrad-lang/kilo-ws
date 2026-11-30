@@ -1,6 +1,9 @@
 /* Maintenance section: tank status + fill/blow-out/load operations. */
 
+let maintenanceLoad = 0;
+
 async function loadMaintenance() {
+  const generation = ++maintenanceLoad;
   const el = document.getElementById("maintenance-content");
   try {
     let owner;
@@ -10,6 +13,7 @@ async function loadMaintenance() {
       throw new Error(t("maintenance_owner_missing"));
     }
     const maintenance = await getJson("/maintenance");
+    if (generation !== maintenanceLoad) return;
     if ((owner && (owner.available || owner.durable)) || maintenance.source === "owner") {
       renderOwnerMaintenance(el, maintenance);
       return;
@@ -17,6 +21,7 @@ async function loadMaintenance() {
     setState({ maintenance: maintenance });
     renderMaintenanceSection(el, maintenance);
   } catch (e) {
+    if (generation !== maintenanceLoad) return;
     el.innerHTML = "";
     el.appendChild(errorText(e));
   }

@@ -7,6 +7,556 @@ qualification there. Historical entries below describe the state at their date.
 Each step below lists the requirement IDs it implements from `requirements/`
 (see `requirements/README.md`).
 
+## 2026-11-30 Verified Target Time And Evidence Safety
+
+Selected on 2026-11-23 and completed with final verification on 2026-11-30:
+exactly three high-priority software features after Configuration Safety, not the
+separately researched HTTP/SSE/UI reliability work. Focused Werror checks pass6/6;
+the final complete matrices and reconfigured clean Arm gates now pass below.
+
+1. `shared/control/time.{h,c}` now extends unsigned modular 32-bit millisecond
+   deltas into saturating microseconds. PC/VC task adapters use one zero-initialized
+   state per task, with compile-time tick-width/rate guards. Tests cover two wraps,
+   saturation, independent sources, exact PC permit/deadline and VC lease expiry,
+   protective stop/close, PC priming and VC opening timeout across rollover.
+   Sampling must occur at least once per full 32-bit period. No multi-wrap stall,
+   task-liveness, reboot-continuity or actual FreeRTOS/oscillator qualification is
+   inferred from portable tests and target compilation. Advances SYS-T-016/GP-14/16.
+2. PC core/wire refuse zero and unknown-sentinel dose targets without mutation,
+   including when minimum-pulse protection is zero. Saturated dose conversion and
+   pulse-accumulator precision loss invalidate metering, suppress trustworthy
+   completion and stop active work through the sensor-fault path. Overflow remains
+   sticky across reset; an exactly representable relative dose remains valid when
+   only lifetime *volume* saturates. Direct, wire, active/latched, phase and finite
+   boundary tests preserve normal replay/dosing behavior. Advances PC-T-004/011.
+3. Record validation adds role/address semantics to unchanged magic/CRC/16-byte
+   layout; invalid stores do not erase existing backing. Role-bound loading is
+   tested and used by PC/VC mains. SET_ADDRESS 0/255 cannot mutate/rebind/apply;
+   1/254 remain supported. Builder arguments are parsed before narrowing/image
+   access, with strict roles, numbers, duplicates, bounds and offset alignment.
+   New `test_node_id_builder` checks valid boundaries and invalid-input image
+   preservation. Advances COM-T-010/GP-17, not fleet uniqueness/authentication or
+   durable assignment. Existing builder file-I/O failure handling was not expanded.
+
+Independent read-only review found no confirmed material defect. Main integration
+also tests both role-specific loader paths. Rollover fixture electrical/pressure
+inputs are explicitly model-valid, not invented target sensor qualification.
+No full requirement status changed; hardware, PREF-01..03, interrupted-run recovery,
+persistent boot/session authority and firmware limits remain unchanged.
+
+Clean Arm input hash:
+`157b2646631d5d04e0dbbaf9e1806fb7c45a1ea42d96218597f1d15463385d69`.
+ELF-verified flash/RAM: PC15584/3460, VC14192/3428, PSU10028/2828,
+CCU343452/314892. VC has **144 B** flash headroom. Per-task clock state is 16 B;
+reported RAM also includes linker alignment. Existing Pico SDK warning remains
+unsuppressed. No new Agent Manager sessions, commit or push.
+
+### Final Phase Closure
+
+The earlier sanitizer attempt encountered a transient descriptor assertion in
+`test_host_control_service` and stalled `test_concurrent`; it was not counted as
+successful verification. The final phase repairs only these verification fixtures:
+the backpressure test waits for the preceding short response's transient fd to
+close while still requiring the nonreader to retain its slot and meet the original
+send-deadline assertions. The concurrency fixture uses OS-assigned listeners,
+one serialized owner execution thread as in production, bounded client I/O,
+explicit stop/join/close and a CTest15 s timeout instead of fixed ports, competing
+writers and unbounded waits. No product transport behavior or firmware limit was
+changed by this cleanup. Concurrency passes five consecutive executions in EACH
+host/sanitizer build; backpressure passes both focused executions and full runs.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror complete host build and CTest | 213/213: 86 unit,21 integration,102 scenario,four RTOS |
+| ASan+UBSan complete build and CTest, `-E 'rtos_'` | 209/209, leak detection and halt-on-error enabled |
+| Registered Node suites in the complete matrix | 92 watering,18 service,15 history,12 scenario,5 network:142/142, zero skipped |
+| Reconfigured clean-first Arm build, ELF-verified size summary | 4/4, unchanged budgets; not target execution tests |
+
+Final machine-readable evidence is `/tmp/kilo/target-safety-final-host.xml`
+(213 tests,0 failures,0 skipped) and `/tmp/kilo/target-safety-final-sanitize.xml`
+(209 tests,0 failures,0 skipped), with retained CTest logs under the corresponding
+`config-control-baseline` and `config-control-sanitize` builds. Original firmware
+source-input hash and ELF totals above were reverified with the current clean
+`config-control-target` build. Requirement IDs/statuses and hardware remain
+unchanged. Actual FreeRTOS/hardware timing, stack peaks, physical sensing/actuation,
+authenticated fleet provisioning and reboot-persistent authority remain separate
+qualification gates. All three features and the last verification/evidence phase
+are complete. No fourth feature/batch, commit or push was started.
+
+## 2026-11-23 Verified Configuration Safety
+
+Completed the three previously unfinished configuration-safety features and their
+combined verification. These advance GP-01/03/09/33 and SYS-T-008/SYS-T-009/
+WC-F-001/PC-F-002 without promoting full requirement statuses or changing hardware,
+firmware limits, fallback preferences or interrupted-run authority.
+
+1. `irr_config_zone_budget_feasible()` validates an identified canonical zone
+   against commissioned rolling cap and capacity minus protected reserve. It uses
+   checked effective per-zone/per-plant dose, not the configured volume ceiling;
+   equality is allowed and OFF consumes no dose. The host binding callback uses
+   it for both mutation and recovery. Inventory and recent usage are not inputs.
+   Tests cover both independent limits, multiplication, overflow/sentinel/invalid
+   facts, OFF, equality, empty current inventory, unchanged revision/media on
+   invalid writes, and incompatible recovery without rewriting persisted bytes.
+2. Network GET/success exposes its dedicated revision; POST requires exact
+   `expected_revision` and strict schema. Stale edits/secret clearing return409
+   before mutation. Omission preserves the secret; explicit empty clears it only
+   under matching CAS. Persistent host commits synchronously publish the shared
+   snapshot using existing atomic rename/file+directory fsync barriers before
+   publishing credentials/revision/success. No SD history flush or on-disk format
+   change is introduced. Ambiguous callback failure retains old public state and
+   fences further writes AND periodic/shutdown snapshot saves. RAM readback,
+   callback replacement and missing-file loads cannot clear host uncertainty;
+   actual disk recovery/restart is required. Missing persistence configuration
+   fails closed; explicit ephemeral mode is visibly nondurable. The winning
+   validated slot is retained rather than reread unchecked. UI uses fetched CAS,
+   blocks concurrent submits and requires explicit reload after stale/uncertain
+   results without replay or automatic rebase.
+3. `irr_standalone_program_valid()` checks bounded count, recurrence semantics and
+   positive known doses independently of caller flags. Invalid loads are refused
+   without replacing current state; accepted replacement clears valid/enabled.
+   Empty programs may load disabled but cannot acquire AUTO authority. Readback
+   validates both programs before comparison and revokes both authority flags on
+   failure. Matching readback does not grant enable; invalid modes are refused.
+   Active delivery still blocks loading/enable/ownership changes; validation does
+   not fabricate a physical stop. Fourteen standalone cases cover boundaries,
+   NULL/oversize, invalid recurrence/dose, empty/equal-invalid programs, authority
+   replacement and readback failures. This is not complete target PC-only mode.
+
+Focused CTest7/7 passed, including actual HTTP network commit immediately followed
+by SIGKILL without intervening sleep/readback/shutdown, restart and stale-secret
+clear refusal. Multiple commits exercise replacement, omission and clearing.
+Fault tests cover publication ordering, missing/ephemeral setup, ambiguous commit,
+old public state, blocked saves and actual disk reload. Five new Node cases are
+registered as `test_browser_network`; other Node suites remain green. Independent
+read-only review found no confirmed material defect. UI does not pre-disable from
+`write_fenced`/`persistence_scope`; backend refusal remains authoritative.
+
+| Executed final gate | Result |
+| --- | --- |
+| Werror host full build and CTest | 212/212: 86 unit, 20 integration, 102 scenario, four RTOS |
+| ASan+UBSan full build and CTest, RTOS excluded | 208/208, leak detection and halt-on-error enabled |
+| Registered Node suites | 92 watering,18 service,15 history,12 scenario,5 network:142/142, zero skipped |
+| Reconfigured clean-first Arm build and ELF verification | 4/4, unchanged budgets; not target execution tests |
+
+Final host/sanitizer suites were rerun sequentially and passed after integration.
+Builds remain `/tmp/kilo/config-control-baseline`,
+`/tmp/kilo/config-control-sanitize`, `/tmp/kilo/config-control-target`.
+Current firmware input hash:
+`39e6446466d64cf8cc8ffbe2c93cc57a774325e55a52f5e06a5dc3a102205ded`.
+ELF flash/RAM remains PC15372/3428, VC14124/3404, PSU10028/2828,
+CCU343444/314892. VC headroom remains212 B. Existing Pico SDK unused-parameter
+warning remains unsuppressed; no limits were relaxed.
+
+The earlier statement that network CAS lacked per-response host persistence is
+superseded by this completed callback/acceptance path. SIGKILL plus fsync publication
+tests do not establish measured power-loss behavior, rollback resistance, target
+media or radio integration. Real browser/layout/multi-tab qualification and complete
+standalone runtime/boot/budget/hardware integration remain separate. No commit,
+push, new Agent Manager session or fourth batch was started. This batch is complete.
+
+## 2026-11-23 Verified Node Command Safety
+
+Selected on 2026-11-22 and completed after continuation: three high-impact
+GP-13/14/16 software slices advancing COM-T-017, before more simulator/UI work.
+Regression tests first reproduced each unsafe acceptance; no hardware, wire
+payload, firmware limit or unapproved fallback preference changed.
+
+1. PC scoped STOP in safe idle/OFF retains the existing volatile operation
+   high-water as a cancellation tombstone. A delayed START for that or an older
+   ID cannot energize; newer IDs still use normal admission. Repeated fencing is
+   harmless and local reset preserves it. No active ID, output, fault, meter,
+   stop verification or completion is fabricated/cleared. Older/mismatched STOP
+   cannot disturb live work or fence its future successor. Faulted/locked or
+   uncertain terminal state is not silently rearmed. A pending TX reply cannot
+   block this protective fence and is never overwritten.
+2. Node ingress permits only request-direction messages from master address,
+   with nonzero session/sequence. All but HELLO and STOP_ALL require unicast to
+   the nonmaster node. Policy runs before both ordinary and protective apply,
+   including backpressured/faulted TX. Broadcast STOP_ALL invokes protection
+   without allocating an ACK, avoiding simultaneous protective replies; an older
+   response is retained. HELLO discovery behavior remains, not collision-qualified
+   inventory. Source/token structure is not authentication or session freshness.
+3. PC START replay matches original outlet, volume, absolute deadline and initial
+   permit. The wire adapter canonicalizes retry-relative durations using retained
+   original receipt time, including after renewal. The core refuses changed intent;
+   exact retries change no meter/deadline/permit. Renewal replay requires identical
+   sequence AND original duration even if both durations clamp identically. Zero,
+   older and wrapped sequences are refused; UINT32_MAX has no next renewal, also
+   through the convenience helper. Expiry/terminal/fault checks precede duplicate
+   success. Three 64-bit context fields add 24 B RAM; no dynamic allocation/cache
+   or persisted structure changed.
+
+Twelve new Unity cases in existing `test_pc_node` (now24) and `test_node_runtime`
+(now18) cover cancellation order, reset/high-water boundary, unrelated active IDs,
+fault/locked/uncertain state, all message-direction/broadcast classes, nonmaster
+sources, zero tokens, protection under backpressure AND faulted TX, immutable wire
+and direct-core intent, changed renewal duration, sequence exhaustion, exact permit
+expiry before step, real FAULT/STOPPED transitions and retained valid prior dose.
+Existing clamp tests now explicitly reject different durations that produce the
+same clamped expiry. Independent read-only review found no confirmed code defects;
+the suggested expiry/clamp/measurement coverage was added and verified.
+
+| Executed gate | Result |
+| --- | --- |
+| Werror host build/full CTest | 211/211: 86 unit, 19 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/full CTest, `-E 'rtos_'`, leak detection and halt-on-error | 207/207; final continuation rerun also passes |
+| Registered Node suites, inside full matrix | 92 watering, 18 service, 15 history, 12 scenario: 137/137, zero skipped |
+| Reconfigured, clean-first Arm build and ELF resource summary | 4/4, original limits unchanged; not target execution tests |
+
+Builds: `/tmp/kilo/config-control-baseline`, `/tmp/kilo/config-control-sanitize`,
+`/tmp/kilo/config-control-target`. Reconfiguration refreshed the source-input
+manifest before the final clean Arm build; input hash:
+`10a9f506490668945ec3c50a7f02fb6c613e04867cdfb185163bb3e6f2cf3889`.
+Flash/RAM: PC15372/3428, VC14124/3404, PSU10028/2828,
+CCU343444/314892. The common ingress guard adds 64 B VC flash; remaining VC
+headroom is **212 B**. Existing Pico SDK unused-parameter warning remains
+unsuppressed. Stack peak, actual UART/DE timing and physical behavior are not
+qualified by these compiler/resource checks.
+
+These are volatile live-runtime guards, not reboot-safe authority, authenticated
+commands, historical result replay caching or measured hydraulic acceptance.
+Boot/session establishment, target RX ring/overrun/TX-complete, bus arbitration,
+physical stop/isolation and receiver result-cache integration remain outstanding.
+No full requirement status flipped, no added hardware, no commit/push, no new
+Agent Manager sessions and no fourth feature/batch started.
+
+## 2026-11-22 Verified Requested Scenario Evidence
+
+Completed exactly the three additional MVP steps selected after the master-safety
+batch, then paused. This advances SIM-F-002 and GP-24/31/32, not complete simulator
+or physical qualification. The old endpoint ignored input and ran a trivial
+`builtin-reach`; there is now no silent substitute or `ok:true` from that path.
+
+1. `sim/scenario/catalog.{h,cpp}` validates trusted registered YAML/config files,
+   rejects symlinks/unsafe IDs/oversized or duplicate assets, sorts exact file IDs
+   and pins both input texts and canonical content digests. Failure publishes no
+   old/partial registry. Limits: 128 assets, 64 KiB per file, 128 assertions and
+   120,000 virtual milliseconds. Declared YAML IDs are distinct metadata, not
+   request paths. The repository catalog passes the focused smoke test.
+2. `apps/scenario_jobs.{h,cpp}` runs the existing headless executable as a separate
+   process, never `runScenario()` in the parent HAL domain. Pinned copies go into
+   a private directory; no request path, shell execution or user YAML upload is
+   accepted. One job is active; stdout/stderr are drained nonblocking with an 8 KiB
+   per-call budget and at most 64 KiB retained. Limits request 30 s wall, 15 s CPU,
+   1 s termination grace, 1 MiB per regular file, 32 fds and no core dumps. Normal
+   address space is 256 MiB; ASan explicitly skips this for virtual shadow mapping.
+   Requested/applied/unknown memory-limit states are distinguished. Parent fds and
+   credentials/loader environment are not inherited; stdin is null, with only
+   locale and sanitizer options retained. PID reservation through WNOWAIT avoids
+   signalling a reused group. Cancellation/timeout/owner priority kill and reap;
+   parent death kills the trusted runner. Normal cleanup removes private files;
+   abrupt server death may leave bounded private scratch artifacts, never owner
+   state. This is not a sandbox for untrusted code or arbitrary YAML.
+3. Optional copied scenario callbacks expose catalog, exact selection/start,
+   latest/scoped readback and scoped cancellation. The Simulator UI requires an
+   explicit registered choice, shows the actual job/fixture identity, unknown
+   progress, verified verdict and bounded captured record. It never derives a
+   percentage, automatically replays POST, adopts a mismatched result or cancels a
+   different job. Running tests does not pause/enable watering; owned/busy/recovering
+   control is refused, and a later owner transition cancels only the model job.
+
+Execution is explicitly opt-in: `--scenario-jobs`, or `SCENARIO_JOBS=1` for the
+launcher. This also avoids catalog-parsing cost on ordinary control startup.
+Disabled/missing service is 503. Main-loop polling, not GETs or the paused live
+world, advances process observation. Model results always state isolated scope,
+`shared_owner_coverage:false` and `physical_qualification:false`. A pass/fail
+requires normal exit plus a complete untruncated report matching declared ID,
+all requested assertion kinds/observations/operators/values and counts, consistent
+pass flags and exit code. Runner JSON strings now escape correctly. Raw output
+is byte-safe hex; display decoding is not a claim of complete artifact retention.
+
+Tests include catalog boundaries/content pinning; actual distinct pass/fail;
+GET purity; strict/stale requests; no cancellation of an old ID; timeout/escalation;
+forged/truncated reports; descriptor/environment isolation; abrupt parent death and
+reaping. Test-only private access cleans the crash-test scratch directory, without
+a production hook. HTTP acceptance executes two different actual fixtures while
+the parent world is paused, preserves its generation/time, refuses start while
+owned, and preserves run/budget/clock/arming after clean-close and model execution.
+The 12 new Node cases cover explicit selection, scoped IDs, false verdict/progress,
+loss/readback/no replay, visible refusal, stale polls and sequential polling.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror host build/full CTest | 211/211: 86 unit, 19 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/full CTest, `-E 'rtos_'`, leak detection and halt-on-error | 207/207; no reported sanitizer diagnostics |
+| Registered Node suites | 92 watering, 18 service, 15 history, 12 scenario: 137/137, zero skipped |
+| Clean-first Arm build and refreshed ELF resource summary | 4/4, original limits unchanged |
+
+The isolated builds remain `/tmp/kilo/config-control-baseline`,
+`/tmp/kilo/config-control-sanitize`, `/tmp/kilo/config-control-target`.
+Two obsolete same-workspace verification builds were cleaned for temporary-space
+capacity; source, persisted state, reports and current builds were preserved.
+Firmware input hash remains
+`5a68a2843e5ddc4a1a35d1f0aa9f09d20a99682fdf48ae2273876622a4a6be32`:
+new process/UI tools are host-only. Flash/RAM: PC14872/3404, VC14060/3404,
+PSU9964/2828, CCU343396/314892. VC still has **276 B** flash headroom.
+Existing Pico SDK warning remains unsuppressed.
+
+Live-owner equivalence, independent plant/conservation oracles, full fault/noise
+fidelity, complete seed/trace bundles, durable job history, actual browser/layout,
+target drivers/media and physical qualification remain open. Registered fixtures
+and executor binary are trusted; digests/IDs are not authentication or binary
+attestation. Model success grants no control, clears no fault and is not physical
+acceptance. No full requirement statuses flipped, no hardware changed, no commit
+or push, and no further batch started. User's combined goal is complete; paused.
+
+## 2026-11-22 Verified Master Bounds and Token Fencing
+
+Completed the interrupted master-safety batch before starting the user's next
+three steps. These are GP-13/14/16/19 and COM-T-018 software contributions, not
+qualified persistent sessions or target driver timing.
+
+1. Master receives use at most `IRR_MASTER_RX_BUDGET` one-byte read attempts
+   (82 with the current frame bound); the service shares a finite per-step budget.
+   Partial frames survive budget exhaustion; zero reads do not inject zero bytes
+   or manufacture idle gaps. Overreported counts latch an RX/TX contract fault
+   and clear partial parsing. Invalid decoded payloads do not publish metadata or
+   inflate decoded-message counts. Diagnostic counters saturate.
+2. Fresh sequence allocation never wraps through zero. Zero sessions and exhausted
+   counters send no bytes. A last valid token is usable; busy/rejected zero-byte
+   attempts do not consume it, while partial/uncertain transmission does. Exact
+   send requires a nonzero consumed token in the configured session; it neither
+   allocates future tokens nor guarantees payload identity/receiver deduplication.
+   The last outstanding valid reply can complete before later queued work faults.
+3. Token and RX-contract faults latch the bus service, retain explicit per-request
+   cancellation causes and reject later submission without session reset. Old
+   buffered replies cannot become completion after the fault. Target bus faults
+   fail BUS boot readiness and invoke existing ABORT/revocation. The simulator
+   exposes the latched transport fault and fences before owner stepping AND after
+   dispatch: exhaustion discovered by the emitted command cannot leave ownership
+   live until another HTTP request. Revocation occurs once, not on every tick.
+
+`test_master_safety` has 12 cases for continuous RX, queued/response deadlines,
+partial/zero reads, malformed counts/payloads, saturation, last-token encoding,
+busy/rejected/partial TX, exact-token validation, fault notifications and service
+reinitialization without token reset. `test_rs485_network` checks the last valid
+wire transaction then exhaustion without rollover. `test_sim_bus_fence` includes
+the actual producer source and test-only private access (no production test hook)
+to prove command-time exhaustion revokes within that same owner call, preserves
+the durable revocation and does not report successful delivery.
+
+| Executed gate | Result |
+| --- | --- |
+| Werror host build/full CTest | 207/207: 84 unit, 17 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/full CTest, `-E 'rtos_'`, leak detection and halt-on-error | 203/203; no reported sanitizer diagnostics |
+| Existing Node regression suites | 125/125, including actual server |
+| Clean-first Arm build and refreshed ELF resource summary | 4/4; original limits unchanged |
+
+Build roots remain `/tmp/kilo/config-control-baseline`,
+`/tmp/kilo/config-control-sanitize`, `/tmp/kilo/config-control-target`.
+Firmware input hash:
+`5a68a2843e5ddc4a1a35d1f0aa9f09d20a99682fdf48ae2273876622a4a6be32`.
+Flash/RAM bytes: PC14872/3404, VC14060/3404, PSU9964/2828,
+CCU343396/314892. VC headroom remains **276 bytes**. The existing Pico SDK warning
+remains unsuppressed. Callback count bounds assume finite callback execution and
+are not measured ISR/driver/physical stop-time evidence.
+
+Operational limit: one configured master context has 65,535 fresh sequences.
+It fails closed at exhaustion; no automatic session rotation or new authority is
+invented. Default session 1 is still a bring-up/model correlation value. Qualified
+boot/session handover, long-running transport renewal, raw legacy link-model
+semantics, drivers/media and physical isolation remain separate gates. Full
+requirement statuses are unchanged. The user authorized a subsequent three-step
+MVP batch, selected only after this verification boundary.
+
+## 2026-11-16 Verified Host Access and Retained-Request Safety
+
+Completed the next three bounded MVP steps and paused. This advances GP-26,
+COM-T-013, UI-T-004/007 and SYS-T-003 without claiming authentication or target
+HTTP deployment qualification.
+
+1. Added host-only `apps/http_access.{h,cpp}`: immutable bounded allowlisting of
+   localhost/loopback, explicit bind IP and up to eight distinct DNS/IPv4 names.
+   Explicit Host ports match the actual listener, including OS-assigned port zero.
+   Wildcards, userinfo, malformed/ambiguous hosts and unlisted DNS rebinding names
+   are refused. Bare Host remains only a documented native/default-port exception.
+   Non-loopback bind requires `--allow-lan`; wildcard bind additionally requires
+   explicit trusted hosts. Invalid policy returns before namespace provisioning.
+   The launcher now also defaults to loopback, forwards quoted array arguments,
+   requires explicit LAN settings and can inspect its command with `--dry-run`
+   without starting or writing runtime state. Inspection is not full validation.
+2. Added an optional shared header guard and wired it on both actual host ports
+   before body handling or route/fallback dispatch. API reads, mutations and
+   OPTIONS reject foreign/null/wrong-scheme origins and non-same-origin fetch
+   metadata. Valid public landing GET navigation remains supported. Access denial
+   identifies its transport layer and says only this request was not dispatched;
+   it says nothing about an earlier attempt. Existing shared wrappers remain
+   compatible and do not silently acquire host policy in unrelated embeddings.
+3. Retained START now persists versioned in-flight/ambiguity metadata before POST.
+   Lost replies and reload during flight remain ambiguous through later 400/409
+   actor refusals. Generic/transport errors never grant discard/new-request
+   permission. Only a recognized actor refusal without prior ambiguity/admission
+   can offer an explicit new request. Old rejection metadata is conservative,
+   not silently upgraded. Same-key response or readback matching authority, key,
+   zone and revision can recover a lost operation ID without another START.
+   Existing intent-ownership/provenance fences, STOP and ABORT remain available.
+
+New tests cover Host/port/DNS grammar, bounded lists, header-only dispatch denial,
+both listeners, API reads and preflight, native/same-origin compatibility, explicit
+LAN and custom hosts, unchanged run/configuration/ledger after denied ABORT,
+valid ABORT, early invalid-policy persistence protection and launcher quoting.
+Browser regressions cover unknown earlier outcomes, later refusals, in-flight
+reload/stale response, legacy metadata and qualified lost-ID recovery.
+
+Verification corrected old fixture mismatches/races rather than weakening safety
+assertions: completed/fragmented legitimate requests now have a valid Host; fd
+cleanup waits a bounded interval after final bytes; the WC API fixture owns an
+OS-assigned listener instead of shared port 18080, joins its server thread, and
+tests early denial without sending a body the server deliberately will not read.
+Final suites run with four workers within each build, separately across builds.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror host build/full CTest | 205/205: 82 unit, 17 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/full CTest, `-E 'rtos_'`, leak detection and halt-on-error | 201/201; no reported sanitizer diagnostics |
+| Registered Node suites | 92 watering, 18 service, 15 history: 125/125, zero skipped, including actual server |
+| Launcher | Bash syntax and copied-script dry-run/quoting/no-state checks pass; binary policy is separately exercised over HTTP |
+| Clean-first Arm build/resource summary | 4/4, original limits unchanged |
+
+Build roots remain `/tmp/kilo/config-control-baseline`,
+`/tmp/kilo/config-control-sanitize`, `/tmp/kilo/config-control-target`.
+Firmware input hash remains
+`e956c7c0b354beffe99ab15945c8074be90a09e5e3cb2c95efe092d60abe33cc`:
+the new host-access library is not a firmware component. Flash/RAM bytes remain
+PC14872/3404, VC14060/3404, PSU9964/2828, CCU342964/314892. VC headroom is
+**276 bytes**; no hardware, target budget or storage schema changed. Existing
+Pico SDK warning is unsuppressed.
+
+These are containment and client-evidence improvements, not authentication, TLS,
+proxy trust, session-token authorization, Internet safety, cross-tab transactions
+or independent rollback protection. Native clients can forge headers. An
+unconfirmed intent without qualified receipt may remain blocked pending future
+audited reconciliation; it is never automatically erased or re-enabled. Browser
+layout/Playwright, target transport/media/drivers and physical qualification remain
+open. No full requirement statuses flipped; no commit, push or following batch.
+
+## 2026-11-16 Verified Recent Outcomes and History
+
+Completed the next three bounded MVP steps from `requirements/STATUS.md`,
+contributing to GP-25/27/28/29 without claiming complete lifetime history.
+
+1. Added `shared/data/operation_query.{c,h}`: a pure, allocation-free projection of
+   the existing fixed operation-result slots, ordered by descending operation ID,
+   four records per page. Canonical SHA-256 over identity and every projected view
+   field binds continuation to logical content. No padding/native-layout hashing,
+   media access, journal writes, permission checks or actuator calls occur. Changes
+   to outcomes, records or identity invalidate continuation; unrelated journal
+   appends do not. In-place continuation and full-slot pagination are tested.
+2. Added strict `GET /api/v1/operations/history` with canonical offset/generation,
+   explicit `recent_owner_projection`/incomplete coverage, exact string quantities,
+   unknown/null fields and operation-local monotonic timestamps. Missing/failed
+   sources never fall back to legacy logs. Source metadata and descending IDs are
+   validated before responding. Stale generations return 409; malformed requests
+   fail before owner access. History records omit admission/readiness action flags.
+   The runtime publishes this through an optional pure callback. `/budget` also
+   publishes its available owner identity so a separate ledger observation cannot
+   silently be attached to another namespace's history.
+3. Owner history now renders actual phases/outcomes, requested/reserved/common-
+   meter/estimated/uncertain quantities and a separately identified current ledger.
+   Unknown inventory is not zero; common-meter volume is not a per-plant receipt;
+   conservative lifetime charge is not measured consumption or a sum of rows.
+   Changed/invalid pages discard earlier rows and require explicit refresh. Missing
+   or foreign ledger identity is unavailable, not substituted. Fetches are bounded,
+   stale renderers cannot overwrite new views, and no history action submits work.
+   Explicitly unattached legacy views retain their existing routes.
+
+Real HTTP acceptance records an active operation, SIGKILLs the host, then verifies
+the retained uncertain terminal result and rejection of the old generation. The
+actual-server Node workflow also loads the new history screen after STOP/ABORT.
+Unit/browser cases cover full-capacity pages, exact wide integers, unknowns, strict
+queries, shrinking windows, invalid source metadata, identity changes, duplicate
+IDs, independent budget failure and saturation, legacy routing and delayed replies.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror host build and full CTest | 203/203: 81 unit, 16 integration, 102 scenario, four RTOS |
+| ASan+UBSan build/full CTest, `-E 'rtos_'`, leak detection and halt-on-error | 199/199; no reported sanitizer diagnostics |
+| Registered Node suites | 85 watering (including actual history HTTP), 18 service, 15 history: 118/118, zero skipped |
+| Clean-first Arm build and refreshed ELF resource summary | 4/4, original limits unchanged |
+
+Build roots: `/tmp/kilo/config-control-baseline`,
+`/tmp/kilo/config-control-sanitize`, `/tmp/kilo/config-control-target`.
+Firmware input hash:
+`e956c7c0b354beffe99ab15945c8074be90a09e5e3cb2c95efe092d60abe33cc`.
+Flash/RAM bytes: PC14872/3404, VC14060/3404, PSU9964/2828,
+CCU342964/314892. VC still has only **276 bytes** of flash headroom. The target
+build compiles the portable query but does not prove target HTTP composition or
+runtime stack/timing. Existing Pico SDK warning remains unsuppressed.
+
+This is only the current fixed result-slot projection, not enumeration of every
+record retained in the journal, complete lifetime/civil-time history, SD merging,
+date-range analytics or allocation of common water to individual plants. Digest
+continuity is not authentication, independent rollback protection or a persistent
+boot/session grant. No new storage schema or wet authority was introduced.
+Playwright/browser layout, target media/drivers, physical qualification and audited
+recovery remain open. Full requirement statuses remain unchanged. Paused after the
+three steps without committing, pushing or starting another batch.
+
+## 2026-11-16 Verified Policy and Service Workflows
+
+Completed the selected three-task MVP batch after the worker usage-limit
+interruptions. Existing partial work was preserved; no subsequent batch started.
+This is bounded software evidence for UI-F-016/018/019 and related WC policy,
+service and maintenance views, not full requirement or physical qualification.
+
+1. Structured owner-zone controls cover the existing OFF/schedule/moisture,
+   single-recurrence, dose/plant, limit, threshold/hysteresis, soak and campaign
+   schema. Existing CAS remains authoritative; conflicts/uncertain responses keep
+   drafts, editing does not arm, and wide quantities stay exact. Advanced JSON
+   remains optional. A pure revision-pinned persisted-zone preview reuses the
+   loop's claim/watermark-aware scheduler and actual owner clock/offset. OFF,
+   moisture, invalid clock, pending scan and no occurrence are explicit diagnostics;
+   moisture windows are never presented as scheduled doses. Preview is not a
+   reservation, draft simulation, permission or new occurrence-claim mechanism.
+2. Owner control screens replace unsupported AUTO/SLAVE/TEST/raw-actuator actions
+   with actual run phase and deliberate clean-close/open requests. CLOSE requires
+   an explicit restart-enable choice; OPEN is explicit enable. Busy refusal never
+   cancels work. Ambiguous replies require readback before another deliberate
+   request, with no automatic enable replay. Revoked/interrupted authority stays
+   blocked. ABORT remains independently accessible; scoped STOP stays in watering.
+3. Control and SSE share a pure owner projection, distinguishing unavailable,
+   inhibited, incomplete eligibility and fully evidenced readiness. With no known
+   blocker but incomplete checks, state is `eligibility_unknown`, not a fabricated
+   ready or definitive inhibit. Maintenance reads the same owner budget/profile as
+   `/budget`, preserving exact inventory/reserve/uncertainty and unavailable states.
+   Unsupported wet operations remain server-refused and absent from owner UI.
+   Legacy unattached views remain supported; no second maintenance ledger is used.
+
+Recovery fixed a missing pure budget-read helper and one stale aggregate callback
+initializer. Existing pump/valve response observations were restored from the
+registered world source, explicitly separate from owner authority (unknown/null
+without a source; valve observations electrical-only). They never fall back to
+cached legacy defaults or substitute hydraulic/admission evidence. A late
+maintenance response can no longer overwrite a newer observation.
+
+Actual-server Node acceptance now checks saved-policy preview without run mutation,
+owner control/SSE consistency, shared ledger quantities and direct unsupported wet
+POSTs leaving the ledger unchanged. Actor HTTP checkpoint acceptance still covers
+busy close, cold cycles and revoked restart; Node service tests cover explicit UI
+choices, wide revisions, response loss/readback and retained safety access.
+
+| Final executed gate | Result |
+| --- | --- |
+| Werror host build and full CTest | 201/201: 80 unit, 15 integration, 102 scenario, four RTOS |
+| ASan+UBSan full build/CTest, `-E 'rtos_'`, leak detection and halt-on-error | 197/197; no reported sanitizer diagnostics |
+| Registered Node tests | Watering 85/85 including actual server; service/control/maintenance 18/18; zero skipped |
+| Clean-first Arm build and refreshed ELF resource summary | 4/4, no budget or hardware changes |
+
+Build roots remain `/tmp/kilo/config-control-baseline`,
+`/tmp/kilo/config-control-sanitize` and `/tmp/kilo/config-control-target`.
+Firmware input hash:
+`3af6be7f5afcf5eb93f62c1e256e900d18ac632f10db27d921d805e89c26dc08`.
+Flash/RAM bytes: PC14872/3404, VC14060/3404, PSU9964/2828,
+CCU342964/314892. VC flash headroom remains **276 bytes**. ARM gates do not prove
+the host HTTP/frontend paths are composed on target. The existing Pico SDK warning
+remains unsuppressed. Playwright/browser execution and layout remain unverified;
+dependencies/binaries are absent. Physical metering/split/isolation, wet service
+jobs, audited interrupted-run recovery, target drivers/media and persistent session
+authority remain open. No unapproved fallback preference, new calibration,
+automatic re-enable or hydraulic mode was introduced. Full requirement statuses
+remain unchanged. Paused without committing or pushing.
+
 ## 2026-11-16 Verified Feedback, Validity and Readiness
 
 Completed the explicitly approved next three software tasks in

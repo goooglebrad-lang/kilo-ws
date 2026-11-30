@@ -17,6 +17,35 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 - A target build sets `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi.cmake`,
   which early-returns into `firmware/` only.
 
+### Host Access Policy
+
+The binary and launcher default to loopback. Non-loopback `--bind` requires
+`--allow-lan`; wildcard `0.0.0.0` also requires explicit `--trusted-host` names.
+The launcher mirrors this through `BIND`, `ALLOW_LAN=1` and comma-separated
+`TRUSTED_HOSTS`, using quoted argument arrays rather than evaluation. It no longer
+discovers or silently trusts a local interface. `./start.sh --dry-run` prints the
+command without starting a process or creating `.run`; it is inspection, not full
+binary policy or socket-availability validation. Launcher ports are 1..65535;
+direct server port 0 is supported and reports the actual assigned port.
+
+These flags do not provision, arm, authenticate, encrypt or authorize watering.
+Native clients can forge Host/Origin; trusted network isolation is still required.
+Shared HTTP embeddings must explicitly use `irr_http_serve_guarded` with their
+own listener policy; old serving wrappers do not acquire host policy implicitly.
+
+### Optional Scenario Jobs
+
+`--scenario-jobs` (launcher `SCENARIO_JOBS=1`) enables the registered isolated
+headless fixture service. Ordinary startup does not parse the catalog or enable
+execution. Building `sim_wc_server` also builds its sibling `irrigation-sim`.
+Development fixture/config directories are registered from the build's source
+tree; installations missing them report unavailable instead of falling back.
+The Linux host manager uses fork/exec, process groups, parent-death signalling,
+nonblocking pipes and resource limits; it is not compiled into firmware.
+Source/catalog/operator and runner binary are trusted, not arbitrary uploaded code.
+ASan's virtual shadow mapping requires the explicit address-cap exception reported
+by the API. Other caps and report-integrity checks still apply.
+
 ## 2. Libraries
 
 | Library | Language | Sources |
@@ -27,6 +56,8 @@ shared/  controllers/  hal/  sim/  apps/  [tests/]
 | `irr_wc_psu` | C++17 | `psu_controller` |
 | `irr_wc_api` | C11 | `wc/api/wc_api.c`, `configuration_api.c`, `operation_api.c`, `control_run_api.c` (borrow owner callbacks; link `irr_wc_ccu` for the C bridge) |
 | `irr_host_control` | C++17 | `apps/control_owner.cpp`, host paged-media/profile lifecycle over one borrowed `CcuRuntime` |
+| `irr_host_access` | C++17, host-only | `apps/http_access.cpp`, bounded host/LAN policy and pre-dispatch guard |
+| `irr_scenario_jobs` | C++17, Linux host-only | `apps/scenario_jobs.cpp`, isolated finite execution over pinned `ScenarioCatalog` assets |
 | `irr_host` | C | `sim/core/engine.c` |
 | `irr_sim` | C++17 | `sim/world/*` (incl. `wc_projection.cpp`), `sim/scenario/*` (links yaml-cpp) |
 | `irr_sim_api` | C++17 | `sim/api/sim_api.cpp` |
@@ -49,8 +80,13 @@ retains the existing compatibility snapshot format. `--ephemeral` is explicit,
 mutually exclusive with persistent options, and creates no persistence artifacts.
 Invalid existing snapshots are refused, not replaced with default state. Locks
 prevent concurrent use; compatibility snapshots, SD/lock paths, profile and control
-media cannot alias. Periodic compatibility snapshots are **not** per-response
-durability and are never the typed configuration authority.
+media cannot alias. Periodic compatibility snapshots are **not** general
+per-response durability and are never the typed configuration authority.
+Network configuration is the narrow exception: its CAS commit synchronously
+publishes/fsyncs the shared host snapshot before success, without flushing SD
+history. Ambiguity fences further network writes and compatibility saves until
+actual disk recovery. Explicit ephemeral network commits remain nondurable;
+unconfigured persistence rejects writes. This does not qualify target media.
 
 Without `--control-profile`, product watering is inhibited while inspection and
 the physical test UI remain available. The shared runtime never invents a plan,

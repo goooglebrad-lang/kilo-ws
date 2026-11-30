@@ -45,6 +45,33 @@ static void test_calendar_validity_field(void)
     TEST_ASSERT_TRUE(t.valid);
 }
 
+static void test_tick_wrap_preserves_elapsed_time(void)
+{
+    irr_tick_clock_t clock = {0};
+    const uint64_t before = (uint64_t)UINT32_MAX - 1;
+    TEST_ASSERT_EQUAL_INT64(before * 1000, irr_time_tick_ms(&clock, UINT32_MAX - 1));
+    TEST_ASSERT_EQUAL_INT64((before + 1) * 1000, irr_time_tick_ms(&clock, UINT32_MAX));
+    TEST_ASSERT_EQUAL_INT64((before + 2) * 1000, irr_time_tick_ms(&clock, 0));
+    TEST_ASSERT_EQUAL_INT64((before + 3) * 1000, irr_time_tick_ms(&clock, 1));
+    TEST_ASSERT_EQUAL_INT64((before + 3) * 1000, irr_time_tick_ms(&clock, 1));
+    TEST_ASSERT_EQUAL_INT64((before + 4) * 1000, irr_time_tick_ms(&clock, 2));
+    TEST_ASSERT_EQUAL_INT64((((uint64_t)1 << 33) - 1) * 1000,
+        irr_time_tick_ms(&clock, UINT32_MAX));
+    TEST_ASSERT_EQUAL_INT64(((uint64_t)1 << 33) * 1000,
+        irr_time_tick_ms(&clock, 0));
+}
+
+static void test_tick_extension_saturates_and_keeps_sources_independent(void)
+{
+    irr_tick_clock_t a = {0}, b = {0};
+    a.elapsed_us = IRR_TIME_NEVER - 500;
+    TEST_ASSERT_EQUAL_INT64(IRR_TIME_NEVER, irr_time_tick_ms(&a, 1));
+    TEST_ASSERT_EQUAL_INT64(IRR_TIME_NEVER, irr_time_tick_ms(&a, UINT32_MAX));
+    TEST_ASSERT_EQUAL_INT64(IRR_TIME_NEVER, irr_time_tick_ms(&a, 0));
+    TEST_ASSERT_EQUAL_INT64(1000, irr_time_tick_ms(&b, 1));
+    TEST_ASSERT_EQUAL_INT64(2000, irr_time_tick_ms(&b, 2));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -53,5 +80,7 @@ int main(void)
     RUN_TEST(test_compare);
     RUN_TEST(test_is_due_inclusive);
     RUN_TEST(test_calendar_validity_field);
+    RUN_TEST(test_tick_wrap_preserves_elapsed_time);
+    RUN_TEST(test_tick_extension_saturates_and_keeps_sources_independent);
     return UNITY_END();
 }

@@ -172,6 +172,10 @@ public:
     bool readPcLevel(uint32_t serial, int64_t now_us, int64_t *level_ml);
     /** Correlated wire observation only; contains no raw Hall/session proof. */
     bool readPcStatus(uint32_t serial, int64_t now_us, irr_msg_pc_status_ack_t *out);
+    /** Latched transport failure, never physical-isolation/session evidence. */
+    irr_master_tx_result_t transportFault() const {
+        return master_.rx_contract_fault ? IRR_MASTER_TX_LINK_FAULT : transport_fault_;
+    }
 
     /**
      * @brief Read the PC's correlated wire delivery state for the coordinator feedback
@@ -396,6 +400,7 @@ private:
 
     irr_bus_t bus_{};
     irr_master_t master_{};
+    irr_master_tx_result_t transport_fault_ = IRR_MASTER_TX_OK;
     irr_byte_link_t master_link_{};
     irr_bus_byte_link_ctx_t master_link_ctx_{};
     std::vector<PcNode> pcs_;

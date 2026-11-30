@@ -12,6 +12,122 @@ the new blocks.
 - `Task N` executable tasks → new IDs.
 - `F-*` audit findings → new IDs (the `blocked`/`planned` owner).
 
+## Target Time And Evidence Safety Milestone (2026-11-30)
+
+SYS-T-016, PC-T-004/011, COM-T-010 and GP-14/16/17/20 gain exactly three verified
+software slices: rollover-safe PC/VC task time, positive known dose admission with
+finite-valid metering/completion evidence, and semantic role/address/provisioning
+validation. `test_time`, `test_rs485_runtime`, `test_pc_node`, `test_node_identity`,
+`test_node_runtime` and new `test_node_id_builder` cover the contracts. Final-phase
+fixture cleanup retains transport assertions and provides ephemeral ports, one
+owner thread, bounded waits and joined cleanup. Werror213/213, ASan+UBSan209/209
+(RTOS excluded), Node142/142 and clean Arm ELF4/4 pass. Final JUnit reports show
+zero failures/skips. VC headroom144 B under unchanged limits. Full statuses remain
+unchanged; these are not physical timing, authenticated fleet, or reboot-authority
+qualification. See `../docs/implementing.md` and `../docs/resource-budgets.md`.
+
+## Configuration Safety Milestone (2026-11-23)
+
+SYS-T-008/SYS-T-009/WC-F-001/PC-F-002 and GP-01/03/09/33 gain three verified slices:
+commissioned effective-dose feasibility, strict network revision CAS with
+per-response host snapshot publication, and standalone semantic/authority guards.
+`test_config_service`, `test_host_control_owner`, `test_standalone`, `test_wc_api`,
+`test_wc_config_faults`, `test_host_persist_startup` and `test_browser_network`
+cover the contracts. Actual successful POST followed immediately by SIGKILL and
+restart preserves network revision/secret and refuses stale clearing. Werror212/212,
+ASan+UBSan208/208 (RTOS excluded), Node142/142 and clean Arm ELF4/4 pass.
+Budgets/full statuses unchanged. Host process-crash evidence is not power-loss,
+target-media, authenticated or physical acceptance; standalone target composition
+remains open. See `../docs/implementing.md`, `../docs/API.md`, `../docs/MODULES.md`.
+
+## Node Command Safety Milestone (2026-11-23)
+
+COM-T-017 and GP-13/14/16 gain three verified software slices: PC idle scoped-STOP
+cancellation high-water, pre-dispatch request/source/token/unicast validation,
+and immutable PC START/renewal retries with nonwrapping renewal sequence.
+`test_pc_node` (24 cases) and `test_node_runtime` (18 cases) cover exact expiry,
+changed/clamped intent, terminal/fault/measurement preservation, invalid ingress,
+and protective dispatch with occupied/faulted TX. Twelve new cases extend existing
+CTest executables. Werror211/211, ASan+UBSan207/207 (RTOS excluded), Node137/137
+and clean reconfigured Arm ELF4/4 pass. VC retains212 B flash headroom under
+unchanged limits. No full requirement status promoted: volatile protocol checks
+are not authentication, reboot authority, result caching or physical completion.
+See `../docs/implementing.md`, `../docs/API.md`, `../docs/resource-budgets.md`.
+
+## Requested Scenario Evidence Milestone (2026-11-22)
+
+SIM-F-002 and GP-24/31/32 now have a bounded opt-in host-tool slice: exact
+registered/pinned fixtures, isolated finite child execution, verified structured
+verdicts, scoped status/cancellation and truthful Simulator UI. The built-in
+substitute is removed. `test_scenario_catalog`, `test_scenario_jobs`,
+`test_scenario_jobs_http`, `test_sim_api`, `test_scenario` and
+`webui/tests/scenario_jobs.node.cjs` cover the contract. Werror211/211,
+ASan+UBSan207/207 (RTOS excluded), Node137/137 and clean Arm ELF4/4 pass.
+Live parent HAL/run/budget/clock/arming remain unchanged by isolated execution;
+owned control is refused, never automatically stopped/re-enabled. Results are
+headless-model assertion evidence, not live-owner or physical acceptance. Full
+fault/oracle/seed-bundle/browser/target qualification remains open; no full
+requirement status was promoted. See `../docs/implementing.md` and `../docs/API.md`.
+
+## Master Safety Milestone (2026-11-22)
+
+COM-T-018 and GP-13/14/16/19 now have bounded master RX, invalid-count fencing,
+finite fresh tokens, explicit service-fault cancellation reasons and same-step
+producer revocation evidence. See `test_master_safety`, `test_sim_bus_fence`,
+`test_rs485_network`, `test_bus_service`, `test_wc_bus_adapter` and
+`../docs/implementing.md`. Werror207/207, ASan+UBSan203/203 (RTOS excluded),
+Node125/125 and clean Arm ELF4/4 pass. Fresh capacity is 65,535 tokens per context;
+exhaustion halts rather than authorizing re-session. Persistent/physical session
+authority, driver timing and full deployment qualification remain open. No full
+requirement status was promoted.
+
+## Host Access And Retry Milestone (2026-11-16)
+
+COM-T-013, UI-T-004/007, SYS-T-003 and GP-26 have verified host software
+contributions: bounded trusted-host/LAN configuration, actual-port and API
+origin/metadata guards before dispatch, and retained ambiguity through later
+transport/actor refusals. Qualified same-key readback can bind a lost operation ID;
+no new START or watering/recovery grant follows from a transport denial.
+See `../docs/implementing.md`, `../docs/API.md`, `../README.md`,
+`test_http_access`, `test_host_access`, `test_http`, `test_wc_api`,
+`test_host_control_service` and `webui/tests/watering.node.cjs`.
+Final Werror205/205, ASan+UBSan201/201 (RTOS excluded), Node125/125 and clean Arm
+ELF4/4 pass. Native clients can forge headers: authentication/session/TLS, target
+transport, browser/layout, physical qualification and audited reconciliation remain
+open. Full statuses remain unchanged. The bounded three-step batch is complete.
+
+## Recent Outcome History Milestone (2026-11-16)
+
+UI-F-021/FLS-T-006/FLS-T-008 and GP-25/27/28/29 now also have a bounded read-only
+software slice: pure recent
+operation-slot projection, identity/content-bound paged HTTP and owner history
+with a separately identified shared ledger. Explicit incomplete coverage prevents
+claiming complete journal/lifetime history, calendar chronology, measured lifetime
+usage or per-plant receipts. No new persistence schema or wet authority exists.
+See `../docs/implementing.md`, `../docs/API.md`, `test_operation_query`,
+`test_operation_api`, `test_host_owner_http`, `webui/tests/history.node.cjs` and
+the actual-server case in `webui/tests/watering.node.cjs`. Final Werror203/203,
+ASan+UBSan199/199 (RTOS excluded), Node118/118 and clean Arm ELF4/4 pass.
+SIGKILL/restart retains the uncertain result and rejects the old generation.
+Full requirement statuses remain unchanged; full historical storage, independent
+authority, target/physical and browser-layout qualification remain open.
+
+## Policy And Service Milestones (2026-11-16)
+
+UI-F-016/018/019 and related WC policy/service views now have verified software
+contributions: structured existing-schema CAS editing, pure owner saved-policy
+preview, deliberate clean-close/open UI, consistent owner control/SSE and read-only
+shared-ledger maintenance with unsupported wet jobs refused. Preview is not an
+admission or occurrence claim, and moisture windows are not scheduled doses.
+Actor qualification and revocation are unchanged; no automatic enable/recovery.
+See `../docs/implementing.md`, `../docs/API.md`, `test_ccu_runtime`,
+`test_watering_loop`, `test_configuration_api`, `test_control_run_api`,
+`test_wc_api_json`, `test_clean_control_http`, `webui/tests/watering.node.cjs`
+and `webui/tests/control.node.cjs`. Final Werror201/201, ASan+UBSan197/197
+(RTOS excluded), Node103/103 including actual owner HTTP and clean Arm ELF4/4 pass.
+Full statuses remain unchanged: target composition, physical qualification, wet
+service jobs, audited recovery and browser/layout execution remain gated.
+
 ## Feedback And Readiness Milestones (2026-11-16)
 
 COM-T-017/018, SYS-T-004/007/018, WC-T-010/013 and WC-F-007 now also have verified

@@ -130,14 +130,7 @@ function boot() {
       });
   };
 
-  document.getElementById("s-run").onclick = () => {
-    postJson("/scenarios/run", {})
-      .then((j) => setStatus("scenario ok: " + j.ok))
-      .catch((e) => {
-        setStatus("scenario failed: " + e.message);
-        report(e);
-      });
-  };
+  bootScenarioJobs();
 
   refresh();
   loadEngine();

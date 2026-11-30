@@ -96,6 +96,14 @@ function readWateringIntent(raw = localStorage.getItem(WATERING_INTENT)) {
       !/^[a-f0-9]{32}$/.test(intent.body.idempotency_key) ||
       /^0{32}$/.test(intent.body.idempotency_key) ||
       (intent.id && !/^[1-9][0-9]*$/.test(intent.id))) throw new Error(t("watering_storage_invalid"));
+  if (intent.transport_version !== 1) {
+    // Older clients could mark a retry refusal definitive after a lost reply.
+    intent.ambiguous = true; intent.in_flight = false; intent.rejected = false;
+  } else if (typeof intent.ambiguous !== "boolean" || typeof intent.in_flight !== "boolean") {
+    throw new Error(t("watering_storage_invalid"));
+  } else if (intent.in_flight) {
+    intent.ambiguous = true; intent.rejected = false;
+  }
   return intent;
 }
 
@@ -262,9 +270,10 @@ function renderOwnerWatering(el, initialOwner) {
     if (!current(seq, expected, raw)) return false;
     if (String(view.id) !== operationInput.value) return;
     if (expected) {
-      if (expected.id !== view.id || !wateringViewMatches(view, expected)) { blockProvenance(); return false; }
+      if ((expected.id && expected.id !== view.id) || !wateringViewMatches(view, expected)) { blockProvenance(); return false; }
       if (expected.terminal && view.phase !== 10) return false;
-      persist({ ...expected, terminal: view.phase === 10, rejected: false }, expected, raw);
+      persist({ ...expected, id: view.id, terminal: view.phase === 10, rejected: false,
+        transport_version: 1, ambiguous: false, in_flight: false }, expected, raw);
       provenanceVerified = true; provenanceBlocked = false;
     }
     status.textContent = wateringOperationText(view);
@@ -297,15 +306,17 @@ function renderOwnerWatering(el, initialOwner) {
     busy = true; update();
     const seq = ++sequence;
     let expected = intent, raw = intentRaw, posted = false;
+    const previouslyAmbiguous = expected.ambiguous !== false || expected.in_flight === true;
     try {
       const identity = checkedAuthority || await authority();
       if (!current(seq, expected, raw)) return;
       if (identity !== expected.authority) { blockProvenance(); return; }
       provenanceVerified = true;
-      // A new retry can itself become uncertain, even after an earlier rejection.
-      persist({ ...expected, rejected: false }, expected, raw);
-      expected = intent; raw = intentRaw;
       if (firstSend && !manualReady()) return;
+      // Persist before dispatch so reload during flight cannot imply non-admission.
+      persist({ ...expected, rejected: false, transport_version: 1,
+        ambiguous: previouslyAmbiguous, in_flight: true }, expected, raw);
+      expected = intent; raw = intentRaw;
       posted = true;
       const view = await postJson("/operations/start", expected.body);
       if (!current(seq, expected, raw)) return;
@@ -313,7 +324,8 @@ function renderOwnerWatering(el, initialOwner) {
           (expected.id && expected.id !== view.id)) {
         blockProvenance(); return;
       }
-      persist({ ...expected, id: view.id, terminal: view.phase === 10 }, expected, raw);
+      persist({ ...expected, id: view.id, terminal: view.phase === 10,
+        ambiguous: false, in_flight: false }, expected, raw);
       operationInput.value = view.id;
       feedback.textContent = "";
       status.textContent = wateringOperationText(view);
@@ -321,8 +333,13 @@ function renderOwnerWatering(el, initialOwner) {
     } catch (e) {
       if (!current(seq, expected, raw)) return;
       if (!posted) blockProvenance();
-      if (posted && (e.status === 400 || (e.status === 409 && e.body && e.body.error !== "idempotency_conflict"))) {
-        persist({ ...expected, rejected: true }, expected, raw);
+      if (posted) {
+        const refusals = ["invalid_request", "invalid_state", "expired", "outside_window", "suspended",
+          "budget_profile_unavailable", "water_inventory_unknown", "insufficient_water", "rolling_cap_exceeded", "minimum_interval_pending"];
+        const definite = !previouslyAmbiguous && !expected.id && (e.status === 400 || e.status === 409) &&
+          e.body && e.body.layer !== "transport" && typeof e.body.ready === "boolean" &&
+          typeof e.body.durable === "boolean" && refusals.includes(e.body.error);
+        persist({ ...expected, rejected: !!definite, ambiguous: !definite, in_flight: false }, expected, raw);
       }
       fail(new Error(t("watering_pending_intent") + " " + e.message));
     } finally { busy = false; if (!disposed) update(); }
@@ -340,7 +357,8 @@ function renderOwnerWatering(el, initialOwner) {
       if (!manualReady() || zonesInput.value !== zone || owner.revision !== revision) throw new Error(t("watering_readiness_stale"));
       const bytes = crypto.getRandomValues(new Uint8Array(16));
       const key = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
-      persist({ authority: identity, body: { zone_id: zone, expected_revision: revision, idempotency_key: key } }, expected, raw);
+      persist({ authority: identity, transport_version: 1, ambiguous: false, in_flight: false,
+        body: { zone_id: zone, expected_revision: revision, idempotency_key: key } }, expected, raw);
       provenanceVerified = true; provenanceBlocked = false;
     } catch (e) {
       if (!current(seq, expected, raw)) return;

@@ -140,7 +140,7 @@ test("explicit arm and STOP/ABORT are independent of invalid zone/editor values"
 
 test("server rejection retains body/key, exposes reason, and requires explicit new request", async () => {
   const h = await harness({ handler: call => call.path === "/operations/start" ?
-    { httpStatus: 409, error: "invalid_state" } : null });
+    { httpStatus: 409, error: "invalid_state", ready: true, durable: true } : null });
   h.select(); await h.click("Start now");
   assert.match(h.all().find(n => n.role === "alert").textContent, /invalid_state/);
   const original = h.calls.find(c => c.path === "/operations/start").body;
@@ -166,11 +166,13 @@ test("network failure on retry removes previous definite rejection permission", 
   let attempts = 0;
   const h = await harness({ handler: call => {
     if (call.path === "/operations/start") {
-      if (++attempts === 1) return { httpStatus: 409, error: "invalid_state" };
+      if (++attempts === 1) return { httpStatus: 409, error: "invalid_state", ready: true, durable: true };
       throw new Error("lost retry response");
     }
   } });
-  h.select(); await h.click("Start now"); await h.click("Retry retained START");
+  h.select(); await h.click("Start now");
+  assert.equal(JSON.parse(h.storage.get(key)).rejected, true);
+  await h.click("Retry retained START");
   assert.equal(h.button("New request after terminal result or rejection").disabled, true);
   assert.equal(JSON.parse(h.storage.get(key)).rejected, false);
 });
@@ -432,7 +434,7 @@ for (const [name, response] of Object.entries({ replacement: { identity: "b".rep
   test("authority " + name + " blocks retry before POST and removes discard permission", async () => {
     let changed = false;
     const h = await harness({ handler: call => {
-      if (call.path === "/operations/start") return { httpStatus: 409, error: "invalid_state" };
+      if (call.path === "/operations/start") return { httpStatus: 409, error: "invalid_state", ready: true, durable: true };
       if (changed && call.path === "/operations/authority") return response;
     } });
     h.select(); await h.click("Start now");
@@ -759,6 +761,83 @@ test("late preview response cannot overwrite a newer request, selection or owner
   assert.doesNotMatch(h.input("Preview saved zone").textContent, /owner clock is invalid|1794809700/);
 });
 
+test("a later actor refusal cannot resolve an earlier lost START response", async () => {
+  let attempts = 0;
+  const storage = new Map();
+  const handler = call => {
+    if (call.path === "/operations/start") {
+      if (++attempts === 1) throw new Error("lost admitted response");
+      return { httpStatus: attempts === 2 ? 409 : 400, error: "invalid_request", ready: true, durable: true };
+    }
+  };
+  const first = await harness({ storage, handler }); first.select(); await first.click("Start now");
+  const body = JSON.parse(storage.get(key)).body;
+  await first.click("Retry retained START");
+  assert.equal(JSON.parse(storage.get(key)).ambiguous, true);
+  assert.equal(first.button("New request after terminal result or rejection").disabled, true);
+  const reload = await harness({ storage, handler }); await reload.click("Retry retained START");
+  assert.equal(JSON.parse(storage.get(key)).rejected, false);
+  assert.deepEqual(JSON.parse(storage.get(key)).body, body);
+  assert.equal(reload.button("New request after terminal result or rejection").disabled, true);
+});
+
+for (const denied of [{ httpStatus: 400, error: "http_error" },
+  { httpStatus: 403, error: "untrusted_host", layer: "transport", mutation_dispatched: false },
+  { httpStatus: 409, error: "invalid_state", ready: true, durable: true, layer: "transport" }]) {
+  test("transport/generic refusal preserves pending identity: " + denied.httpStatus, async () => {
+    const h = await harness({ handler: c => c.path === "/operations/start" ? denied : null });
+    h.select(); await h.click("Start now");
+    const pending = JSON.parse(h.storage.get(key));
+    assert.equal(pending.in_flight, false); assert.equal(pending.ambiguous, true); assert.equal(pending.rejected, false);
+    assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+    await h.click("Abort");
+    assert.deepEqual(JSON.parse(h.storage.get(key)).body, pending.body);
+  });
+}
+
+test("reload during flight stays ambiguous and an old refusal cannot overwrite it", async () => {
+  let release;
+  const storage = new Map();
+  const first = await harness({ storage, handler: c => c.path === "/operations/start" ?
+    new Promise(resolve => { release = resolve; }) : null });
+  first.select(); await first.click("Start now");
+  assert.equal(JSON.parse(storage.get(key)).in_flight, true);
+  const body = JSON.parse(storage.get(key)).body;
+  const reload = await harness({ storage, handler: c => c.path === "/operations/start" ?
+    { httpStatus: 409, error: "suspended", ready: true, durable: true } : null });
+  await reload.click("Retry retained START");
+  const preserved = storage.get(key);
+  assert.equal(JSON.parse(preserved).ambiguous, true);
+  release({ httpStatus: 400, error: "invalid_request", ready: true, durable: true }); await flush();
+  assert.equal(storage.get(key), preserved);
+  assert.deepEqual(JSON.parse(preserved).body, body);
+  assert.equal(reload.button("New request after terminal result or rejection").disabled, true);
+});
+
+test("legacy rejection metadata is not silently trusted after reload", async () => {
+  const storage = new Map([[key, JSON.stringify({ authority: authorityId, rejected: true,
+    body: { zone_id: "1", expected_revision: "7", idempotency_key: "1".repeat(32) } })]]);
+  const h = await harness({ storage });
+  assert.equal(h.button("New request after terminal result or rejection").disabled, true);
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+});
+
+test("qualified readback binds a lost operation ID and resolves only that retained intent", async () => {
+  const storage = new Map();
+  const h = await harness({ storage, handler: c => {
+    if (c.path === "/operations/start") throw new Error("lost reply");
+    if (c.path === "/operations?id=19") return operation({ phase: 10, outcome: 4,
+      client_key: JSON.parse(storage.get(key)).body.idempotency_key });
+  } });
+  h.select(); await h.click("Start now");
+  h.input("Selected operation ID").value = "19"; await h.click("Read operation");
+  const observed = JSON.parse(storage.get(key));
+  assert.equal(observed.id, "19"); assert.equal(observed.ambiguous, false);
+  assert.equal(observed.terminal, true);
+  assert.equal(h.button("New request after terminal result or rejection").disabled, false);
+  assert.equal(h.calls.filter(c => c.path === "/operations/start").length, 1);
+});
+
 test("real server: explicit arm, retained retry/reload, selected STOP, global ABORT", {
   skip: !process.env.WATERING_SERVER, timeout: 45000,
 }, async () => {
@@ -815,6 +894,38 @@ test("real server: explicit arm, retained retry/reload, selected STOP, global AB
     await settled(() => h.input("Commissioned zone").children.length === 2);
     h.select(); await h.click("Load selected zone for editing"); await h.click("Save zone at loaded revision");
     await settled(() => h.all().some(n => n.role === "alert" && /Zone commit acknowledged/.test(n.textContent || "")));
+    const runBeforePreview = (await request("/control/run")).run;
+    const preview = await request("/config/owner/preview?zone_id=1&expected_revision=1");
+    assert.equal(preview.reason, "occurrence_available");
+    assert.equal(preview.revision, "1");
+    assert.equal(preview.effective_revision, "1");
+    assert.equal(typeof preview.occurrence_utc_epoch_s, "string");
+    assert.equal(preview.permission, false);
+    assert.equal(preview.eligibility_only, true);
+    assert.deepEqual((await request("/control/run")).run, runBeforePreview);
+    const beforeWet = await request("/budget");
+    const maintenance = await request("/maintenance");
+    assert.equal(maintenance.source, "owner");
+    assert.equal(maintenance.read_only, true);
+    for (const field of ["inventory_ul", "protected_reserve_ul", "capacity_ul", "spendable_ul"]) {
+      assert.equal(maintenance.budget[field], beforeWet[field]);
+    }
+    for (const job of ["fill", "blowout", "load"]) {
+      const refused = await fetch(base + "/api/v1/maintenance/" + job, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ volume_ml: 100 }), signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json()).error, "unsupported_in_owner_mode");
+    }
+    assert.deepEqual(await request("/budget"), beforeWet);
+    const control = await request("/control");
+    assert.equal(control.source, "owner");
+    assert.equal(control.mode, "owner");
+    assert.notEqual(control.state, "ready");
+    const events = await fetch(base + "/api/v1/events", { signal: AbortSignal.timeout(5000) });
+    const snapshot = (await events.text()).split("\n").find(line => line.startsWith("data:"));
+    assert.equal(JSON.parse(snapshot.slice(5)).phase, control.phase);
     await h.click("Arm this revision");
     await settled(() => h.all().some(n => n.role === "alert" && /Arm acknowledged/.test(n.textContent || "")));
     await settled(() => !h.button("Start now").disabled);
@@ -876,6 +987,16 @@ test("real server: explicit arm, retained retry/reload, selected STOP, global AB
     const result = await request("/operations?id=" + id);
     assert.notEqual(result.outcome, 1, "interrupted operation must not report success");
     assert.equal(reloaded.calls.some(c => /arm|resume|revoke|clear/.test(c.path)), false);
+    vm.runInContext("wateringDispose()", reloaded.context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", "sections/history.js"), "utf8"), reloaded.context);
+    await vm.runInContext("loadHistory()", reloaded.context);
+    const historyText = reloaded.all().map(n => n.textContent).join("\n");
+    assert.match(historyText, /Recent owner operations/);
+    assert.match(historyText, /not complete lifetime history/);
+    assert.match(historyText, /not per-plant delivery receipts/);
+    assert.match(historyText, new RegExp(id));
+    assert.equal(reloaded.calls.some(c => c.path.startsWith("/operations/history?offset=0")), true);
+    assert.equal(reloaded.calls.some(c => c.path.startsWith("/history/usage")), false);
   } finally {
     for (const ui of liveViews) vm.runInContext("wateringDispose()", ui.context);
     server.kill("SIGTERM");

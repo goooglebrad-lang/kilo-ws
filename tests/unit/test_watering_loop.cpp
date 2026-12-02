@@ -4,6 +4,7 @@
 
 #include "controllers/wc/ccu/watering_loop.h"
 #include "controllers/wc/ccu/ccu_runtime.h"
+#include "shared/comm/sha256.h"
 
 extern "C" {
 #include "controllers/pc/pc_controller.h"
@@ -1107,7 +1108,9 @@ static void test_offline_policy_codec_is_configuration_aware_and_read_only(void)
     TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
     TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), true));
     TEST_ASSERT_EQUAL_MEMORY(original, &workspace, sizeof(workspace));
-    bytes[1] = 3; // a valid old moisture mode must not be hidden by a later policy
+    bytes[1] = 3; // evidence-free old modes do not poison legitimate later edits
+    TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
+    bytes[1] = 7; // evaluated old moisture policy must never be discarded
     TEST_ASSERT_FALSE(codec(&workspace, bytes, sizeof(bytes), false));
     bytes[1] = 1;
     TEST_ASSERT_TRUE(codec(&workspace, bytes, sizeof(bytes), false));
@@ -1286,9 +1289,306 @@ static void test_clean_policy_flush_refuses_pending_moisture_and_faults_fence_po
     }
 }
 
+static WateringEntry scheduled_entry()
+{
+    auto e = moisture_entry_with_window();
+    e.zone_id = 42; e.moisture_enabled = false; e.moisture_sensor_serial = 0;
+    return e;
+}
+
+static void test_schedule_cold_reconstruction_and_claim_only_crash(void)
+{
+    uint8_t image[4096]; memset(image, 0xff, sizeof(image));
+    uint32_t claim_end = 0;
+    {
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        TEST_ASSERT_TRUE(loop.addEntry(scheduled_entry()));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        Feedback fb;
+        (void)loop.step(0, epoch_at(6, 0), fb, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_UINT32(1, loop.schedulesClaimed());
+        /* Verify journal ordering using actual encoded frames, not RAM state. */
+        uint32_t offset = 0;
+        unsigned policies = 0;
+        while (offset < store.journal.head) {
+            uint64_t seq; uint8_t kind, payload[IRR_JOURNAL_MAX_PAYLOAD], length;
+            const uint32_t frame = irr_journal_decode(image + offset, store.journal.head - offset,
+                &seq, &kind, payload, &length);
+            TEST_ASSERT_TRUE(frame != 0);
+            if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
+                TEST_ASSERT_EQUAL_UINT8(2, payload[0]);
+                TEST_ASSERT_EQUAL_UINT8(WateringLoop::kPolicyV2Bytes, length);
+                ++policies;
+                if (policies == 2) claim_end = offset + frame;
+            }
+            if (kind == IRR_JOURNAL_KIND_OP_ADMIT) TEST_ASSERT_EQUAL_UINT32(2, policies);
+            offset += frame;
+        }
+        TEST_ASSERT_TRUE(claim_end != 0);
+    }
+    for (unsigned variant = 0; variant < 4; ++variant) {
+        uint8_t reopened[sizeof(image)]; memcpy(reopened, image, sizeof(image));
+        if (variant != 0) memset(reopened + claim_end, 0xff, sizeof(reopened) - claim_end);
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, reopened, sizeof(reopened), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(reopened));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        auto e = scheduled_entry();
+        if (variant == 2) e.volume_ul = 7000;
+        if (variant == 3) e.config_revision = 99; // unrelated/global owner revision
+        TEST_ASSERT_TRUE(loop.addEntry(e));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_UINT32(variant == 0 ? 1 : 0, irr_operation_store_recover(&store));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, store.status);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_visit_policy(&store));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        int64_t occurrence = -1;
+        TEST_ASSERT_TRUE(loop.nextScheduledOccurrence(0, epoch_at(6, 5), &occurrence, nullptr));
+        TEST_ASSERT_EQUAL_INT64(epoch_at(6, 0) + 86400, occurrence);
+        const auto count = store.journal.count;
+        Feedback fb;
+        const auto cmd = loop.step(0, epoch_at(6, 5), fb, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)cmd.kind);
+        TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+        TEST_ASSERT_FALSE(w.hasQueuedWork());
+        TEST_ASSERT_EQUAL_UINT32(count, store.journal.count);
+        if (variant != 0) {
+            (void)loop.step(1, epoch_at(6, 0) + 86400, fb, nullptr, nullptr);
+            TEST_ASSERT_EQUAL_UINT32(1, loop.schedulesClaimed());
+        }
+    }
+}
+
+static void test_schedule_semantics_reject_incompatible_restore(void)
+{
+    uint8_t image[2048]; memset(image, 0xff, sizeof(image));
+    {
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        TEST_ASSERT_TRUE(loop.addEntry(scheduled_entry()));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        Feedback fb; (void)loop.step(0, epoch_at(5, 0), fb, nullptr, nullptr);
+    }
+    for (unsigned field = 0; field < 7; ++field) {
+        uint8_t reopened[sizeof(image)]; memcpy(reopened, image, sizeof(image));
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, reopened, sizeof(reopened), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(reopened));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        auto e = scheduled_entry();
+        switch (field) {
+        case 0: e.schedule.hour++; break;
+        case 1: e.schedule.minute++; break;
+        case 2: e.schedule.window_minutes++; break;
+        case 3: e.schedule.kind = IRR_RECUR_WEEKLY; e.schedule.weekday_mask = 127; break;
+        case 4: e.schedule.n_days = 7; break;
+        case 5: e.schedule.anchor_epoch = 86400; break;
+        case 6: e.moisture_enabled = true; e.moisture_sensor_serial = 1; break;
+        }
+        TEST_ASSERT_TRUE(loop.addEntry(e));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK, irr_operation_store_visit_policy(&store));
+        TEST_ASSERT_FALSE(loop.policyReady());
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        Feedback fb; TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None,
+            (int)loop.step(0, epoch_at(6, 5), fb, nullptr, nullptr).kind);
+        TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+    }
+}
+
+static void test_schedule_scan_writes_only_exclusion_barriers(void)
+{
+    uint8_t image[2048]; memset(image, 0xff, sizeof(image));
+    {
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        auto e = scheduled_entry(); e.volume_ul = 0; // no admission, even inside window
+        TEST_ASSERT_TRUE(loop.addEntry(e));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        Feedback fb;
+        for (int i = 0; i < 3600; ++i)
+            (void)loop.step(i, epoch_at(5, 0) + i, fb, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_UINT32(1, store.journal.count);
+        (void)loop.step(4000, epoch_at(6, 30), fb, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_UINT32(2, store.journal.count); // closed missed window is durable
+        (void)loop.step(5000, epoch_at(6, 10), fb, nullptr, nullptr); // backward civil clock
+        TEST_ASSERT_EQUAL_UINT32(2, store.journal.count);
+        TEST_ASSERT_FALSE(loop.prepareConfiguration(42, nullptr, 5000));
+    }
+    irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+    irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    TEST_ASSERT_TRUE(loop.addEntry(scheduled_entry())); // changing dose does not clear exclusion
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_visit_policy(&store));
+    TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+    Feedback fb;
+    (void)loop.step(0, epoch_at(6, 10), fb, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+    int64_t occurrence;
+    TEST_ASSERT_TRUE(loop.nextScheduledOccurrence(0, epoch_at(6, 10), &occurrence, nullptr));
+    TEST_ASSERT_EQUAL_INT64(epoch_at(6, 0) + 86400, occurrence);
+}
+
+static void test_schedule_invalid_clocks_and_forged_admission_cannot_claim(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    TEST_ASSERT_TRUE(loop.addEntry(scheduled_entry()));
+    Feedback fb;
+    (void)loop.step(-1, epoch_at(6, 0), fb, nullptr, nullptr);
+    (void)loop.step(IRR_TIME_NEVER, epoch_at(6, 0), fb, nullptr, nullptr);
+    (void)loop.step(100, -1, fb, nullptr, nullptr);
+    (void)loop.step(99, epoch_at(6, 0), fb, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+    DeliveryRequest r;
+    r.zone_id = 42; r.destination = 0; r.pc_serial = 2; r.vc_serial = 1;
+    r.volume_ul = 5000; r.deadline = 10000000; r.pc_permit_us = 3000000;
+    r.trigger = IRR_OP_TRIGGER_SCHEDULED;
+    r.window_start_us = 100; r.window_close_us = 1800000000;
+    r.civil_open_epoch_s = epoch_at(6, 0); r.civil_close_epoch_s = epoch_at(6, 30);
+    TEST_ASSERT_FALSE(w.enqueue(r, 100)); // no authoritative policy evaluation
+    TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+    (void)loop.step(100, epoch_at(6, 0), fb, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(1, loop.schedulesClaimed());
+}
+
+static void test_schedule_full_and_corrupt_journal_never_dispatch(void)
+{
+    for (unsigned corrupt = 0; corrupt < 2; ++corrupt) {
+        uint8_t image[2048]; memset(image, 0xff, sizeof(image));
+        const uint32_t capacity = corrupt ? sizeof(image) :
+            IRR_JOURNAL_HEADER_SIZE + WateringLoop::kPolicyV2Bytes + IRR_JOURNAL_CRC_SIZE;
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, capacity);
+        CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+        WateringLoop loop(c, s, w); commission(c, s);
+        TEST_ASSERT_TRUE(loop.addEntry(scheduled_entry()));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover(&store));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        Feedback fb;
+        (void)loop.step(0, epoch_at(5, 0), fb, nullptr, nullptr);
+        if (corrupt) {
+            image[IRR_JOURNAL_HEADER_SIZE + 10] ^= 1;
+            TEST_ASSERT_EQUAL_UINT32(0, irr_operation_store_recover(&store));
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, store.status);
+        }
+        const auto cmd = loop.step(1, epoch_at(6, 0), fb, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)cmd.kind);
+        if (!corrupt) TEST_ASSERT_FALSE(loop.policyReady());
+        else TEST_ASSERT_FALSE(store.ready);
+        TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+        TEST_ASSERT_FALSE(w.hasQueuedWork());
+    }
+}
+
+static void test_legacy_schedule_policy_imports_opaque_exclusion_barriers(void)
+{
+    uint8_t bytes[80]{}; bytes[0] = 1; bytes[1] = 5;
+    fixture_policy_number(bytes + 2, 42, 8);
+    fixture_policy_number(bytes + 10, epoch_at(6, 0), 8);
+    fixture_policy_number(bytes + 18, epoch_at(6, 5), 8);
+    fixture_policy_number(bytes + 26, UINT64_MAX, 8);
+    uint8_t image[1024]; memset(image, 0xff, sizeof(image));
+    {
+        irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+        irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+        TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, nullptr));
+        TEST_ASSERT_EQUAL_UINT32(0, irr_operation_store_recover(&store));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_append_policy(&store, bytes, sizeof(bytes)));
+    }
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    auto e = scheduled_entry(); e.schedule.minute = 3;
+    TEST_ASSERT_TRUE(loop.addEntry(e));
+    irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+    irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+    TEST_ASSERT_EQUAL_UINT32(0, irr_operation_store_recover(&store));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_visit_policy(&store));
+    TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+    uint8_t expected[32], actual[32];
+    irr_sha256_ctx_t hash; irr_sha256_init(&hash);
+    const uint8_t domain[] = {'I','R','R','-','P','O','L','I','C','Y',1};
+    const uint8_t count[] = {1, 0, 0, 0};
+    irr_sha256_update(&hash, domain, sizeof(domain));
+    irr_sha256_update(&hash, count, sizeof(count));
+    irr_sha256_update(&hash, bytes, sizeof(bytes));
+    TEST_ASSERT_TRUE(irr_sha256_final(&hash, expected));
+    TEST_ASSERT_TRUE(loop.retainedPolicyDigest(actual));
+    TEST_ASSERT_EQUAL_MEMORY(expected, actual, sizeof(actual)); // shipped v1 digest bytes
+    int64_t occurrence;
+    TEST_ASSERT_TRUE(loop.nextScheduledOccurrence(0, epoch_at(6, 6), &occurrence, nullptr));
+    TEST_ASSERT_EQUAL_INT64(epoch_at(6, 3) + 86400, occurrence);
+    Feedback fb; (void)loop.step(0, epoch_at(6, 6), fb, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+    auto codec = WateringLoop::policyValidationCodec();
+    WateringLoop::PolicyValidationWorkspace ws{}; ws.count = 1; ws.entries[0] = e;
+    TEST_ASSERT_TRUE(codec(&ws, bytes, sizeof(bytes), false));
+    bytes[0] = 2; TEST_ASSERT_FALSE(codec(&ws, bytes, sizeof(bytes), false)); // no short v2
+    TEST_ASSERT_TRUE(loop.flushCleanPolicy(1, actual)); // migration writes a bound v2
+    TEST_ASSERT_EQUAL_UINT32(2, store.journal.count);
+    const uint32_t offset = IRR_JOURNAL_HEADER_SIZE + 80 + IRR_JOURNAL_CRC_SIZE;
+    uint64_t seq; uint8_t kind, payload[IRR_JOURNAL_MAX_PAYLOAD], length;
+    TEST_ASSERT_TRUE(irr_journal_decode(image + offset, sizeof(image) - offset,
+        &seq, &kind, payload, &length) != 0);
+    TEST_ASSERT_EQUAL_UINT8(WateringLoop::kPolicyV2Bytes, length);
+    TEST_ASSERT_EQUAL_UINT8(2, payload[0]);
+    TEST_ASSERT_EQUAL_UINT8(3, payload[94]);
+}
+
+static void test_saturated_missed_counter_still_persists_closed_window_exclusion(void)
+{
+    uint8_t bytes[80]{}; bytes[0] = 1; bytes[1] = 5;
+    fixture_policy_number(bytes + 2, 42, 8);
+    fixture_policy_number(bytes + 10, UINT64_MAX, 8);
+    fixture_policy_number(bytes + 18, epoch_at(5, 0), 8);
+    fixture_policy_number(bytes + 26, UINT64_MAX, 8);
+    fixture_policy_number(bytes + 34, UINT32_MAX, 4);
+    uint8_t image[1024]; memset(image, 0xff, sizeof(image));
+    irr_media_t media; irr_media_init(&media, IRR_MEDIA_FRAM, image, sizeof(image), 1);
+    irr_operation_store_t store; irr_operation_store_init(&store, &media, 0, sizeof(image));
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    WateringLoop loop(c, s, w); commission(c, s);
+    TEST_ASSERT_TRUE(loop.addEntry(scheduled_entry()));
+    TEST_ASSERT_TRUE(WateringLoop::policyRecord(&loop, bytes, sizeof(bytes), true));
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&store, WateringLoop::policyRecord, &loop));
+    TEST_ASSERT_EQUAL_UINT32(0, irr_operation_store_recover(&store));
+    TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+    uint8_t digest[32]; TEST_ASSERT_TRUE(loop.flushCleanPolicy(0, digest));
+    Feedback fb; (void)loop.step(1, epoch_at(6, 30), fb, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(2, store.journal.count);
+    (void)loop.step(2, epoch_at(6, 10), fb, nullptr, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(0, loop.schedulesClaimed());
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_schedule_cold_reconstruction_and_claim_only_crash);
+    RUN_TEST(test_schedule_semantics_reject_incompatible_restore);
+    RUN_TEST(test_schedule_scan_writes_only_exclusion_barriers);
+    RUN_TEST(test_schedule_invalid_clocks_and_forged_admission_cannot_claim);
+    RUN_TEST(test_schedule_full_and_corrupt_journal_never_dispatch);
+    RUN_TEST(test_legacy_schedule_policy_imports_opaque_exclusion_barriers);
+    RUN_TEST(test_saturated_missed_counter_still_persists_closed_window_exclusion);
     RUN_TEST(test_clean_policy_flush_restores_caps_and_soak_from_media_bytes);
     RUN_TEST(test_clean_policy_digest_binds_count_and_semantics_not_insertion_order);
     RUN_TEST(test_clean_policy_flush_refuses_pending_moisture_and_faults_fence_policy);

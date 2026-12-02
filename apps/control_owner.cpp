@@ -484,7 +484,8 @@ bool verifyReopened(Maintenance &s, const irr_operation_compact_summary_t &summa
         if (!size) return false;
         bool keep = true;
         if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
-            if (length != 80 || payload[0] != 1) return false;
+            if (!((length == wc::WateringLoop::kPolicyV1Bytes && payload[0] == 1) ||
+                  (length == wc::WateringLoop::kPolicyV2Bytes && payload[0] == 2))) return false;
             uint64_t zone = 0;
             for (unsigned i = 0; i < 8; ++i) zone |= uint64_t(payload[2 + i]) << (8 * i);
             keep = false;
@@ -590,6 +591,7 @@ ControlOwner::CompactPublication ControlOwner::compactOffline(const char *snapsh
     request.expected_identity = s.profile.identity;
     request.require_budget = request.source_offline_exclusive = request.destination_explicit_blank = true;
     request.physically_disjoint = request.policy_v1_approved = true;
+    request.policy_v2_approved = true;
     request.policy_codec = wc::WateringLoop::policyValidationCodec(); request.policy_ctx = &s.policy;
     request.checkpoint_codec = validateMaintenanceCheckpoint; request.checkpoint_ctx = &s;
     request.workspace = {&s.source, &s.destination, &s.source_budget, &s.destination_budget,
@@ -689,11 +691,26 @@ struct ControlOwner::State {
         uint64_t expected, irr_ccu_policy_preview_t *out) {
         if (!out) return IRR_CONFIG_INVALID;
         return static_cast<State *>(ctx)->runtime.previewZoneConfiguration(
-            zone_id, expected, irr_hal_now_us(), *out);
+             zone_id, expected, irr_hal_now_us(), *out);
+    }
+    static irr_config_status_t validateDraft(void *ctx, const irr_config_zone_t *zone,
+        uint64_t expected, irr_config_validation_t *out) {
+        if (!zone || !out) return IRR_CONFIG_INVALID;
+        return static_cast<State *>(ctx)->runtime.validateZoneConfiguration(*zone, expected, *out);
+    }
+    static irr_config_status_t explain(void *ctx, uint64_t id,
+        uint64_t expected, irr_ccu_config_explanation_t *out) {
+        if (!out) return IRR_CONFIG_INVALID;
+        return static_cast<State *>(ctx)->runtime.explainZoneConfiguration(id, expected, *out);
     }
 };
 
 ControlOwner::ControlOwner(wc::CcuRuntime &runtime) : state_(new State(runtime, *this)) {}
+irr_operation_store_status_t ControlOwner::lookupOperation(irr_operation_id_t id,
+    irr_operation_view_t &out)
+{
+    return state_->runtime.lookupOperation(id, out);
+}
 ControlOwner::~ControlOwner()
 {
     auto &s = *state_;
@@ -834,7 +851,8 @@ bool ControlOwner::open(const char *directory, const char *path, bool provision,
     // MANUAL denotes explicitly authorized host system time, not an invented NTP/RTC claim.
     if (!r.syncClock(IRR_CLOCK_SRC_MANUAL, sample, irr_hal_now_us(), s.profile.sample_error, s.profile.drift))
         return fail(error, "host system clock sample rejected");
-    irr_wc_configuration_source_t source{&s, true, State::snapshot, State::upsert, State::remove, State::arm, State::preview};
+    irr_wc_configuration_source_t source{&s, true, State::snapshot, State::upsert, State::remove,
+        State::arm, State::preview, State::validateDraft, State::explain};
     if (!irr_wc_configuration_set_source(&source)) return fail(error, "configuration HTTP attachment rejected");
     s.attached = s.opened = true;
     return true;
@@ -847,6 +865,17 @@ bool ControlOwner::modelSessionObservation(irr_time_us &quiet_us, irr_time_us &m
     quiet_us = irr_time_us(state_->profile.flow_quiet);
     max_age_us = irr_time_us(state_->profile.flow_max_age);
     return true;
+}
+
+wc::CcuRuntime::CleanRunResult ControlOwner::recoverIdleRun(uint64_t revision,
+    uint64_t token, uint64_t highwater, irr_time_us now)
+{
+    using Result = wc::CcuRuntime::CleanRunResult;
+    if (!state_ || !state_->opened) return Result::Storage;
+    auto &runtime = state_->runtime;
+    if (!runtime.configurationReady() || revision != runtime.effectiveConfigurationRevision())
+        return Result::Configuration;
+    return runtime.recoverIdleRun(token, highwater, now);
 }
 
 bool ControlOwner::enableFirstRun(std::string &error)

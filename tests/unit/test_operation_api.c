@@ -59,6 +59,15 @@ static bool owner_get(void *ctx, irr_operation_id_t id, irr_operation_view_t *ou
     *out = view;
     return true;
 }
+static irr_operation_store_status_t lookup_status;
+static unsigned lookup_calls;
+static irr_operation_store_status_t owner_get_status(void *ctx, irr_operation_id_t id, irr_operation_view_t *out)
+{
+    (void)ctx; ++lookup_calls;
+    if (lookup_status != IRR_OPERATION_STORE_OK) return lookup_status;
+    if (id != view.id) return IRR_OPERATION_STORE_ERR_NOT_FOUND;
+    *out = view; return IRR_OPERATION_STORE_OK;
+}
 static bool owner_stop(void *ctx, irr_operation_id_t id)
 {
     (void)ctx;
@@ -132,6 +141,7 @@ void setUp(void)
     history_page.entries[0].finished_us = IRR_TIME_NEVER;
     history_status = IRR_OPERATION_STORE_OK;
     history_reads = 0;
+    lookup_status = IRR_OPERATION_STORE_OK; lookup_calls = 0;
 }
 void tearDown(void) { (void)irr_wc_operation_set_source(NULL); }
 
@@ -141,6 +151,7 @@ static void attach(void)
     source.ready = owner_ready; source.start = owner_start;
     source.get = owner_get; source.stop = owner_stop; source.durable = true;
     source.history = owner_history;
+    source.get_status = owner_get_status;
     TEST_ASSERT_TRUE(irr_wc_operation_set_source(&source));
 }
 
@@ -148,11 +159,11 @@ static void call(irr_http_handler_t handler, const char *body, const char *query
 {
     irr_http_request_t req;
     memset(&req, 0, sizeof(req));
-    if (handler == irr_wc_operation_history) memcpy(req.method, "GET", 4);
+    if (handler == irr_wc_operation_history || handler == irr_wc_operation_get) memcpy(req.method, "GET", 4);
     if (body) { req.body_len = strlen(body); memcpy(req.body, body, req.body_len); }
     if (query) snprintf(req.query, sizeof(req.query), "%s", query);
     irr_http_stream_t stream = {NULL, NULL, write_response};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     response_size = 0; response[0] = '\0';
     handler(&req, &resp);
 }
@@ -247,9 +258,10 @@ static void test_owner_errors_do_not_claim_admission(void)
 {
     const irr_operation_store_status_t errors[] = {
         IRR_OPERATION_STORE_ERR_CONFLICT, IRR_OPERATION_STORE_ERR_STORAGE,
-        IRR_OPERATION_STORE_ERR_FULL, IRR_OPERATION_STORE_ERR_SUSPENDED
+        IRR_OPERATION_STORE_ERR_FULL, IRR_OPERATION_STORE_ERR_SUSPENDED,
+        IRR_OPERATION_STORE_ERR_QUEUE_FULL
     };
-    const char *statuses[] = {"409", "503", "507", "409"};
+    const char *statuses[] = {"409", "503", "507", "409", "409"};
     attach();
     for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
         result = errors[i];
@@ -449,7 +461,7 @@ static void test_authority_and_actual_view_key_are_lossless(void)
     attach_identity();
     call(irr_wc_operation_authority, NULL, NULL);
     TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
-    TEST_ASSERT_NOT_NULL(strstr(response, "{\"identity\":\"01ab00000000000000000000000000ff\"}"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "{\"identity\":\"01ab00000000000000000000000000ff\",\"retained_lookup\":false}"));
     /* Deliberately differ from the request: only the returned owner view is evidence. */
     memset(view.client_key.bytes, 0xcd, sizeof(view.client_key.bytes));
     call(irr_wc_operation_start, valid, NULL);
@@ -600,9 +612,105 @@ static void test_history_maximum_width_full_page_fits(void)
     TEST_ASSERT_NOT_NULL(strstr(response, "\"finished_us\":\"9223372036854775806\""));
 }
 
+static void test_typed_lookup_distinguishes_absence_from_unavailable_evidence(void)
+{
+    attach();
+    const irr_operation_store_status_t statuses[] = {IRR_OPERATION_STORE_ERR_NOT_FOUND,
+        IRR_OPERATION_STORE_ERR_STORAGE, IRR_OPERATION_STORE_ERR_CORRUPT, IRR_OPERATION_STORE_ERR_IDENTITY,
+        IRR_OPERATION_STORE_ERR_STATE, IRR_OPERATION_STORE_ERR_SUSPENDED,
+        IRR_OPERATION_STORE_ERR_KEY_NOT_RETAINED, IRR_OPERATION_STORE_ERR_ARGUMENT};
+    const char *reasons[] = {"not_retained", "storage_failure", "corrupt_storage", "identity_unavailable",
+        "lookup_unavailable", "lookup_unavailable", "lookup_unavailable", "lookup_unavailable"};
+    for (unsigned i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i) {
+        lookup_status = statuses[i];
+        call(irr_wc_operation_get, NULL, "id=9007199254740993");
+        TEST_ASSERT_NOT_NULL(strstr(response, i == 0 ? "404" : "503"));
+        TEST_ASSERT_NOT_NULL(strstr(response, reasons[i]));
+        TEST_ASSERT_NULL(strstr(response, "\"id\":"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(8, lookup_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, starts);
+}
+
+static void test_typed_lookup_is_readable_while_new_admission_is_inhibited(void)
+{
+    attach(); ready = false; view.phase = IRR_OP_PHASE_TERMINAL; view.outcome = IRR_OP_OUTCOME_CANCELLED;
+    view.started_us = IRR_TIME_NEVER;
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"read_only\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"permission\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"complete_history\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"lookup_scope\":\"retained_journal\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"time_basis\":\"per_operation_monotonic_us_not_utc\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"started_us\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"ready\":false"));
+    TEST_ASSERT_EQUAL_UINT32(0, starts); TEST_ASSERT_EQUAL_UINT32(0, stops);
+}
+
+static void test_legacy_boolean_failure_cannot_claim_verified_absence(void)
+{
+    irr_wc_operation_source_t input = {0};
+    input.ctx = &identity; input.ready = owner_ready; input.start = owner_start; input.get = owner_get;
+    input.identity = owner_identity;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&input));
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"retained_lookup\":false"));
+    call(irr_wc_operation_get, NULL, "id=42");
+    TEST_ASSERT_NOT_NULL(strstr(response, "503")); TEST_ASSERT_NOT_NULL(strstr(response, "lookup_unavailable"));
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"lookup_scope\":\"legacy_unspecified\""));
+}
+
+static void test_typed_only_lookup_source_and_authority_capability(void)
+{
+    irr_wc_operation_source_t input = {0};
+    input.ctx = &identity; input.ready = owner_ready; input.start = owner_start;
+    input.get_status = owner_get_status; input.identity = owner_identity;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&input));
+    call(irr_wc_operation_authority, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"retained_lookup\":true"));
+    call(irr_wc_operation_get, NULL, "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_EQUAL_UINT32(1, lookup_calls);
+}
+
+static void test_lookup_strict_query_and_body_do_not_call_owner(void)
+{
+    attach();
+    const char *queries[] = {"", "id=", "id=0", "id=01", "id=-1", "id=1e2", "id=+1", "id=1&x=2",
+        "id=1&id=1", "id=18446744073709551616"};
+    for (unsigned i = 0; i < sizeof(queries) / sizeof(queries[0]); ++i) {
+        call(irr_wc_operation_get, NULL, queries[i]);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    }
+    call(irr_wc_operation_get, "{}", "id=9007199254740993");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400")); TEST_ASSERT_EQUAL_UINT32(0, lookup_calls);
+}
+
+static void test_maximum_width_lookup_metadata_fits_without_precision_loss(void)
+{
+    attach(); view.id = UINT64_MAX; view.zone_id = UINT64_MAX;
+    view.effective_revision = UINT32_MAX; view.requested_ul = UINT64_MAX; view.reserved_ul = UINT64_MAX;
+    view.common_meter_ul = UINT64_MAX - 1; view.estimated_destination_ul = UINT64_MAX - 1;
+    view.uncertain_ul = UINT64_MAX - 1;
+    view.accepted_us = view.started_us = view.finished_us = INT64_MAX - 1;
+    call(irr_wc_operation_get, NULL, "id=18446744073709551615");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"18446744073709551615\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"finished_us\":\"9223372036854775806\""));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_typed_lookup_distinguishes_absence_from_unavailable_evidence);
+    RUN_TEST(test_typed_lookup_is_readable_while_new_admission_is_inhibited);
+    RUN_TEST(test_legacy_boolean_failure_cannot_claim_verified_absence);
+    RUN_TEST(test_typed_only_lookup_source_and_authority_capability);
+    RUN_TEST(test_lookup_strict_query_and_body_do_not_call_owner);
+    RUN_TEST(test_maximum_width_lookup_metadata_fits_without_precision_loss);
     RUN_TEST(test_history_exact_values_unknowns_and_read_only_scope);
     RUN_TEST(test_history_strict_queries_never_call_owner);
     RUN_TEST(test_history_stale_unavailable_and_invalid_projection);

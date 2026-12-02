@@ -84,10 +84,18 @@ History shall use typed, versioned records carrying device, sensor, zone and ope
 
 Query, usage and export shall use snapshot/generation/high-water cursors that neither drop nor duplicate records at page boundaries, merge hot and SD data with explicit gap and coverage reporting, keep units and channels unmixed, and bound streaming session RAM and I/O time.
 
+Until a merged typed-history authority exists, legacy scalar usage shall explicitly
+identify hot-only source selection, honor canonical half-open UTC bounds, exclude
+unknown-time samples from ranged totals, and disclose retained-source gaps,
+evictions, unreadable/invalid and unknown-time counts without claiming complete
+coverage. Owner recent-operation export shall pin authority/generation/high-water
+and assemble the bounded snapshot before publishing a file; it shall not imply
+full-journal coverage, shared-ledger reconciliation or UTC attribution.
+
 - **Origin:** GP-28
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** GP-28 · F20 · F40
-- **Verify:** GS-34/GS-35
+- **Verify:** GS-34/GS-35 (complete history qualification planned); test_wc_api · test_browser_history (range/source/coverage and bounded snapshot export milestone)
 - **Task:** GP-28
 - **Evidence:** —
 - **Deprecated by:** —

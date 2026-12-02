@@ -7,6 +7,271 @@ qualification there. Historical entries below describe the state at their date.
 Each step below lists the requirement IDs it implements from `requirements/`
 (see `requirements/README.md`).
 
+## 2026-12-01 Verified Policy Inspection And Retained Lookup
+
+Exactly three new software features follow Manual FIFO And Replay Safety:
+side-effect-free unsaved draft validation, saved effective-policy explanation,
+and typed retained-operation ID lookup. SYS-T-008/010 and UI-F-007/011 advance
+under GP-09/25/27 without hardware, schema-presence history or preference changes.
+
+1. `/config/owner/validate` shares save normalization/semantic checks and returns
+   revision-bound valid/field/reason/normalized candidate/effective dose, always
+   permission:false and reservation:false. Inspection never calls preparation,
+   writes/rebinds a journal, disarms devices, changes claims/campaign/soak or allocates
+   IDs/water. Tests compare owner and media byte-for-byte, including active work and
+   retained soak. A valid draft still cannot promise a later save or admission.
+2. `/config/owner/explain` returns one revision-bound saved zone and the same
+   projection-derived dose/plant basis as control, recurrence role and current
+   stored/derived/inactive/unsupported classifications. Original explicit/omitted/
+   default/inherited input was not recorded by schema 1 and is not invented.
+   Separate explicit editor actions preserve drafts/CAS, bind validation to exact
+   serialized input, and keep saved explanation distinct from unsaved edits.
+   Full-response byte/deadline bounds and edit/selection/revision/route cancellation
+   prevent stale, malformed or failed inspection from becoming validity/permission.
+3. Typed `get_status` preserves full retained-journal results beyond eight RAM rows:
+   verified absence is 404; storage/corruption/identity/unavailable evidence is 503.
+   Boolean-only failure cannot claim absence. Authority advertises typed capability;
+   GET metadata states read-only, no permission, incomplete coverage and monotonic
+   times with unknowns intact. A separate History panel verifies pre/post identity,
+   exact ID/metadata and stale input/disposal/visibility guards. Lookup never mixes
+   rows into recent pages/exports or changes control intent. Twelve alternating
+   keyed/unkeyed operations prove lookup beyond RAM retention and corruption after
+   a found record is still reported with unchanged output. Validated reads may
+   fence detected corruption, never repair it or fabricate zero delivery.
+
+| Executed gate | Result |
+| --- | --- |
+| Reconfigured clean-first Werror host and complete CTest | 216/216: 86 unit, 24 integration, 102 scenario, four RTOS |
+| Reconfigured clean-first ASan/UBSan and complete CTest, RTOS excluded | 212/212; leak detection and halt-on-error enabled |
+| Registered Node suites in both full matrices | 289/289: 153 watering, 49 history, 27 control, 23 diagnostics, 20 live status, 12 scenario, five network; zero skipped |
+| Typed lookup API focused executable | 24/24, including max-width response, legacy ambiguity, malformed ID/body and error separation |
+| Reconfigured clean-first Arm and ELF/resource verification | 4/4; unchanged image totals and limits |
+| Requirements index/custom traceability checker and whitespace gate | Passed; stable IDs and full statuses unchanged |
+
+JUnit: `/tmp/kilo/policy-inspection-final-host.xml` and
+`/tmp/kilo/policy-inspection-final-sanitize.xml`, zero failures/disabled/skipped.
+Actual HTTP inspection during model pump activity preserves saved revision, budget
+and running output while checking valid/invalid drafts, saved explanation and typed
+read/absence. The initial test submitted a derived readback field; it now sends the
+same writable shape as the editor (read-only moisture dose omitted). No acceptance
+assertion was weakened. API authority-envelope tests retain exact identity checks
+with the added typed capability. Only final passing matrices count as evidence.
+Independent backend and frontend reviews found no confirmed material defects.
+The frontend reviewer additionally ran five Node suites independently: 271 passed,
+one opt-in live-server case skipped, zero failures. The full matrices above ran
+that real-server case and all 289 Node cases without skips. No code change was
+needed from either review. Final metadata and requirement checks are complete.
+
+Target input hash is
+`a7209c1a8824de67d283e6c6102c6e2fe638aebba2e186216541f2c9748aa2f6`.
+Images remain PC 16,156/3,788 B, VC 14,256/3,428 B, PSU 10,108/2,828 B and
+CCU 345,092/315,644 B flash/RAM; VC has 80 B flash headroom. New host/API/browser
+services do not wire target HTTP/storage or qualify physical stack/timing/actuation.
+Native-browser layout/mobile/interaction, full historical presence provenance,
+typed archive browsing/retention, persistent authentication and physical gates
+remain open. All three software features and their final evidence phase are complete.
+No fourth feature, commit, push or new Agent Manager sessions were started.
+
+## 2026-12-01 Verified Manual FIFO And Replay Safety
+
+Exactly three new software features follow Scoped Diagnostics And History Evidence:
+durable manual FIFO admission, prompt durable waiting expiry, and bounded volatile
+PC accepted-command history. SYS-T-002, PC-T-005 and COM-T-008 advance under
+GP-18/GP-14. Hardware, fixed limits and unapproved PREF-01..03 remain unchanged.
+
+1. Fresh manual requests may join the existing automatic FIFO while other work
+   remains active. All revision/binding/arm/boot/run/budget/policy and dispatch
+   barriers remain. The waiting FIFO has four slots, but durable total-live capacity
+   is four including active: normally one active plus three waiting. HTTP409
+   `queue_full` allocates no new ID or debit and is distinct from media exhaustion.
+   Retained-key lookup still precedes fresh-admission gates. Pure readiness reports
+   both occupancies/capacities without suppressing global busy or claiming complete
+   eligibility. The browser ignores only global busy with validated free capacity;
+   other inhibitors and ambiguity/provenance guards remain. It retains one unresolved
+   intent, offers explicit Queue request and shows deadline/window cancellation causes.
+2. Every coordinator tick sweeps waiting work, even during an active delivery.
+   Exact deadline/closed-window cancellation is committed before removal; shared
+   reservations release once with zero charge, survivor FIFO order stays fixed,
+   and active/dispatched work is not swept. Failure of write/sync/readback fences
+   new work and invokes existing active stop/isolation. Committed EXPIRED/WINDOW
+   survives replay; conservative campaign/policy debits are not refunded. Waiting
+   consumes the original delivery deadline and never creates implicit resume.
+3. Eight fixed PC cache entries retain accepted START/STOP/RENEW intent by command,
+   operation, validated ingress source/session and renewal sequence as applicable.
+   Exact retained intent returns historical DUPLICATE with no core mutation;
+   changed intent conflicts, eviction falls back to existing core fences, and
+   STOP_ALL always executes. Ordinary local/fault re-arm keeps history; boot init
+   clears it. A metadata-aware node callback forwards valid frame identity in
+   normal/protective dispatch while preserving old ACK correlation under TX fault.
+   Target/simulator PC bindings register it; VC callbacks remain unchanged. Live
+   PC_STATUS, not acceptance history, supplies running/dose/completion observations.
+
+| Final executed gate | Result |
+| --- | --- |
+| Reconfigured clean-first Werror host build and complete CTest | 216/216: 86 unit, 24 integration, 102 scenario, four RTOS |
+| Reconfigured clean-first ASan/UBSan and complete CTest, RTOS excluded | 212/212; leak detection and halt-on-error enabled |
+| Node cases in both full matrices | 219/219: 97 watering, 27 control, 35 history, 23 diagnostics, 20 live status, 12 scenario, five network; zero skipped |
+| Coordinator / PC-node / node-runtime focused cases | 84 / 37 / 22 pass; also included in full matrices |
+| Reconfigured clean-first Arm and ELF/resource verification | 4/4; unchanged budgets; no target execution/timing claim |
+| Requirements regeneration/check, custom checker and whitespace gate | Passed; IDs and full statuses unchanged |
+
+JUnit evidence is `/tmp/kilo/manual-queue-final-host.xml` and
+`/tmp/kilo/manual-queue-final-sanitize.xml`, both zero failures/disabled/skipped.
+Actual HTTP tests cover concurrent-client admission/retry, cancellation without
+interrupting the active pump, predispatch crash cancellation versus uncertain
+active recovery, two sequential known deliveries and exact combined budget charge.
+FIFO is checked using coherent owner phases: the next dispatch follows the first
+durable terminal. Initial test assertions incorrectly expected actual-start times
+in the operation response/history; unavailable times remain null, not invented.
+Only final successful full runs count as verification. Independent read-only review
+found no confirmed material defects, including acceptance-consumer/session checks.
+
+Firmware input hash is
+`5ba62697be85c7c2c61f9d7bb1f5f5efc9085417b2218848ca4253e20ea19c66`.
+PC is 16,156 B flash / 3,788 B RAM; VC 14,256 / 3,428 B; PSU 10,108 /
+2,828 B; CCU 345,092 / 315,644 B. PC cache/context adds 328 B RAM, no heap.
+The shared metadata hook adds 64 B VC flash: only **80 B headroom remains**.
+No limit was relaxed. See `resource-budgets.md` for checkpoint deltas.
+
+All three software features and their final evidence phase are complete. Persistent
+authenticated boot/session authority, hardware timing/stack/actuation qualification,
+target storage/HTTP and remaining draw classes/typed queue UI remain explicit gates.
+No fourth feature, commit, push or new Agent Manager session was started.
+
+## 2026-12-01 Verified Scoped Diagnostics And History Evidence
+
+Exactly three new software features selected after Restart Safety And Live Truth:
+UI-F-008 scoped owner inspection; UI-F-011 bounded snapshot export; UI-F-011/
+FLS-T-007 range-correct legacy usage with honest source/coverage. No hardware,
+watering preference or automatic authority/recovery behavior changed.
+
+1. Owner Diagnostics checks configured-zone page revisions and selected readiness
+   scope, shows global/zone stable reason codes and health/observation metadata,
+   distinguishes owner inhibitors from device-reported faults and missing evidence,
+   and remains usable when optional legacy/history reads fail. Three-second full
+   read deadlines, six-second read-age freshness, source-observation and generation
+   fences plus route cleanup prevent stale/hidden evidence from becoming healthy.
+   Review also exposed follow-up reads starting after the tab became hidden during
+   acquisition. Read-entry and post-await visibility fences now suppress hidden
+   detection/pagination/readiness continuation and publication; four regressions
+   cover these boundaries and hidden initial loading.
+   Inspection performs GET only, never arm/clear/recover/resume. This is browser
+   read-age evidence, not proof of absolute physical source age or full fault lifecycle.
+2. Owner export pins displayed authority/generation/high-water and validates all
+   recent pages before offering a CSV/JSON download. The bound is eight operations,
+   two pages, not full journal history. Schema carries incomplete coverage, counts,
+   uL units, per-operation monotonic time and common-meter (not destination receipt)
+   scope. Decimal strings/nulls remain exact; CSV consumers must import wide
+   integers as text. Conflicts/failures/cancellation/refresh/disposal discard partial
+   output, and prepared URLs are revoked on replacement/disposal. Independent
+   review exposed a ledger-loading race when export invalidated its pending read;
+   a fresh separate ledger read and regression close it without mixing ledger into
+   export totals. Real-server watering coverage now also downloads and validates
+   an actual owner snapshot with no mutation. Its small DOM double gained the
+   standard `removeAttribute` API needed by the new cleanup path; assertions remain.
+3. Usage honors canonical optional signed-int64 `[start,end)` UTC bounds and
+   excludes unknown-time samples when ranged. No-range shipped inclusion of valid
+   unknown-time/signed legacy scalars remains explicit. Source is hot-only even
+   when SD export differs; no merge or per-zone/owner-ledger attribution is invented.
+   Physical-slot scanning preserves survivors after recovered corrupt slots.
+   Counts expose retention, evictions, gaps, unreadable/invalid and unknown-time
+   evidence; completeness is always false, including empty ranges. Checked int64
+   arithmetic refuses overflow; current 64-slot/int32 storage cannot reach it.
+   Separate browser range controls validate exact safe integers and response scope,
+   and cancellation/generation guards reject late/disposed results.
+
+| Executed gate | Result |
+| --- | --- |
+| Clean-first Werror host build and complete CTest | 216/216: 86 unit, 24 integration, 102 scenario, four RTOS |
+| Clean-first ASan/UBSan build and complete CTest, RTOS excluded | 212/212; leak detection and halt-on-error enabled |
+| Registered Node suites in both final full matrices | 214/214: 92 watering, 27 control, 35 history, 23 diagnostics, 20 live status, 12 scenario, five network; zero skipped |
+| Usage integration executable | 46/46 cases, also included in full CTest matrices |
+| Reconfigured clean-first Arm and ELF resource summary | 4/4; unchanged budgets and all four image totals |
+
+Final JUnit: `/tmp/kilo/diagnostics-history-final-host.xml` and
+`/tmp/kilo/diagnostics-history-final-sanitize.xml`, zero failures/disabled/skipped.
+The initial full run exposed the DOM-double omission above; only the final complete
+reruns are counted. The verified firmware hash remains
+`9b18a33881077a94b092f58073b62aa1ba1f9beebb9518f7ef65cfbb48f7bd9c`,
+with PC 15,584/3,460 B, VC 14,192/3,428 B, PSU 10,028/2,828 B and CCU
+344,644/315,644 B flash/RAM; VC has 144 B flash headroom. These host/browser/API
+features do not wire target HTTP or qualify target media, source age or actuation.
+Both confirmed independent-review findings are resolved and regression-tested;
+no other material defects were reported. Final source has been rebuilt and both
+complete matrices rerun after the hidden-tab fix. Requirements regeneration/check,
+custom traceability validation and whitespace checks pass; full statuses stay unchanged.
+
+Native-browser download/layout/mobile execution, complete typed full-journal
+history and hot/SD merging, physical fault/session qualification and target HTTP/
+media remain gates. All three software features and final evidence are complete.
+No fourth feature, commit, push or new Agent Manager sessions.
+
+## 2026-12-01 Verified Restart Safety And Live Truth
+
+Implements the three features explicitly selected on 2026-11-30: crash-safe explicit
+recovery, restart-safe scheduled occurrences, and trustworthy live status. Broader
+hardware/unknown-water qualification is not inferred from these software changes.
+
+1. Idle recovery adds a distinct durable RECOVER checkpoint, exact revision/token/
+   operation-high-water requests, disabled/disarmed close state, immutable retry
+   readback and compaction preservation. A separate fresh explicit OPEN is required;
+   uncertain delivery, unknown inventory and revoked runs remain fenced. The typed
+   API and deliberate browser choice expose capability separately from eligibility.
+   Review exposed and closed configuration-edit binding and first-open baseline
+   issues: exact old/new two-phase durable rebind precedes configuration append,
+   fences admission until policy flush/resolution, and survives cold recovery and
+   compaction. Both first-enable paths persist the complete policy baseline before
+   the guard; only validated pristine policy prefixes retain bootstrap eligibility.
+2. `ScheduledOccurrenceIdentity` names stable zone and local civil opening epoch.
+   The admission barrier checks the current authoritative window before a durable
+   claim and ADMIT. OP_POLICY v2 binds recurrence exactly, not dose/global revision;
+   shipped v1 remains readable with conservative exclusion migration. Evaluated
+   scheduled entries cannot be delete/re-added to reset claims. Scan writes occur
+   on first evaluation and exclusion transitions, not every second. Focused loop
+   verification passes 41 cases; full matrices also pass mixed-codec compaction,
+   cold reconstruction, claim-only crash, edit and exclusion-preservation tests.
+3. Full owner snapshots drive health: inhibited states warn, unavailable/incomplete
+   eligibility is unknown. A six-second monotonic transport lease expires stalled
+   streams; two-second one-shot resnapshotting never replays commands. Generation
+   fences reject old callbacks, ABORT/transport loss/disposal invalidate pending
+   reads, and leaving Control cancels its subscription. Telemetry receipt freshness
+   and source quality are independent of SSE receipt. HTTP transport failure is
+   sticky through headers/body/events/terminal chunks, without poisoning transport
+   on invalid event arguments. Current scoped Node regressions pass 47/47.
+
+Final verification is complete:
+
+| Executed gate | Result |
+| --- | --- |
+| Complete Werror host build and CTest | 215/215: 86 unit, 23 integration, 102 scenario, four RTOS |
+| Complete ASan/UBSan build and CTest, RTOS excluded | 211/211; leak detection and halt-on-error enabled |
+| Node suites in both full matrices | 171/171: 92 watering, 27 control/maintenance, 15 history, 12 scenario, five network, 20 live status; zero skipped |
+| Reconfigured clean-first Arm and ELF resource verification | 4/4; unchanged budgets; not target execution tests |
+| Requirements index/custom checker and whitespace gate | Passed; no full requirement status promoted |
+
+Machine-readable evidence: `/tmp/kilo/restart-live-final-host.xml` and
+`/tmp/kilo/restart-live-final-sanitize.xml`, both zero failures/disabled/skipped.
+Recovery fault-injection loops cover 115 bootstrap write-cut/sync/readback prefixes
+and 141 rebind phase failures. Actual HTTP covers idle edit, SIGKILL, disabled
+recovery, immutable retry, offline compaction/restart, explicit OPEN, then pump-running
+SIGKILL and wet-recovery refusal. The compaction integration fixture now waits for
+durable dispatch intent before its crash instead of assuming duplicate policy
+records imply dispatch. Final independent source review found no confirmed material
+defects in the completed rebind/baseline/recovery fixes.
+
+Firmware input hash is
+`9b18a33881077a94b092f58073b62aa1ba1f9beebb9518f7ef65cfbb48f7bd9c`.
+PC remains 15,584 B flash / 3,460 B RAM; VC 14,192 / 3,428 B; PSU 10,028 /
+2,828 B; CCU is 344,644 / 315,644 B. VC retains 144 B flash headroom. No
+resource limit was relaxed. Policy payload grows from 80 to 98 B, within the
+unchanged 128 B journal payload bound. Torn/corrupt tails deliberately remain fenced.
+
+Native browser/layout execution, physical RTC/media/actuation qualification,
+wet uncertainty reconciliation, authenticated fleet sessions and rollback resistance
+remain separate gates. All three software features and their final verification/
+evidence phase are complete. No fourth feature batch, new Agent Manager sessions,
+commit or push.
+
 ## 2026-11-30 Verified Target Time And Evidence Safety
 
 Selected on 2026-11-23 and completed with final verification on 2026-11-30:

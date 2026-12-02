@@ -1,6 +1,6 @@
 # Remaining Modernization Work
 
-Updated: 2026-11-15. Requirements: `plans/gpt_plan.md`.
+Updated: 2026-12-01. Requirements: `plans/gpt_plan.md`.
 Only open implementation, integration and qualification items are listed here.
 Completed work and verification evidence belong in `docs/implementing.md`.
 Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
@@ -27,11 +27,11 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   callback and live validity/age/uncertainty projection. Qualify bounded I/O,
   rollover/recovery and physical clock/error limits; remove other unqualified
   uptime or fabricated-validity paths without freshening cached acquisitions.
-- [ ] **GP-07:** Persist production claims/watermarks and stable occurrence IDs;
-  qualify target recurrence execution beyond the verified owner saved-policy
-  service/browser preview; complete commissioned
+- [ ] **GP-07:** Qualify target durable claims, recurrence-bound occurrence identity
+  and clock/edit behavior beyond verified host cold-recovery, v1/v2 exclusions and
+  compaction. Complete commissioned
   volume/flow/prime/coast feasibility and qualify full-loop latency on target.
-  Durable claims require authoritative stable schedule IDs and edit semantics.
+  Multi-schedule extensions and target authority/RTC remain separate gates.
 - [ ] **GP-08:** Journal policy/hold/soak state atomically with admission/results;
   integrate authoritative configuration edits, persisted campaign limits/rearm
   and recovery with the product owner. Qualify sensor channel/binding/calibration,
@@ -40,7 +40,9 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   re-enable and configuration/policy migration beyond the verified host-model slice.
 - [ ] **GP-09:** Wire the typed owner into target startup and remaining non-zone
   domains; migrate legacy records and route every remaining writer through required
-  CAS. Finish field-presence/provenance resolution,
+  CAS. Extend verified pure draft inspection and saved current-value/projection
+  explanations to historical explicit/omitted/default/inherited presence (not
+  recorded by schema 1). Finish full provenance resolution,
   restart-safe transactional topology apply, retired-ID policy and explicit rearm.
   Legacy RAM-backed writes and simulator shape refusal do not close those gaps.
 - [ ] **GP-10:** Finish bounded manifest routing for remaining product/target storage;
@@ -48,7 +50,8 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   SD-aligned append journal, complete geometry/partition accounting and prove the
   remaining acknowledgement boundaries survive forced termination. Layout migration,
   rollback/authenticity and target media qualification remain incomplete.
-- [ ] **GP-11:** Extend verified host-model clean-close/cold OPEN to remaining
+- [ ] **GP-11:** Extend verified host-model clean-close/cold OPEN, disabled idle
+  recovery and configuration-rebind transactions to remaining
   essential-state domains and qualified target recovery/re-enable; install a real independent authority loader and
   rollback/high-water protection. Integrate guards into other authorities and
   remaining state domains, asynchronous submission/completion, qualified transport
@@ -65,8 +68,9 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   handling and qualified wire-budget limits.
 - [ ] **GP-14:** Qualify target command ACK/NACK arbitration beyond verified
   portable/simulator correlation, VC fencing and PC cancellation/immutable-retry
-  guards; complete node-boundary historical result caching and reboot-persistent
-  session authority. See `../docs/implementing.md` for verified software slices.
+  guards and the eight-entry volatile PC accepted-result history with scoped wire
+  metadata; complete remaining node caches and reboot-persistent session authority.
+  See `../docs/implementing.md` for verified software slices.
 - [ ] **GP-15:** Implement STM32 RX ring/overrun recovery; verify TX-complete/DE
   behavior, finite-buffer and stuck-DE regressions, and actual target timings.
 - [ ] **GP-16:** Qualify the integrated prioritized WC transaction/poll adapter
@@ -85,8 +89,9 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
 ## Runtime And Simulation
 
 - [ ] **GP-18:** Bind actual target storage/configuration and remaining wet triggers;
-  finish client queue/FIFO/expiry integration, full recovery/reconciliation and
-  audited resume beyond the normal host arbiter/budget/keyed STOP path.
+  extend verified durable manual FIFO admission and proactive waiting expiry to
+  remaining draw classes/target integration. Finish wet recovery/reconciliation and
+  audited resume beyond the verified host arbiter/budget/keyed STOP and idle-recovery path.
 - [ ] **GP-19:** Finish remaining configuration domains, telemetry cache, scoped
   faults and asynchronous storage completion ownership beyond the verified WC bus
   adapter and wire-only simulator PC delivery feedback. Keep raw Hall/model-session
@@ -105,8 +110,8 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
 
 - [ ] **GP-25:** Complete remaining portable service domains and target transport
   beyond verified owner CAS, keyed operations, scoped STOP/global ABORT, current
-  clock, diagnostic readiness, saved-policy preview, clean-run browser decisions
-  and consistent control/event/shared-ledger projections. Full eligibility, audited recovery and lifecycle
+  clock, scoped owner Diagnostics, saved-policy preview, clean-run browser decisions
+  and consistent control/event/shared-ledger projections. Full eligibility, wet audited recovery and lifecycle
   history remain separate from readable snapshots or admission acknowledgements.
 - [ ] **GP-26:** Qualify target HTTP/task ingress beyond verified bounded,
   nonblocking host client I/O/deadlines/backpressure; bound synchronous handlers/media,
@@ -115,20 +120,26 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   Qualify sequenced SSE backlog/invalidation and remaining slow-client behavior.
 - [ ] **GP-27:** Implement typed versioned history records and production writers,
   full-journal/time-series projections and retention budgets beyond the verified
-  bounded recent-owner query/browser view. Do not infer per-plant receipts.
-- [ ] **GP-28:** Extend verified identity/content-generation recent-operation pages
-  to complete snapshot/eviction reporting, hot/SD merging, range-correct usage
-  and uncertainty/coverage reconciliation. Current slot coverage stays incomplete.
+  bounded recent-owner query/browser view, atomic CSV/JSON snapshot export and
+  typed retained-ID lookup with truthful storage-error/absence separation.
+  Do not infer per-plant receipts.
+- [ ] **GP-28:** Extend verified identity/content-generation recent-operation pages/
+  atomic export and strict-range hot-only scalar usage with coverage evidence to
+  complete typed snapshot/eviction reporting, hot/SD merging and uncertainty/
+  coverage reconciliation. Current slot/scalar coverage stays incomplete.
 - [ ] **GP-29:** Extend verified owner manual watering/readiness, existing-schema
   structured editing/preview and clean-run/read-only maintenance workflows to
-  remaining screens and future approved schema domains; qualify full offline/reconnect
+  remaining screens and future approved schema domains; qualify native-browser offline/reconnect
   behavior and audited resume without discarding retained intent or auto-rearming.
   Versioned in-flight ambiguity now survives transport failures/reload and later
   refusals; qualified same-key readback can recover a lost operation ID. This is
   not cross-tab locking or permission to clear unknown outcomes without evidence.
   Persistent keyed retry, selected STOP/global ABORT and readiness freshness are
   verified software slices, not browser-layout or complete eligibility evidence.
-  Keep revoked/interrupted recovery distinct from qualified clean-open.
+  Keep revoked/wet-interrupted recovery distinct from disabled idle recovery and
+  qualified clean-open. Software owner-health/freshness, resnapshot/read-generation
+  fences and independent telemetry-quality guards are verified; complete ordered
+  event replay, physical source-age and browser-layout qualification remain open.
 - [ ] **GP-30:** Implement exclusive bounded refill/reconcile/prime/blow-out jobs,
   confirmation/cancellation/progress, authoritative check results/deadlines and
   durable incomplete-job recovery. The verified owner maintenance view is

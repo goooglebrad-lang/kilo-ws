@@ -98,7 +98,8 @@ typedef enum {
  *
  * Checks the current commissioning/capabilities/topology, including supported
  * physical shape and caller-owned binding constraints. Recovery calls it only
- * on final live states, never historical bindings.
+ * on final live states, never historical bindings. This callback must be pure:
+ * draft inspection and save share it, and neither may alter owner/media state.
  *
  * @param ctx   Caller context.
  * @param zone  Candidate zone.
@@ -149,6 +150,18 @@ typedef struct {
     irr_config_prepare_fn prepare;   /**< Pre-commit disarm callback. */
     void *ctx;                   /**< Callback context. */
 } irr_config_service_t;
+
+/** Pure diagnostic result. Strings are stable static tokens, not user input.
+ * A valid candidate reserves neither an ID nor future save/admission capacity. */
+typedef struct {
+    bool valid;
+    uint64_t revision, effective_dose_ul;
+    const char *field, *reason;
+    irr_config_zone_t normalized_candidate;
+} irr_config_validation_t;
+
+irr_config_status_t irr_config_service_validate(const irr_config_service_t *s,
+    const irr_config_zone_t *input, uint64_t expected, irr_config_validation_t *out);
 
 /**
  * @brief Initialise the configuration service.

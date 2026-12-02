@@ -242,7 +242,7 @@ static void test_sse_explicit_spans_and_multiline_wire_content(void)
     uint8_t wire[1024];
     script_t s = {NULL, 0, 0, wire, sizeof(wire) - 1u, 0};
     irr_http_stream_t stream = {&s, script_read, script_write};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     const char event[] = {'x', 'y'};
     const char data[] = {'a', '\r', '\n', 'b', '\n'};
     irr_http_sse_begin(&resp);
@@ -260,7 +260,7 @@ static void test_sse_max_payload_is_not_omitted(void)
     memset(data, 'z', sizeof(data));
     script_t s = {NULL, 0, 0, wire, sizeof(wire) - 1u, 0};
     irr_http_stream_t stream = {&s, script_read, script_write};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     irr_http_sse_begin(&resp);
     TEST_ASSERT_TRUE(irr_http_sse_send(&resp, NULL, 0u, data, sizeof(data)));
     irr_http_sse_end(&resp);
@@ -277,7 +277,7 @@ static void test_sse_invalid_spans_do_not_write_or_read(void)
     uint8_t wire[512];
     script_t s = {NULL, 0, 0, wire, sizeof(wire) - 1u, 0};
     irr_http_stream_t stream = {&s, script_read, script_write};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     irr_http_sse_begin(&resp);
     size_t before = s.out_len;
     TEST_ASSERT_FALSE(irr_http_sse_send(&resp, "x\ny", 3u, "ok", 2u));
@@ -288,35 +288,153 @@ static void test_sse_invalid_spans_do_not_write_or_read(void)
     TEST_ASSERT_FALSE(irr_http_sse_send(&resp, "x", SIZE_MAX, "ok", 2u));
     TEST_ASSERT_FALSE(irr_http_sse_send(&resp, NULL, 0u, "a\0b", 3u));
     TEST_ASSERT_EQUAL_size_t(before, s.out_len);
+    TEST_ASSERT_FALSE(resp.write_failed);
     TEST_ASSERT_TRUE(irr_http_sse_send(&resp, NULL, 0u, NULL, 0u));
     s.out_cap = s.out_len;
     TEST_ASSERT_FALSE(irr_http_sse_send(&resp, "x", 1u, "ok", 2u));
 }
 
-static void test_sse_partial_chunk_failure_is_reported(void)
+/* A failed write may have sent a prefix. The next callback would recover, so
+ * any continuation is observable rather than hidden by permanent failure. */
+typedef struct {
+    script_t script;
+    size_t cut;
+    bool failed;
+    unsigned calls_after_failure;
+} failing_script_t;
+
+static int fail_once_write(void *ctx, const uint8_t *buf, size_t len)
 {
-    uint8_t wire[512];
-    script_t s = {NULL, 0, 0, wire, sizeof(wire) - 1u, 0};
-    irr_http_stream_t stream = {&s, script_read, script_write};
-    irr_http_response_t resp = {&stream, false, false};
-    irr_http_sse_begin(&resp);
-    size_t before = s.out_len;
-    /* The complete event is 34 wire bytes; fail at each smaller write budget. */
-    for (size_t i = 0; i < 34u; ++i) {
-        s.out_len = before;
-        s.out_cap = before + i;
-        TEST_ASSERT_FALSE(irr_http_sse_send(&resp, "xy", 2u, "x", 1u));
-        TEST_ASSERT_TRUE(s.out_len <= s.out_cap);
+    failing_script_t *s = ctx;
+    if (s->failed) {
+        ++s->calls_after_failure;
+        return script_write(&s->script, buf, len);
     }
-    s.out_len = before;
-    s.out_cap = before + 34u;
-    TEST_ASSERT_TRUE(irr_http_sse_send(&resp, "xy", 2u, "x", 1u));
-    TEST_ASSERT_EQUAL_size_t(before + 34u, s.out_len);
+    size_t left = s->cut - s->script.out_len;
+    if (len <= left) return script_write(&s->script, buf, len);
+    if (left != 0u) (void)script_write(&s->script, buf, left);
+    s->failed = true;
+    return 1; /* All nonzero callback results are transport failures. */
+}
+
+static bool emit_response(irr_http_response_t *resp, unsigned kind)
+{
+    if (kind == 0u) {
+        irr_http_respond_encoded(resp, 200, "text/plain", "gzip",
+            (const uint8_t *)"body", 4u);
+    } else if (kind == 1u) {
+        irr_http_respond_begin(resp, 200, "text/plain", NULL, 4u);
+        irr_http_respond_body(resp, (const uint8_t *)"bo", 2u);
+        irr_http_respond_body(resp, (const uint8_t *)"dy", 2u);
+    } else if (kind == 2u) {
+        irr_http_chunked_begin(resp, 200, "text/plain");
+        irr_http_send_chunk(resp, (const uint8_t *)"body", 4u);
+        irr_http_chunked_end(resp);
+    } else {
+        irr_http_sse_begin(resp);
+        bool sent = irr_http_sse_send(resp, "xy", 2u, "a\r\nb\n", 5u);
+        irr_http_sse_end(resp);
+        return sent;
+    }
+    return !resp->write_failed;
+}
+
+static void test_every_response_byte_cut_is_sticky(void)
+{
+    for (unsigned kind = 0; kind < 4u; ++kind) {
+        uint8_t expected[1024], wire[1024];
+        script_t baseline = {NULL, 0, 0, expected, sizeof(expected), 0};
+        irr_http_stream_t good = {&baseline, script_read, script_write};
+        irr_http_response_t healthy = {.stream = &good};
+        TEST_ASSERT_TRUE(emit_response(&healthy, kind));
+        TEST_ASSERT_FALSE(healthy.write_failed);
+        for (size_t cut = 0; cut < baseline.out_len; ++cut) {
+            failing_script_t s = {{NULL, 0, 0, wire, sizeof(wire), 0}, cut, false, 0};
+            irr_http_stream_t stream = {&s, script_read, fail_once_write};
+            irr_http_response_t resp = {.stream = &stream};
+            bool sent = emit_response(&resp, kind);
+            if (kind == 3u) {
+                /* Only a failure in the later terminal chunk can follow a
+                 * successful event send. Header/event cuts must report false. */
+                TEST_ASSERT_EQUAL_INT(cut >= baseline.out_len - 5u, sent);
+            } else {
+                TEST_ASSERT_FALSE(sent);
+            }
+            TEST_ASSERT_TRUE(s.failed);
+            TEST_ASSERT_TRUE(resp.write_failed);
+            TEST_ASSERT_EQUAL_size_t(cut, s.script.out_len);
+            if (cut != 0u) TEST_ASSERT_EQUAL_MEMORY(expected, wire, cut);
+            TEST_ASSERT_FALSE(irr_http_sse_send(&resp, "later", 5u, "ok", 2u));
+            /* Exercise every public writer after the first failure. */
+            for (unsigned next = 0; next < 4u; ++next) (void)emit_response(&resp, next);
+            irr_http_respond(&resp, 200, "text/plain", (const uint8_t *)"later", 5u);
+            irr_http_respond_json(&resp, 200, "{}", 2u);
+            TEST_ASSERT_EQUAL_UINT(0u, s.calls_after_failure);
+            TEST_ASSERT_EQUAL_size_t(cut, s.script.out_len);
+        }
+    }
 }
 
 static const irr_http_route_t routes[] = {
     {"GET", "/api/v1/status", handle_status},
 };
+
+static void handle_failing_sse(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    (void)req;
+    (void)emit_response(resp, 3u);
+    if (resp->write_failed)
+        TEST_ASSERT_FALSE(irr_http_sse_send(resp, "retry", 5u, "ok", 2u));
+}
+
+static bool response_guard(void *ctx, const irr_http_request_t *req,
+                            irr_http_response_t *resp)
+{
+    unsigned mode = *(unsigned *)ctx;
+    if (mode != 0u) handle_status(req, resp);
+    return mode == 2u;
+}
+
+static void test_serve_reports_transport_failures_at_every_byte(void)
+{
+    const irr_http_route_t handlers[] = {
+        {"GET", "/status", handle_status}, {"GET", "/events", handle_failing_sse}};
+    const char *requests[] = {
+        "GET /status HTTP/1.1\r\n\r\n", /* matched handler */
+        "GET /events HTTP/1.1\r\n\r\n", /* SSE handler */
+        "GET /missing HTTP/1.1\r\n\r\n", /* built-in 404 */
+        "GET /missing HTTP/1.1\r\n\r\n", /* fallback */
+        "OPTIONS /status HTTP/1.1\r\n\r\n",
+        "GET /status HTTP/1.1\r\n\r\n", /* default guard denial */
+        "GET /status HTTP/1.1\r\n\r\n", /* guard response */
+        "GET /status HTTP/1.1\r\n\r\n", /* allowing guard writes */
+        "GET /bad HTTP/9.9\r\n\r\n", /* early close may remain 1 */
+        "POST /status HTTP/1.1\r\nContent-Length: 999999\r\n\r\n"};
+    for (unsigned i = 0; i < sizeof(requests) / sizeof(requests[0]); ++i) {
+        uint8_t expected[1024], wire[1024];
+        script_t baseline = {(const uint8_t *)requests[i], strlen(requests[i]), 0,
+            expected, sizeof(expected), 0};
+        irr_http_stream_t good = {&baseline, script_read, script_write};
+        irr_http_request_t req;
+        unsigned mode = i >= 5u ? i - 5u : 0u;
+        irr_http_guard_t guard = i >= 5u && i <= 7u ? response_guard : NULL;
+        irr_http_handler_t fallback = i == 3u ? handle_status : NULL;
+        int rc = irr_http_serve_guarded(&good, &req, handlers, 2u, fallback, guard, &mode);
+        TEST_ASSERT_EQUAL_INT(i == 5u || i >= 8u ? 1 : 0, rc);
+        for (size_t cut = 0; cut < baseline.out_len; ++cut) {
+            failing_script_t s = {{(const uint8_t *)requests[i], strlen(requests[i]),
+                0, wire, sizeof(wire), 0}, cut, false, 0};
+            irr_http_stream_t stream = {&s, script_read, fail_once_write};
+            rc = irr_http_serve_guarded(&stream, &req, handlers, 2u, fallback, guard, &mode);
+            if (i < 8u) TEST_ASSERT_EQUAL_INT(-1, rc);
+            else TEST_ASSERT_NOT_EQUAL(0, rc);
+            TEST_ASSERT_TRUE(s.failed);
+            TEST_ASSERT_EQUAL_UINT(0u, s.calls_after_failure);
+            TEST_ASSERT_EQUAL_size_t(cut, s.script.out_len);
+            if (cut != 0u) TEST_ASSERT_EQUAL_MEMORY(expected, wire, cut);
+        }
+    }
+}
 
 static void test_get_status(void)
 {
@@ -479,6 +597,7 @@ int main(void)
     RUN_TEST(test_sse_explicit_spans_and_multiline_wire_content);
     RUN_TEST(test_sse_max_payload_is_not_omitted);
     RUN_TEST(test_sse_invalid_spans_do_not_write_or_read);
-    RUN_TEST(test_sse_partial_chunk_failure_is_reported);
+    RUN_TEST(test_every_response_byte_cut_is_sticky);
+    RUN_TEST(test_serve_reports_transport_failures_at_every_byte);
     return UNITY_END();
 }

@@ -2284,6 +2284,12 @@ static void handle_events(const irr_http_request_t *req, irr_http_response_t *re
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "source");
+    irr_json_w_string(&w, "legacy");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "degraded");
+    irr_json_w_bool(&w, g_wc.model.degraded);
+    irr_json_w_comma(&w);
     irr_json_w_key(&w, "state");
     irr_json_w_string(&w, "ready");
     irr_json_w_comma(&w);
@@ -3355,25 +3361,113 @@ static void handle_config_vc_post(const irr_http_request_t *req, irr_http_respon
     respond_json_body(resp, 200, &w);
 }
 
-/** @brief Handle GET /history/usage. */
+/* Canonical signed UTC epoch seconds, without decoding aliases or accepting
+ * strtoll's whitespace, plus signs, leading zeroes, or overflow. */
+static bool usage_range(const irr_http_request_t *req, int64_t *start,
+                        int64_t *end, bool *have_start, bool *have_end)
+{
+    if (req->body_len != 0u || req->body_too_large) {
+        return false;
+    }
+    const char *q = req->query;
+    while (*q != '\0') {
+        int64_t *out;
+        bool *have;
+        if (strncmp(q, "start=", 6u) == 0) {
+            out = start;
+            have = have_start;
+            q += 6;
+        } else if (strncmp(q, "end=", 4u) == 0) {
+            out = end;
+            have = have_end;
+            q += 4;
+        } else {
+            return false;
+        }
+        if (*have) {
+            return false;
+        }
+        *have = true;
+        bool negative = *q == '-';
+        if (negative) {
+            q++;
+        }
+        if (*q < '0' || *q > '9' ||
+            (*q == '0' && (negative || (q[1] != '\0' && q[1] != '&')))) {
+            return false;
+        }
+        uint64_t value = 0;
+        uint64_t limit = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+        do {
+            uint64_t digit = (uint64_t)(*q - '0');
+            if (value > (limit - digit) / 10u) {
+                return false;
+            }
+            value = value * 10u + digit;
+            q++;
+        } while (*q >= '0' && *q <= '9');
+        *out = negative ? (value == (uint64_t)INT64_MAX + 1u ? INT64_MIN :
+                          -(int64_t)value) : (int64_t)value;
+        if (*q == '\0') {
+            break;
+        }
+        if (*q++ != '&' || *q == '\0') {
+            return false;
+        }
+    }
+    return !(*have_start && *have_end && *start > *end);
+}
+
+/** @brief Retained hot-ring scalar usage, not an owner ledger or zone total. */
 static void handle_history_usage(const irr_http_request_t *req, irr_http_response_t *resp)
 {
-    (void)req;
+    int64_t start = 0, end = 0;
+    bool have_start = false, have_end = false;
+    if (!usage_range(req, &start, &end, &have_start, &have_end)) {
+        bad_request(resp);
+        return;
+    }
+    bool ranged = have_start || have_end;
     int64_t total_ml = 0;
     uint32_t count = 0;
     int32_t min_ml = 0, max_ml = 0;
+    uint32_t unknown_time = 0, invalid = 0, watering = 0, unreadable = 0;
 
-    uint32_t n = irr_history_count(hist());
+    /* Preserve the shipped hot-only source even when SD export is available.
+     * Inspect every physical slot: count-based iteration can miss valid records
+     * after recovered corrupt slots. Never merge rings without record identity. */
+    uint32_t n = irr_history_capacity(hist());
     for (uint32_t i = 0; i < n; i++) {
         irr_history_sample_t s;
-        if (irr_history_sample(hist(), i, &s) != IRR_HISTORY_OK) {
+        int rc = irr_history_read_physical(hist(), i, &s);
+        if (rc != IRR_HISTORY_OK) {
+            if (rc != IRR_HISTORY_ERR_RANGE) {
+                unreadable++;
+            }
             continue;
         }
         if (s.channel != IRR_HISTORY_CH_WATERING) {
             continue;
         }
+        watering++;
+        bool time_valid = (s.flags & IRR_HISTORY_FLAG_TIME_VALID) != 0u;
+        if (!time_valid) {
+            unknown_time++;
+        }
         if ((s.flags & IRR_HISTORY_FLAG_SAMPLE_VALID) == 0u) {
+            invalid++;
             continue;
+        }
+        /* No-range compatibility includes valid scalars with unknown time.
+         * A range must never assign those records a fabricated timestamp. */
+        if (ranged && (!time_valid || (have_start && s.ts_epoch < start) ||
+                       (have_end && s.ts_epoch >= end))) {
+            continue;
+        }
+        if ((s.value > 0 && total_ml > INT64_MAX - s.value) ||
+            (s.value < 0 && total_ml < INT64_MIN - s.value)) {
+            internal_error(resp);
+            return;
         }
         total_ml += s.value;
         if (count == 0u) {
@@ -3390,7 +3484,7 @@ static void handle_history_usage(const irr_http_request_t *req, irr_http_respons
         count++;
     }
 
-    char buf[256];
+    char buf[1536];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
@@ -3408,6 +3502,72 @@ static void handle_history_usage(const irr_http_request_t *req, irr_http_respons
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "mean_ml");
     irr_json_w_int(&w, count == 0u ? 0 : (total_ml / (int64_t)count));
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "range");
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "start");
+    if (have_start) { irr_json_w_int(&w, start); } else { irr_json_w_null(&w); }
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "end");
+    if (have_end) { irr_json_w_int(&w, end); } else { irr_json_w_null(&w); }
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "semantics");
+    irr_json_w_string(&w, "[start,end)");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "applied");
+    irr_json_w_bool(&w, ranged);
+    irr_json_w_obj_end(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "coverage");
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "source");
+    irr_json_w_string(&w, "hot");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "source_policy");
+    irr_json_w_string(&w, "hot_only");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "retained_count");
+    irr_json_w_uint(&w, irr_history_count(hist()));
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "capacity");
+    irr_json_w_uint(&w, n);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "evictions");
+    irr_json_w_uint(&w, irr_history_evicted(hist()));
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "gaps");
+    irr_json_w_uint(&w, irr_history_gaps(hist()));
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "unreadable_count");
+    irr_json_w_uint(&w, unreadable);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "watering_count");
+    irr_json_w_uint(&w, watering);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "unknown_time_count");
+    irr_json_w_uint(&w, unknown_time);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "unknown_time_policy");
+    irr_json_w_string(&w, ranged ? "excluded" : "included_legacy_no_range");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "invalid_sample_count");
+    irr_json_w_uint(&w, invalid);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "complete");
+    irr_json_w_bool(&w, false);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "qualification");
+    irr_json_w_string(&w, "retained_only");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "aggregation");
+    irr_json_w_string(&w, "legacy_watering_scalar");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "owner_ledger");
+    irr_json_w_bool(&w, false);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "per_zone");
+    irr_json_w_bool(&w, false);
+    irr_json_w_obj_end(&w);
     irr_json_w_obj_end(&w);
     respond_json_body(resp, 200, &w);
 }
@@ -4662,6 +4822,7 @@ static const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/control/readiness", irr_wc_control_readiness_get},
     {"POST", "/api/v1/control/clean-close", irr_wc_control_run_close},
     {"POST", "/api/v1/control/clean-open", irr_wc_control_run_open},
+    {"POST", "/api/v1/control/recover", irr_wc_control_run_recover},
     {"GET", "/api/v1/budget", irr_wc_budget_get},
     {"POST", "/api/v1/operations/start", irr_wc_operation_start},
     {"GET", "/api/v1/operations/authority", irr_wc_operation_authority},
@@ -4673,6 +4834,8 @@ static const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/config/owner", irr_wc_configuration_status},
     {"GET", "/api/v1/config/owner/zones", irr_wc_configuration_zones},
     {"GET", "/api/v1/config/owner/preview", irr_wc_configuration_preview},
+    {"POST", "/api/v1/config/owner/validate", irr_wc_configuration_validate},
+    {"GET", "/api/v1/config/owner/explain", irr_wc_configuration_explain},
     {"POST", "/api/v1/config/owner/zones", irr_wc_configuration_upsert},
     {"POST", "/api/v1/config/owner/zones/delete", irr_wc_configuration_delete},
     {"GET", "/api/v1/status", handle_status},

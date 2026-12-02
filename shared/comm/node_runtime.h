@@ -63,10 +63,17 @@ extern "C" {
 typedef bool (*irr_node_apply_fn)(void *ctx, const irr_msg_t *in,
                                   irr_msg_t *out, irr_time_us now_us);
 
+/** Optional metadata-aware replacement for apply, sharing its context and
+ * response contract. Source/session are from the validated request envelope;
+ * sequence remains a response-correlation token, not command identity. */
+typedef bool (*irr_node_apply_from_fn)(void *ctx, const irr_msg_t *in,
+    irr_msg_t *out, irr_time_us now_us, uint8_t source, uint16_t session);
+
 /** @brief Per-node runtime state. */
 typedef struct irr_node {
     const irr_byte_link_t *link; /**< Transport byte link. */
     irr_node_apply_fn apply;     /**< Controller binding. */
+    irr_node_apply_from_fn apply_from; /**< Optional binding; NULL after init. */
     void *ctx;                   /**< Context passed to @ref apply. */
     irr_link_addr_t addr;        /**< Node address on the bus. */
 
@@ -107,6 +114,10 @@ typedef struct irr_node {
  */
 void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
                    irr_link_addr_t addr, irr_node_apply_fn apply, void *ctx);
+
+/** Install metadata-aware dispatch for regular and protective requests.
+ * NULL restores the original apply callback. Init clears this hook. */
+void irr_node_set_apply_from(irr_node_t *node, irr_node_apply_from_fn apply_from);
 
 /**
  * @brief Install the transport rebind hook (optional; NULL clears it).

@@ -3277,9 +3277,246 @@ static void test_clean_closed_revoke_is_durable_and_never_rebases_or_reopens(voi
     TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
 }
 
+static void test_idle_recover_is_distinct_durable_idempotent_and_never_owns(void)
+{
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    irr_operation_store_close_t c = clean_close_evidence(&store, 0); /* New boot clock. */
+    c.desired_enable_on_restart = false;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_SUSPENDED,
+        irr_operation_store_recover_run(&store, &c));
+    recover_budget_fixture(&store, &g_budget_workspace);
+    irr_budget_t before = store.budget->ledger;
+    uint32_t head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover_run(&store, &c));
+    TEST_ASSERT_EQUAL_UINT8(IRR_JOURNAL_KIND_RUN_RECOVER,
+        g_backing[head + IRR_JOURNAL_HEADER_SIZE - 2u]);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_STORE_RECOVER_VERSION,
+        g_backing[head + IRR_JOURNAL_HEADER_SIZE]);
+    TEST_ASSERT_EQUAL_UINT8(2, g_backing[head + IRR_JOURNAL_HEADER_SIZE + 3u]);
+    TEST_ASSERT_TRUE(store.run_state.recovered);
+    TEST_ASSERT_TRUE(store.run_state.closed);
+    TEST_ASSERT_FALSE(store.run_guard_owned);
+    TEST_ASSERT_TRUE(irr_operation_store_control_suspended(&store));
+    TEST_ASSERT_FALSE(store.run_state.close.desired_enable_on_restart);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &store.budget->ledger, sizeof(before));
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover_run(&store, &c));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    recover_budget_fixture(&store, &g_budget_workspace);
+    TEST_ASSERT_TRUE(store.ready);
+    TEST_ASSERT_TRUE(store.run_state.recovered);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover_run(&store, &c));
+    ++c.quiescence_generation;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE, irr_operation_store_recover_run(&store, &c));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    irr_operation_store_open_t o = clean_open_request(0);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_open_next_run(&store, &o, NULL));
+    TEST_ASSERT_TRUE(store.run_guard_owned);
+    TEST_ASSERT_FALSE(store.run_state.recovered);
+    TEST_ASSERT_EQUAL_UINT64(2, store.run_guard_id);
+}
+
+static void test_idle_recover_rejects_bad_binding_uncertainty_and_revocation(void)
+{
+    for (unsigned variant = 0; variant < 13; ++variant) {
+        irr_operation_store_t store;
+        provision_v2_fixture(&store);
+        recover_budget_fixture(&store, &g_budget_workspace);
+        irr_operation_store_close_t c = clean_close_evidence(&store, 0);
+        c.desired_enable_on_restart = false;
+        if (variant == 0) ++c.run_token;
+        else if (variant == 1) ++c.operation_id_highwater;
+        else if (variant == 2) ++c.config_revision;
+        else if (variant == 3) c.config_digest[0] ^= 1;
+        else if (variant == 4) ++c.budget_profile_id;
+        else if (variant == 5) store.recovery_latched = true;
+        else if (variant == 6) store.budget->ledger.uncertain = true;
+        else if (variant == 7) store.budget->ledger.tank_known = false;
+        else if (variant == 8) store.active_count = 1;
+        else if (variant == 9) store.run_state.guard_version = 1;
+        else if (variant == 10) {
+            store.budget->ledger.entries[0].id = 1;
+            store.budget->ledger.entries[0].terminal = false;
+        } else if (variant == 11) store.run_state.revoked = true;
+        else store.run_guard_revoked = true;
+        uint32_t head = store.journal.head;
+        TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK, irr_operation_store_recover_run(&store, &c));
+        TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+        TEST_ASSERT_FALSE(store.run_state.closed);
+        TEST_ASSERT_FALSE(store.run_guard_owned);
+    }
+}
+
+static void test_idle_recover_every_write_cut_sync_and_readback_fences(void)
+{
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    recover_budget_fixture(&store, &g_budget_workspace);
+    irr_operation_store_close_t c = clean_close_evidence(&store, 0);
+    c.desired_enable_on_restart = false;
+    irr_operation_store_t pristine = store;
+    irr_operation_budget_projection_t saved = *store.budget;
+    uint8_t bytes[REGION];
+    memcpy(bytes, g_backing, sizeof(bytes));
+    for (unsigned cut = 0; cut < 137; ++cut) {
+        reset_media();
+        memcpy(g_backing, bytes, sizeof(bytes));
+        store = pristine;
+        *store.budget = saved;
+        if (cut < 135) g_media.fault.tear_write_after = cut;
+        else if (cut == 135) g_media.fault.fail_sync = true;
+        else g_media.fault.fail_read_off = store.journal.head;
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STORAGE, irr_operation_store_recover_run(&store, &c));
+        TEST_ASSERT_FALSE(store.ready);
+        TEST_ASSERT_FALSE(store.run_guard_owned);
+        TEST_ASSERT_EQUAL_MEMORY(&saved, store.budget, sizeof(saved));
+        irr_fault_reset(&g_media.fault);
+        irr_operation_store_t cold;
+        recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+        TEST_ASSERT_FALSE(cold.run_guard_owned);
+        if (cut == 0 || cut >= 135) {
+            TEST_ASSERT_TRUE(cold.ready);
+            TEST_ASSERT_EQUAL_INT(cut >= 135, cold.run_state.recovered);
+            TEST_ASSERT_EQUAL_INT(cut >= 135, cold.run_state.closed);
+            if (cut >= 135) {
+                uint32_t head = cold.journal.head;
+                TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover_run(&cold, &c));
+                TEST_ASSERT_EQUAL_UINT32(head, cold.journal.head);
+            }
+        } else TEST_ASSERT_FALSE(cold.ready);
+    }
+}
+
+static bool bootstrap_codec(void *ctx, const uint8_t *p, uint8_t len, bool apply)
+{
+    (void)ctx; (void)apply;
+    return len == 98u && p[0] == 2u && p[97] == 0u;
+}
+
+static void recover_bootstrap(irr_operation_store_t *s)
+{
+    irr_operation_store_init(s, &g_media, 0, REGION);
+    TEST_ASSERT_TRUE(irr_operation_store_require_identity(s, &identity_a));
+    TEST_ASSERT_TRUE(irr_operation_store_require_run_guard(s));
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(s, bootstrap_codec, NULL));
+    (void)irr_operation_store_recover(s);
+}
+
+static void test_bootstrap_policy_only_known_pristine_prefixes_and_every_write_cut(void)
+{
+    for (unsigned bad = 0; bad < 6; ++bad) {
+        provision_guard_fixture();
+        irr_operation_store_t s; recover_bootstrap(&s);
+        uint8_t p[98] = {2u}; put_test_u64(p + 2, 1);
+        if (bad == 0) p[1] = 4; /* evaluated */
+        if (bad == 1) p[10] = 1; /* claim */
+        if (bad == 2) p[34] = 1; /* missed */
+        if (bad == 3) p[38] = 1; /* reserved */
+        if (bad == 4) p[62] = 1; /* campaign state */
+        if (bad == 5) p[0] = 3; /* unknown version */
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_SUSPENDED,
+            irr_operation_store_append_policy(&s, p, sizeof(p)));
+        TEST_ASSERT_NOT_EQUAL_UINT64(0,
+            irr_journal_append(&s.journal, IRR_JOURNAL_KIND_OP_POLICY, p, sizeof(p)));
+        recover_bootstrap(&s);
+        TEST_ASSERT_FALSE(s.ready);
+    }
+    provision_guard_fixture();
+    irr_operation_store_t s; recover_bootstrap(&s);
+    irr_operation_store_t saved = s;
+    uint8_t bytes[REGION]; memcpy(bytes, g_backing, sizeof(bytes));
+    for (unsigned cut = 0; cut < 115; ++cut) {
+        reset_media(); memcpy(g_backing, bytes, sizeof(bytes)); s = saved;
+        uint8_t p[98] = {2u}; put_test_u64(p + 2, 1);
+        if (cut < 113) g_media.fault.tear_write_after = cut;
+        else if (cut == 113) g_media.fault.fail_sync = true;
+        else g_media.fault.fail_read_off = s.journal.head;
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STORAGE,
+            irr_operation_store_append_policy(&s, p, sizeof(p)));
+        TEST_ASSERT_FALSE(s.ready);
+        irr_fault_reset(&g_media.fault);
+        recover_bootstrap(&s);
+        TEST_ASSERT_FALSE(s.run_guard_owned);
+        if (cut != 0 && cut < 113) { TEST_ASSERT_FALSE(s.ready); continue; }
+        TEST_ASSERT_TRUE(s.ready);
+        TEST_ASSERT_TRUE(s.bootstrap_only);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_append_policy(&s, p, sizeof(p)));
+        irr_operation_store_open_t open = clean_open_request(0); open.budget_profile_id = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_open_next_run(&s, &open, NULL));
+        recover_bootstrap(&s);
+        TEST_ASSERT_TRUE(s.ready);
+        TEST_ASSERT_FALSE(s.run_guard_owned);
+    }
+}
+
+static void test_config_rebind_exact_old_new_selection_and_every_write_cut(void)
+{
+    uint8_t target[32]; memset(target, 0x61, sizeof(target));
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        reset_media();
+        irr_operation_store_t store;
+        provision_v2_fixture(&store);
+        if (phase != 0) TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_prepare_rebind(&store, 4, target));
+        irr_operation_store_t saved = store;
+        irr_operation_budget_projection_t budget = *store.budget;
+        uint8_t bytes[REGION]; memcpy(bytes, g_backing, sizeof(bytes));
+        const unsigned frame = phase == 0 ? 112 : 25;
+        for (unsigned cut = 0; cut < frame + 2; ++cut) {
+            reset_media(); memcpy(g_backing, bytes, sizeof(bytes));
+            store = saved; *store.budget = budget;
+            if (cut < frame) g_media.fault.tear_write_after = cut;
+            else if (cut == frame) g_media.fault.fail_sync = true;
+            else g_media.fault.fail_read_off = store.journal.head;
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STORAGE, phase == 0 ?
+                irr_operation_store_prepare_rebind(&store, 4, target) :
+                irr_operation_store_resolve_rebind(&store, 4, target));
+            TEST_ASSERT_FALSE(store.ready);
+            TEST_ASSERT_FALSE(store.run_guard_owned);
+            irr_fault_reset(&g_media.fault);
+            irr_operation_store_t cold;
+            recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+            TEST_ASSERT_FALSE(cold.run_guard_owned);
+            if (cut > 0 && cut < frame) { TEST_ASSERT_FALSE(cold.ready); continue; }
+            TEST_ASSERT_TRUE(cold.ready);
+            if (phase == 0 && cut == 0) continue;
+            if (phase == 1 && cut >= frame) {
+                TEST_ASSERT_FALSE(cold.run_state.rebind_pending);
+                TEST_ASSERT_EQUAL_UINT64(4, cold.run_state.config_revision);
+                continue;
+            }
+            TEST_ASSERT_TRUE(cold.run_state.rebind_pending);
+            TEST_ASSERT_TRUE(irr_operation_store_control_suspended(&cold));
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+                irr_operation_store_resolve_rebind(&cold, 5, target));
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+                irr_operation_store_resolve_rebind(&cold, 3, target));
+            irr_operation_store_close_t close = clean_close_evidence(&cold, 100);
+            close.desired_enable_on_restart = false;
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+                irr_operation_store_recover_run(&cold, &close));
+            uint8_t original[32]; memset(original, 0x31, 32);
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+                irr_operation_store_resolve_rebind(&cold, cut & 1 ? 3 : 4,
+                    cut & 1 ? original : target));
+            TEST_ASSERT_FALSE(cold.run_guard_owned);
+            TEST_ASSERT_FALSE(cold.run_state.rebind_pending);
+            TEST_ASSERT_EQUAL_UINT64(cut & 1 ? 3 : 4, cold.run_state.config_revision);
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_bootstrap_policy_only_known_pristine_prefixes_and_every_write_cut);
+    RUN_TEST(test_config_rebind_exact_old_new_selection_and_every_write_cut);
+    RUN_TEST(test_idle_recover_is_distinct_durable_idempotent_and_never_owns);
+    RUN_TEST(test_idle_recover_rejects_bad_binding_uncertainty_and_revocation);
+    RUN_TEST(test_idle_recover_every_write_cut_sync_and_readback_fences);
     RUN_TEST(test_clean_three_cycles_preserve_keys_ids_and_cold_nonownership);
     RUN_TEST(test_clean_legacy_first_then_v2_and_cold_legacy_cannot_open);
     RUN_TEST(test_clean_close_rejects_work_unknowns_and_mismatched_proofs);

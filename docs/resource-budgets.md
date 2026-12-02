@@ -4,25 +4,57 @@ As-built buffer, stack and firmware budget for the communication paths. Historic
 S39 and per-increment snapshots remain below; they are not current target-fit or
 attachment claims. Compile-time bounds are identified separately.
 
-## Latest Firmware Fit (2026-11-30)
+## Latest Firmware Fit (2026-12-01)
 
 Reconfigured and clean-built `/tmp/kilo/config-control-target`; all four resource
 reports were verified against their ELFs with unchanged limits. Input hash:
-`157b2646631d5d04e0dbbaf9e1806fb7c45a1ea42d96218597f1d15463385d69`.
+`a7209c1a8824de67d283e6c6102c6e2fe638aebba2e186216541f2c9748aa2f6`.
 
 | Target | Flash used / limit | RAM used / limit |
 | --- | --- | --- |
-| `pc` | 15584 / 47104 B | 3460 / 8192 B |
-| `vc` | 14192 / 14336 B | 3428 / 8192 B |
-| `wc_psu` | 10028 / 14336 B | 2828 / 8192 B |
-| `wc_ccu` | 343452 / 4194304 B | 314892 / 524288 B |
+| `pc` | 16156 / 47104 B | 3788 / 8192 B |
+| `vc` | 14256 / 14336 B | 3428 / 8192 B |
+| `wc_psu` | 10108 / 14336 B | 2828 / 8192 B |
+| `wc_ccu` | 345092 / 4194304 B | 315644 / 524288 B |
+
+Manual FIFO/expiry and volatile PC replay add 572 B PC flash / 328 B RAM and
+448 B CCU flash. The accepted-command cache has eight fixed 40-byte entries
+plus context bookkeeping; there is no heap. The metadata-aware shared node runtime
+adds one function pointer (4 B on Arm), with existing image alignment absorbing
+net VC/PSU RAM growth, but shared dispatch code adds 64 B VC and 80 B PSU flash.
+The VC now has only **80 B flash headroom**, down from 144 B. No limit was relaxed;
+future shared-node changes must recheck this margin. Waiting FIFO capacity remains
+four and durable total-live capacity remains four including active work. Static
+fit does not qualify hardware stack peaks, isolation, source age or UART/DE timing.
+
+### Prior Checkpoints
+
+The policy-inspection/retained-ID-lookup batch reconfigured and clean-cross-built
+at the latest input hash above with all four image totals unchanged from Manual
+FIFO And Replay Safety (input hash
+`5ba62697be85c7c2c61f9d7bb1f5f5efc9085417b2218848ca4253e20ea19c66`).
+Pure host/API/browser inspection does not wire target HTTP/media or supply measured
+stack/timing proof. No VC flash was consumed by this batch; its margin stays 80 B.
 
 The time/evidence/identity batch adds 68 B VC flash beyond the preceding
-checkpoint, leaving **144 B**. Each PC/VC task owns a 16-byte tick extension state
+checkpoint, then leaving **144 B**. Each PC/VC task owns a 16-byte tick extension state
 (plus linker alignment); PC also retains pulse-overflow evidence. No heap/cache
-or hardware was introduced. ELF fit does not measure stack peaks, hardware stop
+or hardware was introduced by that earlier batch. ELF fit does not measure stack peaks, hardware stop
 latency, oscillator accuracy or UART/DE timing. See `implementing.md` for the
 scoped software evidence and remaining qualification gates.
+
+The restart-safety/live-truth slice adds 1,192 B CCU flash and 752 B static RAM;
+PC/VC/PSU totals remain unchanged. OP_POLICY v2 uses 98 B versus shipped v1's
+80 B, within the unchanged 128 B journal payload limit; compaction retains both.
+Two-phase rebind and disabled recovery remain bounded caller-owned store state,
+not evidence of qualified target storage or media latency.
+
+The subsequent scoped-diagnostics/history-evidence host/API/browser batch was
+clean-cross-built at input hash
+`9b18a33881077a94b092f58073b62aa1ba1f9beebb9518f7ef65cfbb48f7bd9c` with all four unchanged
+ELF totals. It does not wire these services into target HTTP or add a physical
+qualification claim. Owner export remains bounded to eight records/two pages;
+legacy scalar usage scans the fixed hot ring, not an unbounded merged archive.
 
 ## Link buffers
 

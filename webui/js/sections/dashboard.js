@@ -2,6 +2,9 @@
 
 let dashboardLogs = [];
 let dashboardCursor = null;
+let dashboardStatusLoad = 0;
+let dashboardTelemetryLoad = 0;
+let dashboardEnvironmentLoad = 0;
 
 async function loadDashboard() {
   await Promise.all([loadDashboardStatus(), loadDashboardTelemetry(),
@@ -10,25 +13,32 @@ async function loadDashboard() {
 }
 
 async function loadDashboardStatus() {
+  const generation = ++dashboardStatusLoad;
   try {
     const status = await getJson("/status");
+    if (generation !== dashboardStatusLoad) return;
     const merged = Object.assign({}, state.status, status);
     setState({ status: merged });
-    renderDebugPanel(document.getElementById("debug-panel"), merged);
+    renderDebugPanel(document.getElementById("debug-panel"), snapshotFresh() ? state.snapshot : null);
     renderStatusCard(document.getElementById("status-card"), state.telemetry,
       state.environment, merged);
   } catch (e) {
-    renderDebugPanel(document.getElementById("debug-panel"), state.status);
+    if (generation !== dashboardStatusLoad) return;
+    renderDebugPanel(document.getElementById("debug-panel"), snapshotFresh() ? state.snapshot : null);
   }
 }
 
 async function loadDashboardTelemetry() {
+  const generation = ++dashboardTelemetryLoad;
   try {
     const telemetry = await getJson("/telemetry/current");
-    setState({ telemetry: telemetry });
+    if (generation !== dashboardTelemetryLoad) return;
+    setState({ telemetry: telemetry, telemetryReceivedAt: performance.now() });
     renderStatusCard(document.getElementById("status-card"), telemetry,
       state.environment, state.status);
   } catch (e) {
+    if (generation !== dashboardTelemetryLoad) return;
+    setState({ telemetry: null, telemetryReceivedAt: null });
     renderStatusCard(document.getElementById("status-card"), null,
       state.environment, state.status);
   }
@@ -36,15 +46,18 @@ async function loadDashboardTelemetry() {
 
 /* Environmental gauges (light/temp/pressure) from the first online VC. */
 async function loadDashboardEnvironment() {
+  const generation = ++dashboardEnvironmentLoad;
   try {
     const devices = await getJson("/telemetry/devices");
+    if (generation !== dashboardEnvironmentLoad) return;
     const vcs = (devices && devices.devices) || [];
     const online = vcs.filter((v) => v.online);
-    setState({ environment: online.length ? online[0] : null });
+    setState({ environment: online.length ? online[0] : null, environmentReceivedAt: performance.now() });
     renderStatusCard(document.getElementById("status-card"), state.telemetry,
       state.environment, state.status);
   } catch (e) {
-    setState({ environment: null });
+    if (generation !== dashboardEnvironmentLoad) return;
+    setState({ environment: null, environmentReceivedAt: null });
     renderStatusCard(document.getElementById("status-card"), state.telemetry,
       null, state.status);
   }

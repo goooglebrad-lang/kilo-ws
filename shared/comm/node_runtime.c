@@ -21,6 +21,11 @@ void irr_node_init(irr_node_t *node, const irr_byte_link_t *link,
     irr_stream_parser_init(&node->parser, IRR_NODE_IDLE_GAP);
 }
 
+void irr_node_set_apply_from(irr_node_t *node, irr_node_apply_from_fn apply_from)
+{
+    node->apply_from = apply_from;
+}
+
 /** @brief Install the optional transport rebind hook. */
 void irr_node_set_rebind(irr_node_t *node,
                          void (*rebind)(void *ctx, irr_link_addr_t new_addr),
@@ -72,12 +77,18 @@ static void send_response(irr_node_t *node, const irr_link_frame_t *req,
     node->pending = true;
 }
 
-/**
- * @brief Validate, unpack and dispatch one inbound frame to the controller.
- * @param node    Node runtime.
- * @param frame   Inbound link frame.
- * @param now_us  Current monotonic instant.
- */
+/** Invoke the selected binding only after dispatch has validated the envelope. */
+static bool apply_request(irr_node_t *node, const irr_link_frame_t *frame,
+                          const irr_msg_t *in, irr_msg_t *out, irr_time_us now_us)
+{
+    if (node->apply_from != NULL) {
+        return node->apply_from(node->ctx, in, out, now_us,
+                                frame->src, frame->session);
+    }
+    return node->apply != NULL && node->apply(node->ctx, in, out, now_us);
+}
+
+/** Validate, unpack and dispatch one inbound frame to the controller. */
 static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
                      irr_time_us now_us)
 {
@@ -117,11 +128,11 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
     /* Backpressure must not prevent protection, but cannot reserve another ACK. */
     if (node->pending ||
         (frame->dst == IRR_LINK_ADDR_BROADCAST && in.type == IRR_MSG_STOP_ALL)) {
-        if (node->apply != NULL &&
+        if ((node->apply != NULL || node->apply_from != NULL) &&
             (in.type == IRR_MSG_STOP_ALL || in.type == IRR_MSG_PC_STOP ||
              in.type == IRR_MSG_CLOSE)) {
             memset(&out, 0, sizeof(out));
-            (void)node->apply(node->ctx, &in, &out, now_us);
+            (void)apply_request(node, frame, &in, &out, now_us);
             node->protective_unacknowledged++;
         } else {
             node->rx_rejected++;
@@ -147,12 +158,8 @@ static void dispatch(irr_node_t *node, const irr_link_frame_t *frame,
         return;
     }
 
-    if (node->apply == NULL) {
-        return;
-    }
-
     memset(&out, 0, sizeof(out));
-    if (node->apply(node->ctx, &in, &out, now_us)) {
+    if (apply_request(node, frame, &in, &out, now_us)) {
         send_response(node, frame, &out);
     }
 }

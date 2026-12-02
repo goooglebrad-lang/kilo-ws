@@ -117,10 +117,12 @@ wall-clock changes shall not extend freshness or controller safety permissions.
 Numeric timing candidates in the screen specification remain tentative pending
 controller timing and hardware qualification.
 
+The one-shot product snapshot client shall validate full owner projections, expire transport freshness after six monotonic seconds, invalidate malformed/failed refreshes, and resnapshot on reconnect or browser restoration without submitting commands. Incomplete owner eligibility is unknown, never implicit healthy status. Telemetry receipt freshness and source quality shall remain independent of snapshot freshness. ABORT/transport loss/route disposal shall invalidate pending run readbacks before they can restore ordinary transition controls. These browser budgets do not qualify target sensor age or STOP latency.
+
 - **Origin:** new · webui2.md §2 · GR-38
-- **Added:** 2026-11-14 · **Changed:** —
+- **Added:** 2026-11-14 · **Changed:** 2026-12-01
 - **Trace:** UI-F-002 · UI-T-001 · SYS-T-013
-- **Verify:** UI-AC-10 · UI-AC-12 (planned)
+- **Verify:** UI-AC-10 · UI-AC-12 (complete native-browser acceptance planned); test_browser_live_status · test_browser_service_controls · test_http (owner projection/freshness, delayed/invalidated readback, explicit recovery, sticky transport failures; docs/implementing.md)
 - **Task:** GP-26/GP-28/GP-29
 - **Evidence:** —
 - **Deprecated by:** —

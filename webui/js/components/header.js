@@ -4,18 +4,18 @@ function renderHeader() {
   const line = document.getElementById("status-line");
   const dev = document.getElementById("device-status");
 
-  if (!state.connected) {
-    line.textContent = t("status_unreachable");
+  if (!snapshotFresh()) {
+    line.textContent = t(state.connection === "connecting" ? "status_connecting" : "status_unreachable");
     line.className = "dot dot-err";
     dev.textContent = t("status_unknown");
     dev.className = "dot dot-unknown";
     return;
   }
 
-  line.textContent = t("status_connected");
+  line.textContent = t(state.connection === "refreshing" ? "status_refreshing" : "status_connected");
   line.className = "dot dot-ok";
 
-  const degraded = state.status && state.status.degraded === true;
-  dev.textContent = degraded ? t("status_warn") : t("status_ok");
-  dev.className = degraded ? "dot dot-warn" : "dot dot-ok";
+  const health = liveHealth();
+  dev.textContent = t("status_" + health);
+  dev.className = "dot dot-" + health;
 }

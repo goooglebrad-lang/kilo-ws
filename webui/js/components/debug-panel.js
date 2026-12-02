@@ -32,6 +32,12 @@ function renderDebugPanel(el, status) {
   appendDebug(dl, "degraded", status && status.degraded);
   appendDebug(dl, "mode", status && status.mode);
   appendDebug(dl, "run_status", status && status.run_status);
+  if (status && status.source === "owner") {
+    for (const key of ["phase", "authority", "global_ready", "eligibility_complete", "admission_eligible"]) {
+      appendDebug(dl, key, status[key]);
+    }
+    appendDebug(dl, "reasons", status.reasons && status.reasons.map(reason => reason.code).join(", "));
+  }
   body.appendChild(dl);
 
   const actions = document.createElement("div");

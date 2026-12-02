@@ -18,7 +18,7 @@ bool irr_wc_operation_set_source(const irr_wc_operation_source_t *candidate)
         memset(&source, 0, sizeof(source));
         return true;
     }
-    if (!candidate->ready || !candidate->start || !candidate->get) return false;
+    if (!candidate->ready || !candidate->start || (!candidate->get && !candidate->get_status)) return false;
     source = *candidate;
     return true;
 }
@@ -48,6 +48,7 @@ static void store_error(irr_http_response_t *resp, irr_operation_store_status_t 
     case IRR_OPERATION_STORE_ERR_EXHAUSTED: error_response(resp, 507, "capacity_exhausted"); break;
     case IRR_OPERATION_STORE_ERR_CONFLICT: error_response(resp, 409, "idempotency_conflict"); break;
     case IRR_OPERATION_STORE_ERR_STATE: error_response(resp, 409, "invalid_state"); break;
+    case IRR_OPERATION_STORE_ERR_QUEUE_FULL: error_response(resp, 409, "queue_full"); break;
     case IRR_OPERATION_STORE_ERR_EXPIRED: error_response(resp, 409, "expired"); break;
     case IRR_OPERATION_STORE_ERR_WINDOW: error_response(resp, 409, "outside_window"); break;
     case IRR_OPERATION_STORE_ERR_SUSPENDED: error_response(resp, 409, "suspended"); break;
@@ -135,8 +136,9 @@ void irr_wc_operation_authority(const irr_http_request_t *req, irr_http_response
     if (req->query[0]) { error_response(resp, 400, "unknown_query"); return; }
     char identity[33];
     if (!identity_hex(identity)) { error_response(resp, 503, "identity_unavailable"); return; }
-    char body[48];
-    int length = snprintf(body, sizeof(body), "{\"identity\":\"%s\"}", identity);
+    char body[96];
+    int length = snprintf(body, sizeof(body), "{\"identity\":\"%s\",\"retained_lookup\":%s}", identity,
+                          source.get_status ? "true" : "false");
     if (length < 0 || (size_t)length >= sizeof(body)) {
         error_response(resp, 500, "response_overflow"); return;
     }
@@ -170,6 +172,12 @@ static int view_json(char *body, size_t capacity, const irr_operation_view_t *vi
         (unsigned)view->isolation_quality, (unsigned)view->queue_position, flags);
 }
 
+static void time_json(irr_time_us when, char out[24])
+{
+    if (when == IRR_TIME_NEVER) memcpy(out, "null", 5);
+    else (void)snprintf(out, 24, "\"%" PRId64 "\"", when);
+}
+
 static void view_response(irr_http_response_t *resp, const irr_operation_view_t *view,
                           bool duplicate, bool admission)
 {
@@ -179,6 +187,18 @@ static void view_response(irr_http_response_t *resp, const irr_operation_view_t 
     if (length < 0 || (size_t)length >= sizeof(body)) {
         error_response(resp, 500, "response_overflow");
         return;
+    }
+    if (!admission) {
+        char accepted[24], started[24], finished[24];
+        time_json(view->accepted_us, accepted); time_json(view->started_us, started); time_json(view->finished_us, finished);
+        int extra = snprintf(body + length - 1, sizeof(body) - (size_t)length + 1u,
+            ",\"read_only\":true,\"permission\":false,\"complete_history\":false,\"lookup_scope\":\"%s\",\"trigger\":%u,"
+            "\"time_basis\":\"per_operation_monotonic_us_not_utc\",\"accepted_us\":%s,\"started_us\":%s,\"finished_us\":%s}",
+            source.get_status ? "retained_journal" : "legacy_unspecified", (unsigned)view->trigger, accepted, started, finished);
+        if (extra < 0 || (size_t)extra >= sizeof(body) - (size_t)length + 1u) {
+            error_response(resp, 500, "response_overflow"); return;
+        }
+        length += extra - 1;
     }
     irr_http_respond_json(resp, 200, body, (size_t)length);
 }
@@ -267,12 +287,7 @@ void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t
         if (n < 0 || (size_t)n >= sizeof(body) - used) { error_response(resp, 500, "response_overflow"); return; }
         used += (size_t)n - 1u;
         char accepted[24], started[24], finished[24];
-        if (v->accepted_us == IRR_TIME_NEVER) memcpy(accepted, "null", 5);
-        else (void)snprintf(accepted, sizeof(accepted), "\"%" PRId64 "\"", v->accepted_us);
-        if (v->started_us == IRR_TIME_NEVER) memcpy(started, "null", 5);
-        else (void)snprintf(started, sizeof(started), "\"%" PRId64 "\"", v->started_us);
-        if (v->finished_us == IRR_TIME_NEVER) memcpy(finished, "null", 5);
-        else (void)snprintf(finished, sizeof(finished), "\"%" PRId64 "\"", v->finished_us);
+        time_json(v->accepted_us, accepted); time_json(v->started_us, started); time_json(v->finished_us, finished);
         n = snprintf(body + used, sizeof(body) - used,
             ",\"trigger\":%u,\"accepted_us\":%s,\"started_us\":%s,\"finished_us\":%s}",
             (unsigned)v->trigger, accepted, started, finished);
@@ -324,14 +339,27 @@ void irr_wc_operation_start(const irr_http_request_t *req, irr_http_response_t *
 void irr_wc_operation_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     uint64_t id;
-    if (strncmp(req->query, "id=", 3) || !decimal(req->query + 3, &id) || id == 0u) {
+    if (strcmp(req->method, "GET") || req->body_len || strncmp(req->query, "id=", 3) ||
+        !decimal(req->query + 3, &id) || id == 0u) {
         error_response(resp, 400, "invalid_id"); return;
     }
     if (!irr_wc_operation_attached()) {
         error_response(resp, 503, "not_ready"); return;
     }
     irr_operation_view_t view = {0};
-    if (!source.get(source.ctx, id, &view)) { error_response(resp, 404, "not_retained"); return; }
+    if (source.get_status) {
+        irr_operation_store_status_t status = source.get_status(source.ctx, id, &view);
+        if (status != IRR_OPERATION_STORE_OK) {
+            const char *reason = status == IRR_OPERATION_STORE_ERR_NOT_FOUND ? "not_retained" :
+                status == IRR_OPERATION_STORE_ERR_STORAGE ? "storage_failure" :
+                status == IRR_OPERATION_STORE_ERR_CORRUPT ? "corrupt_storage" :
+                status == IRR_OPERATION_STORE_ERR_IDENTITY ? "identity_unavailable" : "lookup_unavailable";
+            error_response(resp, status == IRR_OPERATION_STORE_ERR_NOT_FOUND ? 404 : 503, reason);
+            return;
+        }
+    } else if (!source.get(source.ctx, id, &view)) {
+        error_response(resp, 503, "lookup_unavailable"); return;
+    }
     if (view.id != id) { error_response(resp, 503, "invalid_owner_result"); return; }
     view_response(resp, &view, false, false);
 }

@@ -350,7 +350,8 @@ struct HttpClient {
         written = sent = 0;
         overflow = false;
         irr_http_stream_t stream{this, read, write};
-        irr_http_response_t response{&stream, false, false};
+        irr_http_response_t response{};
+        response.stream = &stream;
         const char *reason = irr_http_reason(status);
         irr_http_respond(&response, status, "text/plain",
                          reinterpret_cast<const uint8_t *>(reason), strlen(reason));
@@ -668,6 +669,16 @@ int main(int argc, char **argv)
         source.snapshot = owner_snapshot;
         source.upsert = owner_upsert;
         source.remove = owner_delete;
+        source.validate = [](void *ctx, const irr_config_zone_t *zone, uint64_t expected,
+                             irr_config_validation_t *out) {
+            if (!zone || !out) return IRR_CONFIG_INVALID;
+            return static_cast<irr::wc::CcuRuntime *>(ctx)->validateZoneConfiguration(*zone, expected, *out);
+        };
+        source.explain = [](void *ctx, uint64_t id, uint64_t expected,
+                            irr_ccu_config_explanation_t *out) {
+            if (!out) return IRR_CONFIG_INVALID;
+            return static_cast<irr::wc::CcuRuntime *>(ctx)->explainZoneConfiguration(id, expected, *out);
+        };
         source.preview = [](void *ctx, uint64_t zone_id, uint64_t expected,
                             irr_ccu_policy_preview_t *out) {
             if (!out) return IRR_CONFIG_INVALID;
@@ -710,6 +721,10 @@ int main(int argc, char **argv)
     operations.ready = operation_ready;
     operations.start = operation_start;
     operations.get = operation_get;
+    operations.get_status = [](void *ctx, irr_operation_id_t id, irr_operation_view_t *out) {
+        if (!out) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+        return static_cast<irr::wc::CcuRuntime *>(ctx)->lookupOperation(id, *out);
+    };
     operations.stop = operation_stop;
     operations.budget = operation_budget;
     operations.abort = operation_abort;
@@ -726,6 +741,13 @@ int main(int argc, char **argv)
     control_runs.state = control_state;
     control_runs.close = control_close;
     control_runs.open = control_open;
+    static irr::host::ControlOwner *recovery_owner = &control;
+    control_runs.recover = [](void *ctx, uint64_t revision, uint64_t token, uint64_t highwater) {
+        const auto &runtime = *static_cast<irr::wc::CcuRuntime *>(ctx);
+        if (revision != runtime.effectiveConfigurationRevision()) return IRR_WC_CLEAN_STALE_REVISION;
+        return control_result(recovery_owner->recoverIdleRun(revision, token, highwater,
+            irr_sim_api_now_us()));
+    };
     control_runs.readiness = [](void *ctx, uint64_t zone_id, irr_ccu_readiness_t *out) {
         return static_cast<irr::wc::CcuRuntime *>(ctx)->readinessSnapshot(
             irr_sim_api_now_us(), zone_id, *out);

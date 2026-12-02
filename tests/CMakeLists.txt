@@ -32,6 +32,13 @@ add_test(NAME test_clean_control_http
         "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
         "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
 set_tests_properties(test_clean_control_http PROPERTIES LABELS "integration" TIMEOUT 90)
+add_test(NAME test_idle_recovery_http
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_idle_recovery_http.py"
+        "$<TARGET_FILE:sim_wc_server>"
+        "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_idle_recovery_http PROPERTIES LABELS "integration" TIMEOUT 90)
 add_test(NAME test_host_control_service
     COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_host_control_service.py"
@@ -51,6 +58,12 @@ add_test(NAME test_scenario_jobs_http
 set_tests_properties(test_scenario_jobs_http PROPERTIES LABELS "integration" TIMEOUT 45)
 find_program(IRR_NODE_EXECUTABLE node)
 if(IRR_NODE_EXECUTABLE)
+    add_test(NAME test_browser_diagnostics
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/diagnostics.node.cjs")
+    set_tests_properties(test_browser_diagnostics PROPERTIES LABELS "integration" TIMEOUT 30)
+    add_test(NAME test_browser_live_status
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/live_status.node.cjs")
+    set_tests_properties(test_browser_live_status PROPERTIES LABELS "integration" TIMEOUT 30)
     add_test(NAME test_browser_watering
         COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/watering.node.cjs")
     set_tests_properties(test_browser_watering PROPERTIES LABELS "integration" TIMEOUT 45

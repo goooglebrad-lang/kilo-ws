@@ -180,7 +180,8 @@ typedef enum {
     IRR_OPERATION_STORE_ERR_BUDGET_WATER = -17,
     IRR_OPERATION_STORE_ERR_BUDGET_CAP = -18,
     IRR_OPERATION_STORE_ERR_BUDGET_INTERVAL = -19,
-    IRR_OPERATION_STORE_ERR_BUDGET_REBASE = -20
+    IRR_OPERATION_STORE_ERR_BUDGET_REBASE = -20,
+    IRR_OPERATION_STORE_ERR_QUEUE_FULL = -21 /**< Waiting/admitted work capacity, not media exhaustion. */
 } irr_operation_store_status_t;
 
 /** @brief Classification of recovered active work. */
@@ -228,6 +229,7 @@ typedef bool (*irr_operation_store_policy_fn)(void *ctx, const uint8_t *payload,
 #define IRR_OPERATION_STORE_DIGEST_BYTES 32u
 #define IRR_OPERATION_STORE_QUIESCENCE_STOP_FLOW 1u
 #define IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP 2u
+#define IRR_OPERATION_STORE_RECOVER_VERSION 1u
 
 /** Caller-qualified evidence, not authentication or physical proof by the store. */
 typedef struct {
@@ -255,13 +257,18 @@ typedef struct {
 /** Read-only replay summary. CLOSED is eligibility, never live authority. */
 typedef struct {
     bool closed;
+    bool recovered; /**< Latest checkpoint is audited RECOVER, not CLEAN_CLOSE. */
     bool revoked;
     bool owned;
     uint8_t guard_version;
     uint64_t run_token_highwater;
+    uint64_t operation_id_highwater; /**< Read-only current admission highwater. */
     uint64_t previous_closed_token;
     uint64_t config_revision;
     uint8_t bound_config_digest[IRR_OPERATION_STORE_DIGEST_BYTES];
+    bool rebind_pending;
+    uint64_t rebind_revision;
+    uint8_t rebind_digest[IRR_OPERATION_STORE_DIGEST_BYTES];
     irr_time_us opened_us;
     irr_operation_store_close_t close;
 } irr_operation_store_run_state_t;
@@ -289,7 +296,7 @@ typedef struct {
     irr_operation_store_policy_fn policy_callback; /**< Owner's strict policy codec. */
     void *policy_ctx;         /**< Borrowed callback context. */
     bool budget_required;
-    bool bootstrap_only;     /**< Only identity and explicit fresh budget bootstrap facts. */
+    bool bootstrap_only;     /**< Identity, fresh budget and validated pristine policy prefix only. */
     irr_operation_budget_t *budget_workspace;
     irr_operation_budget_projection_t *budget;
     irr_operation_store_entry_t entries[IRR_OPERATION_STORE_SLOTS]; /**< Entries. */
@@ -345,7 +352,9 @@ bool irr_operation_store_set_policy_callback(irr_operation_store_t *store,
 
 /**
  * @brief Append owner-encoded policy evidence through the same durable writer.
- * Requires live ownership and validated payload; ambiguous writes fence store.
+ * Requires live ownership and validated payload, except validated pristine
+ * first-guard baseline or a fenced, exact prepared rebind policy projection.
+ * Ambiguous writes fence the store.
  * Full storage refuses; no policy checkpoint, compaction or recovery-clear claim.
  */
 irr_operation_store_status_t irr_operation_store_append_policy(
@@ -426,8 +435,19 @@ irr_operation_store_status_t irr_operation_store_open_next_run(
 /** Caller must first qualify configuration, final policy and quiescence evidence. */
 irr_operation_store_status_t irr_operation_store_close_run(
     irr_operation_store_t *store, const irr_operation_store_close_t *evidence);
+/** Explicit cold idle recovery. Exact prior token/highwater/config; never owns or enables.
+ * Repeating the exact committed evidence is idempotent, including after restart.
+ * The owner qualifies retained policy and fresh session-bound quiescence. */
+irr_operation_store_status_t irr_operation_store_recover_run(
+    irr_operation_store_t *store, const irr_operation_store_close_t *evidence);
 bool irr_operation_store_run_state(const irr_operation_store_t *store,
     irr_operation_store_run_state_t *out);
+/** Prepare before config journal mutation; resolve only exact old/new config after policy flush.
+ * Resolution while cold never grants ownership. An unresolved prepare fences admission. */
+irr_operation_store_status_t irr_operation_store_prepare_rebind(irr_operation_store_t *store,
+    uint64_t revision, const uint8_t digest[32]);
+irr_operation_store_status_t irr_operation_store_resolve_rebind(irr_operation_store_t *store,
+    uint64_t revision, const uint8_t digest[32]);
 
 /**
  * @brief Provision an identity into a blank, never-used journal region.

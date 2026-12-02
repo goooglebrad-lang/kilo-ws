@@ -140,9 +140,16 @@ The Control section shall select `AUTO`/`SLAVE`/`TEST` via `control/mode`, run/s
 - **Evidence:** test_wc_api
 - **Deprecated by:** —
 
-### UI-F-007 — Watering configuration (modes, schedule, lane/VC cards)  [priority: M · status: implemented] {NEW}
+### UI-F-007 — Watering configuration (modes, schedule, lane/VC cards)  [priority: M · status: implemented] {CHANGED:2026-12-01}
 
 The Watering section shall select a mutually exclusive watering mode — humidity-maintenance (editable `humidity_target_pct` 0–100) or portion (editable `portion_ml`, plant count) — via `config/watering`; configure schedule period/time/frequency via `config/schedule`; and show per-line cards with one sub-card per VC valve (quantity, scheduled time, plant count) backed by `config/lanes` and the discovered `config/zones` tree. Contextual help popovers shall explain each mode and field.
+
+Owner policy editing shall provide separate explicit validation of the exact
+unsaved draft/loaded CAS revision and explanation of the selected saved/effective
+zone. Inspection shall preserve drafts, expose server-projected exact values and
+current classifications, invalidate stale responses after edits/selection/revision/
+disposal, and never save, arm, reserve water or grant permission. Historical
+explicit/omitted/inherited presence shall remain unsupported when not recorded.
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
@@ -161,14 +168,14 @@ The Watering section shall select a mutually exclusive watering mode — humidit
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** S37 · F15 · F33
-- **Verify:** test_wc_api
+- **Verify:** test_wc_api · test_configuration_api · test_host_control_owner · test_browser_watering · test_host_owner_http (pure draft/effective inspection milestone; native-browser acceptance remains gated)
 - **Task:** —
 - **Evidence:** test_wc_api
 - **Deprecated by:** —
 
-### UI-F-008 — Diagnostics (inventory, RS-485, sensors, faults, logs)  [priority: M · status: planned] {CHANGED:2026-11-14}
+### UI-F-008 — Diagnostics (inventory, RS-485, sensors, faults, logs)  [priority: M · status: planned] {CHANGED:2026-12-01}
 
 Diagnostics shall show device inventory/counts, per-device RS-485 link state
 (UNKNOWN/ONLINE/SUSPECT/LOST/RECONCILING), exchange statistics and response age,
@@ -177,6 +184,15 @@ validity and age, plus event logs and bucketed history. Fixed VC hardware has no
 pressure sensor: simulator location pressure shall not appear as measured VC
 telemetry or a VC pressure-sensor fault. Actual supported PC pressure and model-only
 hydraulic truth shall be clearly distinct. See W12-W13 and W17-W18.
+
+Owner diagnostics shall distinguish global and selected-zone readiness inhibitors
+from device-reported faults and missing/stale evidence. Missing `degraded` or an
+empty network fault list shall not imply healthy owner eligibility. Selection,
+revision, request generation and freshness shall bind displayed readiness; optional
+legacy service failure shall not hide independently readable owner evidence. This
+inspection shall submit reads only, never arm/clear/recover/resume automatically.
+Acquisition shall not start new follow-up requests or publish newly healthy
+evidence after the document becomes hidden.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -191,9 +207,9 @@ hydraulic truth shall be clearly distinct. See W12-W13 and W17-W18.
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** 2026-11-14
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** S37 · F22 · UI-F-021 · UI-T-006
-- **Verify:** test_wc_api (component reference) · UI-AC-10 · UI-AC-12 (planned)
+- **Verify:** test_browser_diagnostics (scoped owner inspection milestone) · test_control_run_api · test_ccu_runtime (existing pure readiness contract); complete UI-AC-10 · UI-AC-12 native-browser/physical qualification planned
 - **Task:** —
 - **Evidence:** —
 - **Deprecated by:** —
@@ -248,9 +264,29 @@ Maintenance shall show tank status from `maintenance` (`capacity_ul`, `available
 - **Evidence:** test_wc_api
 - **Deprecated by:** —
 
-### UI-F-011 — History (irrigation, usage, export)  [priority: M · status: implemented] {NEW}
+### UI-F-011 — History (irrigation, usage, export)  [priority: M · status: implemented] {CHANGED:2026-12-01}
 
 History shall show irrigation records from `history/logs?channel=watering` (per-operation requested vs measured volume and outcome), water usage statistics from `history/usage` (`total_ml`, `count`, `min/max/mean_ml`), event logs, the telemetry history chart, and CSV/JSON export from `history/export` bounded to the retained ring.
+
+Owner recent-operation export shall validate every page under one exact authority,
+generation and high-water before offering any CSV/JSON file. Wide identities and
+quantities shall preserve exact decimal strings; unknown measurements/timestamps
+shall remain null/empty, not zero or invented UTC dates. Files shall identify recent
+retained/incomplete coverage, monotonic time basis, units and non-destination meter
+scope; refresh/conflict/failure/navigation shall discard incomplete downloads.
+Legacy usage shall honor optional `[start,end)` UTC bounds and expose hot-only
+retention, gaps, unknown-time and invalid-sample evidence. No-range compatibility
+shall be explicit; scalar sums shall not be labelled owner-ledger, lifetime or
+per-zone delivery totals. Native-browser acceptance and full typed-history work
+remain distinct from these portable service milestones.
+
+A separate retained-ID lookup shall read beyond the recent projection without
+changing recent pages/exports or control intent. Canonical wide IDs and unknown
+values shall remain exact. Typed verified absence shall be distinguished from
+unavailable/corrupt storage; ambiguous boolean failures shall not imply absence
+or no delivery. Pre/post owner identity and request/input/disposal guards shall
+reject mismatched observations. Results are read-only observations, not live queue
+state, lifetime completeness or admission/recovery permission.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -263,9 +299,9 @@ History shall show irrigation records from `history/logs?channel=watering` (per-
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** S37 · F20 · F39
-- **Verify:** test_wc_api
+- **Verify:** test_wc_api · test_operation_api · test_ccu_runtime · test_browser_history (atomic recent export, typed retained-ID lookup, range/source/quality/coverage and stale-response guards); native-browser downloads/layout remain qualification gates
 - **Task:** —
 - **Evidence:** test_wc_api
 - **Deprecated by:** —

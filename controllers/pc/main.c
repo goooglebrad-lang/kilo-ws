@@ -133,12 +133,11 @@ static void vApplicationTask(void *pvParameters)
     cfg.ul_per_pulse = 0; /* No commissioned meter calibration on this target. */
     irr_pc_init(&g_pc, &cfg);
     (void)irr_pc_reset(&g_pc, 0); /* fresh OFF state: always permitted */
-    g_pc_ctx.core = &g_pc;
     {
         uint32_t serial;
         uint8_t address;
         resolve_identity(&serial, &address);
-        g_pc_ctx.serial = serial;
+        irr_pc_node_init(&g_pc_ctx, &g_pc, serial);
         g_addr = address;
     }
 
@@ -149,6 +148,7 @@ static void vApplicationTask(void *pvParameters)
     if (drv != NULL) {
         irr_uart_byte_link_init(&g_link, &g_uart_ctx, drv);
         irr_node_init(&g_node, &g_link, g_addr, irr_pc_node_apply, &g_pc_ctx);
+        irr_node_set_apply_from(&g_node, irr_pc_node_apply_from);
     }
 
     for (;;) {

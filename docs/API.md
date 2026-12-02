@@ -55,7 +55,11 @@ automatic enable or permission to discard an unconfirmed attempt.
 `irr_http_sse_send` accepts explicit bounded event/data spans, returns failure
 instead of dropping oversized content, uses hexadecimal chunk lengths, and
 normalizes multiline data into separate SSE `data:` fields. Chunk boundaries do
-not delimit SSE events. Sequence/backlog/reconnect state remains GP-26 work.
+not delimit SSE events. The first header/body/chunk transport failure is latched
+on the response: later writes, terminal chunks and SSE events are suppressed;
+serving returns failure. Invalid event arguments do not poison healthy transport.
+The host event feed is a one-shot full snapshot, not an ordered event journal.
+Event sequence/backlog/replay guarantees remain GP-26 work.
 
 ### Portable admission gate (GP-09/GP-11/GP-18 component) (SYS-T-003)
 
@@ -84,7 +88,8 @@ known FAILED/CANCELLED result does not itself clear that condition. Readable
 storage and safe-to-actuate readiness are separate: the C bridge exposes
 `irr_ccu_runtime_recovery_required`, and derived RECOVERY boot check 5 cannot be
 overridden by an acknowledgement. Safety completion remains available while
-ordinary admission is blocked. No audited recovery-clear endpoint exists yet.
+ordinary admission is blocked. No audited unknown-water recovery-clear endpoint
+exists; the explicit idle-only recovery checkpoint below cannot clear that latch.
 
 This protection requires retained journal evidence. The product owner now
 requires an independent identity input and matching first-record marker, as
@@ -201,7 +206,113 @@ consumption or converts unknown inventory to zero. Changed/invalid pages discard
 old rows and require refresh; late responses cannot replace a newer view.
 Explicitly unattached legacy history remains supported, never as owner-error fallback.
 
+The product browser can prepare CSV/JSON from this exact displayed snapshot. It
+re-reads every page with the displayed generation, checks authority, high-water,
+total, descending IDs and canonical fields across pages, and offers a download
+only after all records validate. The current projection/export bound is eight
+records, two pages; this does not scan the full journal or pause watering. A 409,
+failed/invalid page, refresh or route disposal discards incomplete output. Requests
+have five-second deadlines and cancellation; prepared object URLs are revoked on
+replacement/refresh/disposal. Download is an explicit link, not an automatic POST.
+
+Export schema is `irr.owner.recent-operations.export.v1`. JSON carries metadata
+and an `entries` array; decimal IDs/quantities/times remain strings and unknowns
+remain null. CSV has quoted two-column metadata rows prefixed `# `, a blank row,
+then the operation-column header and records; unknown cells are empty. Metadata
+always identifies owner authority/generation/high-water, recent/incomplete coverage,
+projected/exported counts, uL units, per-operation monotonic (not UTC) time, and
+shared-meter (not destination receipt) scope. Known zero is distinct from unknown.
+Import wide CSV integers as text; JSON is preferable for preserving string types.
+The separately observed current ledger is not embedded as a snapshot total. Its
+in-flight read cannot be left permanently loading by preparing an export.
+
+### Typed Retained Operation Lookup
+
+`GET /api/v1/operations?id=N` accepts one canonical nonzero uint64 decimal ID and
+no body. The configured owner now forwards the exact retained-store lookup status,
+including a full retained-journal scan beyond the RAM view. Only typed NOT_FOUND
+is HTTP404 `not_retained`; storage/corruption/identity failures are HTTP503
+`storage_failure`, `corrupt_storage`, `identity_unavailable` or `lookup_unavailable`.
+Unknown, suspended or otherwise unavailable evidence is never converted to absence
+or zero delivery. The optional typed `get_status` callback preserves old boolean
+source compatibility: boolean success is `legacy_unspecified`, boolean failure is
+503, not a proof of absence. `/operations/authority` advertises `retained_lookup`
+only for the typed contract. Unavailable/zero identity is never fabricated.
+
+Typed success adds `read_only:true`, `permission:false`, `complete_history:false`,
+`lookup_scope:"retained_journal"`, trigger and exact nullable monotonic timestamp
+strings with `time_basis:"per_operation_monotonic_us_not_utc"`. Existing owner/key/
+revision/requested/reserved/observed-volume fields remain exact. Actual-start times
+stay null when unavailable; no UTC date, live execution or destination receipt is
+inferred. A journal read may detect corruption and fence the owner as existing
+safety requires; it never repairs the journal or performs a control request.
+
+The History page has a separate explicit ID lookup, not another recent page or a
+multi-operation queue manager. It verifies typed capability and the same nonzero
+owner identity before and after the read, rejects mismatched IDs/metadata/wide
+values, and preserves unknowns. Even a 404 requires post-read identity validation.
+Each full-body request is deadline-bounded; input change/refresh/disposal cancels
+old work, and hidden acquisition cannot start follow-up reads or publish a result.
+Export and lookup use independent generations: neither changes the other's rows,
+coverage, file or control intent. Failed reads remain unavailable, never absence.
+Verified absence means only not found in this validated retained image at that
+observation, not that an operation never existed. Readable historical outcomes can
+still be inspected while new admission is inhibited. This is not a full archive
+browse index, unlimited retention, physical-source proof or reboot authority.
+
 ### Owner Policy And Service Views
+
+`POST /api/v1/config/owner/validate` accepts the same strict writable
+`{expected_revision,zone}` body as zone upsert, not an entire readback envelope.
+Derived `moisture.dose_ul` is read-only and must be omitted from this body. It
+returns `revision`, `valid`, stable first `field`/`reason`, `permission:false`,
+`reservation:false`, and nullable `normalized_candidate`/`effective_dose_ul`.
+Malformed/narrowing/unknown/duplicate fields are 400, stale CAS 409 and unavailable
+authority 503; a structurally valid but semantically rejected draft is 200 with
+`valid:false`. Normalization and semantic checks are shared with save, including
+shape, scaled-dose overflow, hysteresis, binding/conflict, projection and static
+profile-budget feasibility. Inspection never calls mutation preparation, flushes
+policy, rebinds journals, disarms devices, reserves water or allocates an ID.
+A normalized candidate/proposed ID is not a reservation or guarantee of later
+save/admission. Busy/recovery/storage state can still refuse a subsequent save.
+
+`GET /api/v1/config/owner/explain?zone_id=1&expected_revision=2` requires exactly
+those canonical selectors and returns saved `zone_id`, `revision`,
+`effective_revision`, `zone`, `recurrence_role`, `plant_multiplier`, exact-string
+`effective_dose_ul`, `permission:false` and bounded `classifications`. The effective
+dose uses the same canonical zone-to-entry projection as control, including plant
+basis and configured moisture dose; live caps can further bound a release. OFF is
+inactive, and moisture recurrence is eligibility-only, never forecast dose timing.
+Current identity/binding/policy values are stored; effective/moisture values may be
+derived; unused groups are inactive. `presence_history:"unsupported"` is explicit:
+schema 1 did not preserve original explicit/omitted/default/inherited input, so no
+such historical provenance is invented. Stale revision is 409, missing zone 404,
+unavailable effective state 503. These reads do not arm or save anything.
+
+The structured editor exposes separate explicit Validate draft and Explain saved
+zone actions, with full-response deadlines, byte bounds and cancellation. Validation
+is bound to the exact serialized draft/CAS base, including silent edits/imports;
+saved explanation is bound to the selected saved zone/revision and never overwrites
+unsaved work. Unknown/failed/malformed/stale results do not become valid or safe.
+Revision/selection/remount/route disposal cancels stale observations; no inspection
+automatically saves, arms, reserves, starts watering or previews an unsaved draft.
+
+The product Diagnostics page inspects global and configured-zone owner readiness
+using the existing pure `/control/readiness` projection. Zone pages and response
+revisions are checked; a returned zone must match the selection. It displays stable
+global/zone inhibitor codes and observation/revision/health flags separately from
+device-reported faults and optional legacy services. Missing `degraded`, absent
+fault reports, malformed/incomplete readiness or a failed optional history query
+cannot imply healthy owner eligibility or hide independent owner evidence.
+Reads have three-second full-body deadlines and six-second browser freshness;
+repeated/regressing source observations cannot renew expired evidence. Selection,
+reload and route-disposal generations reject old replies and cancel subscriptions,
+timers and reads. Fresh snapshots trigger only needed visible re-reads, not mutation
+retries or hidden polling. Visibility is rechecked at every read entry and after
+owner/zone/readiness awaits, so hiding during acquisition cannot start follow-up
+requests or publish a newly healthy observation. Read age is not proof of absolute upstream sample age.
+No arm/clear/recover/resume is performed by diagnostic inspection. Full typed fleet
+fault lifecycle, physical source-age and native-browser qualification remain gates.
 
 The owner watering editor uses the existing OFF/schedule/moisture single-recurrence
 schema and CAS upserts. Saving neither arms nor enables control. Drafts remain
@@ -288,6 +399,24 @@ torn responses remain unacknowledged even if the command reached the node.
 STOP_ALL is an explicit protective command, not a wildcard ordinary CLOSE/STOP.
 It never enables control or clears faults. Protective stops can execute while a
 previous response is backpressured, without overwriting or fabricating an ACK.
+
+PC binding keeps eight accepted command identities in an allocation-free volatile
+FIFO cache. START/STOP key on command, operation ID and validated ingress source/
+session; RENEW additionally keys on renewal sequence. Exact retained wire intent
+returns historical DUPLICATE without calling the core; changed retained intent is
+CONFLICT. Frame sequence is response correlation, not cache identity. Old STOP or
+RENEW replay cannot alter a newer operation or extend a permit/deadline. Eviction
+falls back to existing core high-water/intent fences; replay does not refresh FIFO
+age. Ordinary local/fault re-arm keeps history. New-boot `irr_pc_node_init` clears
+it, so this is not authenticated or reboot-persistent replay protection. STOP_ALL
+always reaches protection. Live operation-matched PC_STATUS remains required for
+running, dose and completion evidence; cached acceptance supplies none of these.
+
+`irr_node_set_apply_from` optionally forwards validated ingress source/session to
+the PC binding on normal and protective dispatch, including TX backpressure/fault.
+It runs only after the existing envelope/capacity guards; a queued response retains
+its original token. Init clears the hook, and NULL retains the legacy callback.
+Firmware and simulator PC wire bindings register it; VC callbacks are unchanged.
 
 Node ingress requires master source address and nonzero session/sequence for
 every request, including protective commands. Response-direction messages are
@@ -376,6 +505,84 @@ evidence. Startup may automatically open only a valid desired-enabled CLOSED
 checkpoint after fresh checks. Desired-disabled needs explicit enable; revoked or
 unclean history remains fenced. This host model does not qualify target sessions,
 wire-level observations or installed hydraulic isolation.
+
+### Explicit Idle Crash Recovery
+
+`POST /api/v1/control/recover` accepts exactly three canonical uint64 strings:
+`expected_revision`, `expected_run_token` (nonzero), and
+`expected_operation_highwater`. Unknown/duplicate fields, numeric JSON values,
+client proofs and queries are rejected. The run response reports
+`recovery_supported` as capability only, not current eligibility; `run.recovered`
+distinguishes the durable recovery audit from an ordinary clean CLOSE.
+
+Recovery requires an unowned, non-revoked interrupted run with exact prior guard
+and high-water IDs, validated configuration and retained policy; no active/queued
+operations, unresolved dispatches, unknown debits or uncertain inventory; current
+clock/budget/configuration/boot checks; and fresh session-bound quiescence. It
+appends a distinct versioned RECOVER record through write/sync/readback and leaves
+the run CLOSED, desired-enable false, all devices disarmed and permission frozen.
+A separate explicit clean OPEN with fresh checks is required. No interrupted dose
+is resumed, uncertain delivery reconciled, tank refilled or ABORT/revocation cleared.
+
+An identical retry reads the immutable committed checkpoint; it does not mint a
+new proof or append another record. Storage failure is ambiguous, not proof of no
+commit. Cold reopen and offline compaction preserve the audit and disabled state.
+The browser requires an unchecked explicit recovery choice bound to the displayed
+revision, prior token and high-water ID; it never retries or enables on reconnect.
+This qualifies host/model software behavior only, not installed hydraulic evidence
+or hardware power-loss/rollback resistance.
+
+Bound-run configuration edits use a durable two-phase rebind: exact old/new
+configuration bindings are committed to the operation journal before the separate
+configuration write. Pending rebind fences admission. Startup restores policy and
+resolves only the exact old or exact proposed configuration, then flushes policy
+evidence before completing the rebind. Other configuration images remain fenced.
+Idle dose/global-revision edits therefore remain supported without resetting
+occurrence exclusions or stranding the run on its old digest. Pending and completed
+transactions survive offline compaction. Torn/corrupt tails are not auto-repaired.
+Both first-enable paths persist the full policy baseline before the first guard;
+strictly validated pristine policy prefixes remain bootstrap-only across a crash,
+including OFF and multizone configurations. Unknown/non-pristine evidence cannot
+bootstrap authority.
+
+### Durable Scheduled Occurrences
+
+Scheduled identity is `(stable zone ID, local_civil_open_epoch_s)`, not an operation
+ID, global config revision, UTC event ID or elapsed timer. The claim/admission
+barrier checks the authoritative current window; a durable policy claim precedes
+ADMIT and the existing durable dispatch barrier still precedes actuation. A crash
+after a claim but before admission conservatively consumes that occurrence, never
+repeats it. Invalid/backward clocks cannot grant a new window.
+
+New 98-byte OP_POLICY v2 binds exact recurrence semantics, independently of dose
+and unrelated global revision changes. Incompatible recurrence restoration fails
+closed. Shipped 80-byte v1 is still decoded with its original retained digest;
+because it lacks recurrence provenance, legacy scan/claim epochs migrate as
+conservative exclusion barriers rather than authorizing reinterpretation. Evaluated
+scheduled entries cannot be deleted/re-added to reset claims. Compaction retains
+each supported codec unchanged. Routine scanning persists first evaluation and
+changed exclusion evidence, not every elapsed second; claim barriers remain durable.
+No catch-up, missed-schedule preference or automatic rearm was added.
+
+### Live Snapshot Freshness
+
+The product browser consumes full owner projections without merging legacy
+`degraded:false` into owner health. Closed/suspended/revoked/inhibited states are
+warnings; unavailable/incomplete eligibility is unknown, never healthy by default.
+Only a validated snapshot refreshes transport freshness. Normal one-shot EOF
+requests a full resnapshot after two seconds; silent streams expire after six
+monotonic seconds, and a failed refresh or malformed snapshot invalidates health.
+Old-connection callbacks cannot freshen newer state. Visibility/BFCache restoration
+invalidates cached freshness before reconnect. These are browser transport budgets,
+not sensor-age or target STOP-timing qualification.
+
+Dashboard reading receipts have independent six-second freshness and must retain
+source quality; a new SSE receipt cannot refresh old telemetry. Ordinary run
+transitions require current complete owner/configuration readback, bounded read
+I/O and fresh live transport. ABORT remains available when observations are stale.
+ABORT, transport loss and route disposal invalidate in-flight reads so a late
+response cannot restore permission. Reconnection performs reads only: no START,
+recovery, OPEN, enable or unresolved command is replayed automatically.
 
 Calendar-bound operations require current authoritative local epoch seconds at
 hydraulic start as well as their original monotonic bound. Clock corrections
@@ -563,6 +770,8 @@ not target peripheral or hydraulic qualification.
 | GET `/api/v1/config/owner` | Availability, ready/durable, current/committed/effective revision and count; not an arming action |
 | GET `/api/v1/config/owner/zones?offset=0` | At most four complete typed records; total and next offset plus revision. Follow-up pages require matching revision; no read-time seeding |
 | GET `/api/v1/config/owner/preview?zone_id=1&expected_revision=2` | Pure saved/effective-zone preview at the owner clock; stale revision 409, unknown zone 404; never admission permission |
+| POST `/api/v1/config/owner/validate` | Pure strict upsert-shaped draft inspection, stable first reason and exact normalized/effective values; no state mutation or permission |
+| GET `/api/v1/config/owner/explain?zone_id=1&expected_revision=2` | Revision-bound saved configuration/projection/current classifications; historical input presence unsupported |
 | POST `/api/v1/config/owner/zones` | Complete `{expected_revision, zone}` transaction; ID `"0"` requests allocation, a nonzero ID updates an existing commissioned binding |
 | POST `/api/v1/config/owner/zones/delete` | `{expected_revision, id}`; safe owner deletion only, no history-erasing reset |
 | POST `/api/v1/control/arm` | `{expected_revision}`; explicit owner enable/re-arm only after readiness/recovery checks; no blind latch clearing |
@@ -625,9 +834,9 @@ retained request before checking whether a new operation can be admitted.
 | Method / route | Contract |
 | --- | --- |
 | POST `/api/v1/operations/start` | `{zone_id, expected_revision, idempotency_key}`; request the commissioned zone dose, not a legacy/global or caller-invented volume |
-| GET `/api/v1/operations?id=N` | Retained owner outcome by decimal operation ID, without admitting work |
+| GET `/api/v1/operations?id=N` | Typed retained-journal outcome by canonical uint64 ID; verified absence 404, unavailable/corrupt storage 503; no admission |
 | GET `/api/v1/operations/history?offset=0` | At most four recent owner records; continuations require matching generation; explicit incomplete coverage, never admission or complete lifetime history |
-| GET `/api/v1/operations/authority` | Validated nonzero operation-store identity as 32 lowercase hex characters; no query; unavailable identity returns 503 |
+| GET `/api/v1/operations/authority` | Validated nonzero store identity as 32 lowercase hex characters and `retained_lookup` typed capability; no query; unavailable identity 503 |
 | POST `/api/v1/operations/stop` | `{id}`; operation-scoped stop. Accepted response says `completion: pending`; terminal/physical completion comes from later readback |
 | POST `/api/v1/operations/abort` | Strict empty object `{}` with no query; global protective abort, suspension and committed-revocation diagnostics; never automatic re-enable |
 
@@ -657,13 +866,46 @@ terminal electrical or hydraulic isolation. Repeated ABORT stays protective;
 revoked cold history cannot be rearmed or clean-opened implicitly.
 
 Conflict, suspension, full/exhausted storage and unavailable/corrupt identity have
-explicit machine-readable errors. Current product admission conservatively refuses
-a different fresh client request while work is active; this is not a claim of a
-completed shared reservation queue. Confirmed queued cancellation and active-stop
-acceptance are distinct internal results; HTTP never misrepresents either as
-verified physical isolation. Clean checkpoints/audited cold re-enable, qualified
-unknown-water recovery, compacted-generation publication and complete timing
-qualification remain open.
+explicit machine-readable errors. Distinct fresh manual requests may join the same
+durable FIFO as automatic work while unrelated delivery continues. All existing
+revision, binding, commissioning, boot/run, budget and policy barriers still apply;
+moisture's single-pending/campaign protections are not bypassed. Durable reservation
+and ADMIT precede publication, and dispatch still requires its existing barrier.
+Retained-key lookup runs before new-admission capacity/safety guards, so retries
+return the original queued/terminal operation without reserving or enqueueing twice.
+
+The waiting FIFO has four slots; the durable store separately permits only four
+unfinished operations in total, including the active operation. Thus an active
+delivery normally permits at most three admitted waiting operations. HTTP409
+`queue_full` is distinct from media `capacity_exhausted`/507 and allocates no new
+ID, policy debit or reservation. It is definitive only for an unambiguous initial
+refusal; a client with an earlier lost response must retain ambiguity.
+
+Readiness adds `queue:{waiting,capacity,admitted,admission_capacity,has_capacity,
+deadline_includes_wait:true}`. These are pure occupancy facts, not permission or a
+delivery promise. The global `busy` reason and incomplete eligibility remain.
+The browser may offer an explicit Queue request despite global busy only when
+bounded, internally consistent queue metadata has space; other inhibitors remain.
+One browser still retains one unresolved intent; there is no multi-intent manager,
+automatic resend, deadline extension, priority override or catch-up policy.
+
+Every coordinator tick sweeps waiting entries while active or idle. At the original
+monotonic deadline (`now >= deadline`) or definitive closed eligibility window it
+commits CANCELLED/EXPIRED or CANCELLED/WINDOW before FIFO removal. Successful
+terminal commit releases the shared reservation exactly once with zero charge;
+it does not refund conservative policy/campaign debits or prove hydraulic receipt.
+Survivor order and active/dispatched work are unchanged. Write/sync/readback failure
+fences dispatch/admission and takes active delivery through existing stop/isolation;
+it never silently drops a reservation. Committed reasons survive replay and keyed
+readback. Queue/setup time consumes the original delivery deadline and grant.
+Uncommitted waiting work remains cancelled, never resumed, after restart.
+
+Confirmed queued cancellation and active-stop acceptance remain distinct; HTTP
+never misrepresents either as verified physical isolation. Target qualification of
+clean checkpoints/cold re-enable, unknown-water recovery, publication, persistent
+authority and physical timing remains open. Actual-start timestamps remain null
+when unavailable; ordered dispatch is checked using coherent owner phases, not
+invented physical-start times.
 
 ### Shared Water Ledger and Isolation Evidence
 
@@ -787,9 +1029,29 @@ declared process-crash durable merely because periodic snapshots are enabled.
   (`seq,channel,ts,value,valid\n`) or `application/json` (array of entries). An
   unsupported `format` → `400`. A true streaming exporter is deferred with the real
   SD-backed history.
-- `GET /api/v1/history/usage` → water-usage aggregation over the retained
-  `watering`-channel records: `{"total_ml":<n>,"count":<n>,"min_ml":<n>,
-  "max_ml":<n>,"mean_ml":<n>}`.
+- `GET /api/v1/history/usage[?start=<s>&end=<s>]` aggregates valid signed legacy
+  `watering` scalars from the hot ring only, never the owner ledger or a per-zone
+  delivery total. Optional independently supplied bounds are canonical signed
+  int64 UTC epoch seconds, with `[start,end)` semantics. Equal bounds are empty;
+  inverted/duplicate/unknown/noncanonical/overflowing query fields or bodies fail
+  with 400. Ranged aggregation requires both valid time and valid sample flags.
+  No-range compatibility includes valid unknown-time and signed scalar values;
+  it does not turn them into verified physical consumption. Checked int64 addition
+  refuses overflow; current 64-slot/int32 storage cannot reach that bound.
+  Existing `total_ml`, `count`, `min_ml`, `max_ml`, `mean_ml` remain numeric fields.
+  `range` echoes start/end (or null), `[start,end)` and `applied`. `coverage` reports
+  `source:"hot"`, `source_policy:"hot_only"`, retained count/capacity, evictions,
+  gaps, unreadable records, retained watering/unknown-time/invalid counts,
+  `unknown_time_policy` (`excluded` or `included_legacy_no_range`),
+  `complete:false`, `qualification:"retained_only"`,
+  `aggregation:"legacy_watering_scalar"`, `owner_ledger:false`, `per_zone:false`.
+  Unknown/invalid counts describe the whole retained source, not a fabricated
+  attribution to the requested range. Physical slots are inspected so surviving
+  records after recovered corrupt slots are not skipped. No hot/SD merge occurs;
+  legacy SD export can legitimately contain different records. Empty statistics
+  never imply complete coverage or zero lifetime use. The browser has separate
+  optional usage-range controls, restricts inputs to exact JS-safe integers,
+  validates the echoed range/source/coverage/numbers, and rejects late replies.
 
 ### SSE (WC-T-011)
 

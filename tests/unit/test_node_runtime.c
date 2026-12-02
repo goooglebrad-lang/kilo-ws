@@ -270,6 +270,10 @@ typedef struct {
     uint8_t sent[IRR_LINK_FRAME_MAX * 2u];
     size_t sent_len;
     size_t applied;
+    size_t applied_from;
+    uint8_t source;
+    uint16_t session;
+    irr_time_us applied_at;
     size_t rebound;
     irr_link_addr_t rebound_addr;
 } fake_link_t;
@@ -326,6 +330,17 @@ static bool fake_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
     out->type = IRR_MSG_PING;
     out->u.ping.seq = in->type;
     return true;
+}
+
+static bool fake_apply_from(void *ctx, const irr_msg_t *in, irr_msg_t *out,
+                            irr_time_us at, uint8_t source, uint16_t session)
+{
+    fake_link_t *f = ctx;
+    f->applied_from++;
+    f->source = source;
+    f->session = session;
+    f->applied_at = at;
+    return fake_apply(ctx, in, out, at);
 }
 
 static void use_fake(void)
@@ -705,9 +720,9 @@ static void test_pending_zero_tx_does_not_block_scoped_pc_stop(void)
     use_fake();
     irr_pc_init(&pc, NULL);
     TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.core = &pc;
+    irr_pc_node_init(&ctx, &pc, 0);
     irr_node_init(&node, &link, VC_ADDR, irr_pc_node_apply, &ctx);
+    irr_node_set_apply_from(&node, irr_pc_node_apply_from);
     memset(&order, 0, sizeof(order));
     order.volume_ul = 5000u;
     order.deadline = 30000000;
@@ -748,8 +763,9 @@ static void test_pending_response_still_fences_unseen_pc_start(void)
     use_fake();
     irr_pc_init(&pc, NULL);
     TEST_ASSERT_TRUE(irr_pc_reset(&pc, 0));
-    ctx.core = &pc;
+    irr_pc_node_init(&ctx, &pc, 0);
     irr_node_init(&node, &link, VC_ADDR, irr_pc_node_apply, &ctx);
+    irr_node_set_apply_from(&node, irr_pc_node_apply_from);
     fake.tx_limit = 0;
     fake_request(IRR_MSG_PC_STATUS, 91);
     receive_fake_request();
@@ -884,9 +900,153 @@ static void test_ingress_checks_precede_protection_under_backpressure(void)
     }
 }
 
+static void test_metadata_hook_regular_protective_guards_and_reset(void)
+{
+    irr_msg_t msg = {0};
+    irr_link_frame_t ack;
+    uint8_t queued[IRR_LINK_FRAME_MAX];
+    use_fake();
+    TEST_ASSERT_NULL(node.apply_from);
+    irr_node_set_apply_from(&node, fake_apply_from);
+    msg.type = IRR_MSG_PC_STATUS;
+    fake.tx_limit = 0;
+    now_us = 123456;
+    fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, VC_ADDR, 31, 1);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT(1, fake.applied_from);
+    TEST_ASSERT_EQUAL_UINT(1, fake.applied);
+    TEST_ASSERT_EQUAL_UINT8(IRR_LINK_ADDR_MASTER, fake.source);
+    TEST_ASSERT_EQUAL_UINT16(31, fake.session);
+    TEST_ASSERT_EQUAL_INT64(now_us, fake.applied_at);
+    TEST_ASSERT_TRUE(node.pending);
+    const size_t len = node.txlen;
+    memcpy(queued, node.txbuf, len);
+    msg.type = IRR_MSG_PC_START;
+    fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, VC_ADDR, 32, 2);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT(1, fake.applied_from); /* No capacity, no callback. */
+    static const irr_msg_type_t protective[] = {
+        IRR_MSG_PC_STOP, IRR_MSG_STOP_ALL, IRR_MSG_CLOSE
+    };
+    for (unsigned i = 0; i < sizeof(protective) / sizeof(protective[0]); ++i) {
+        msg.type = protective[i];
+        fake_request_envelope(&msg, 2, VC_ADDR, 33, (uint16_t)(3 + i));
+        receive_fake_request();
+        fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, VC_ADDR, 0, (uint16_t)(3 + i));
+        receive_fake_request();
+        TEST_ASSERT_EQUAL_UINT(i + 1, fake.applied_from);
+        fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, VC_ADDR,
+                              (uint16_t)(40 + i), (uint16_t)(10 + i));
+        receive_fake_request();
+        TEST_ASSERT_EQUAL_UINT(i + 2, fake.applied_from);
+        TEST_ASSERT_EQUAL_UINT16(40 + i, fake.session);
+        TEST_ASSERT_EQUAL_UINT8(IRR_LINK_ADDR_MASTER, fake.source);
+        TEST_ASSERT_EQUAL_UINT32(i + 1, node.protective_unacknowledged);
+        TEST_ASSERT_EQUAL_MEMORY(queued, node.txbuf, len);
+        TEST_ASSERT_EQUAL_UINT(0, fake.sent_len);
+    }
+    msg.type = IRR_MSG_STOP_ALL;
+    node.tx_fault = true;
+    fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, IRR_LINK_ADDR_BROADCAST, 55, 20);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT(5, fake.applied_from);
+    TEST_ASSERT_EQUAL_UINT16(55, fake.session);
+    TEST_ASSERT_EQUAL_MEMORY(queued, node.txbuf, len);
+    TEST_ASSERT_TRUE(node.tx_fault);
+    node.tx_fault = false;
+    fake.tx_limit = IRR_LINK_FRAME_MAX;
+    irr_node_tick(&node, now_us);
+    TEST_ASSERT_EQUAL(IRR_LINK_OK, irr_link_frame_unpack(fake.sent, fake.sent_len, &ack));
+    TEST_ASSERT_EQUAL_UINT16(31, ack.session);
+    TEST_ASSERT_EQUAL_UINT16(1, ack.seq); /* Protective calls never replace ACK. */
+
+    fake.sent_len = 0;
+    irr_node_set_apply_from(&node, NULL);
+    fake_request(IRR_MSG_PC_STATUS, 30);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT(5, fake.applied_from);
+    TEST_ASSERT_EQUAL_UINT(6, fake.applied); /* Legacy callback restored. */
+    irr_node_set_apply_from(&node, fake_apply_from);
+    irr_node_init(&node, &link, VC_ADDR, fake_apply, &fake);
+    TEST_ASSERT_NULL(node.apply_from);
+    fake.sent_len = 0;
+    fake_request(IRR_MSG_PC_STATUS, 31);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT(5, fake.applied_from);
+    TEST_ASSERT_EQUAL_UINT(7, fake.applied);
+}
+
+static void test_pc_protective_metadata_cached_without_ack_and_ingress_refused(void)
+{
+    irr_pc_t pc;
+    irr_pc_node_ctx_t ctx;
+    irr_msg_t msg = {0}, out;
+    irr_link_frame_t ack;
+    use_fake();
+    irr_pc_init(&pc, NULL);
+    irr_pc_node_init(&ctx, &pc, 123);
+    irr_node_init(&node, &link, VC_ADDR, irr_pc_node_apply, &ctx);
+    irr_node_set_apply_from(&node, irr_pc_node_apply_from);
+    fake.tx_limit = 0;
+    msg.type = IRR_MSG_PC_STATUS;
+    fake_request_msg(&msg, 1);
+    receive_fake_request();
+    TEST_ASSERT_TRUE(node.pending);
+    uint8_t queued[IRR_LINK_FRAME_MAX];
+    const size_t len = node.txlen;
+    memcpy(queued, node.txbuf, len);
+    msg.type = IRR_MSG_PC_STOP;
+    msg.u.pc_stop.operation_id = 42;
+    irr_pc_t before = pc;
+    irr_pc_node_ctx_t history = ctx;
+    fake_request_envelope(&msg, 2, VC_ADDR, 77, 2);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT32(1, node.rx_rejected);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_MEMORY(&history, &ctx, sizeof(ctx));
+    TEST_ASSERT_EQUAL_UINT32(0, node.protective_unacknowledged);
+
+    fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, VC_ADDR, 77, 3);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT64(42, pc.last_operation_id);
+    TEST_ASSERT_EQUAL_UINT8(1, ctx.replay_count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_LINK_ADDR_MASTER, ctx.replay[0].source);
+    TEST_ASSERT_EQUAL_UINT16(77, ctx.replay[0].session);
+    TEST_ASSERT_EQUAL_MEMORY(queued, node.txbuf, len);
+    TEST_ASSERT_EQUAL_UINT32(1, node.protective_unacknowledged);
+    fake.tx_limit = IRR_LINK_FRAME_MAX;
+    irr_node_tick(&node, now_us);
+    TEST_ASSERT_FALSE(node.pending);
+    fake.sent_len = 0;
+    before = pc;
+    history = ctx;
+    fake_request_envelope(&msg, IRR_LINK_ADDR_MASTER, VC_ADDR, 77, 4);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL(IRR_LINK_OK, irr_link_frame_unpack(fake.sent, fake.sent_len, &ack));
+    TEST_ASSERT_EQUAL_UINT16(77, ack.session);
+    TEST_ASSERT_EQUAL_UINT16(4, ack.seq);
+    TEST_ASSERT_EQUAL(IRR_CODEC_OK, irr_msg_unpack(ack.payload, ack.payload_len, &out));
+    TEST_ASSERT_EQUAL_INT(IRR_MSG_COMMAND_RESULT, out.type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_MSG_PC_STOP, out.u.command_result.command);
+    TEST_ASSERT_EQUAL_UINT64(42, out.u.command_result.operation_id);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_DUPLICATE, out.u.command_result.result);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_MEMORY(&history, &ctx, sizeof(ctx));
+    /* Even a retained identity from a wrong source cannot read/replay the ACK. */
+    fake.sent_len = 0;
+    fake_request_envelope(&msg, 2, VC_ADDR, 77, 5);
+    receive_fake_request();
+    TEST_ASSERT_EQUAL_UINT(0, fake.sent_len);
+    TEST_ASSERT_EQUAL_UINT32(2, node.rx_rejected);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_MEMORY(&history, &ctx, sizeof(ctx));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_metadata_hook_regular_protective_guards_and_reset);
+    RUN_TEST(test_pc_protective_metadata_cached_without_ack_and_ingress_refused);
     RUN_TEST(test_hello_ack);
     RUN_TEST(test_open_then_status_open);
     RUN_TEST(test_close_then_status_closed);

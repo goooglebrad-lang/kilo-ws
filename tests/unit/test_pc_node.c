@@ -50,12 +50,11 @@ void setUp(void)
     irr_pc_init(&pc, &cfg);
     irr_pc_reset(&pc, 0);
 
-    memset(&pc_ctx, 0, sizeof(pc_ctx));
-    pc_ctx.core = &pc;
-    pc_ctx.serial = 0x00000A0Au;
+    irr_pc_node_init(&pc_ctx, &pc, 0x00000A0Au);
 
     irr_bus_byte_link_init(&node_link, &node_link_ctx, &bus, PC_ADDR);
     irr_node_init(&node, &node_link, PC_ADDR, irr_pc_node_apply, &pc_ctx);
+    irr_node_set_apply_from(&node, irr_pc_node_apply_from);
 
     memset(&got, 0, sizeof(got));
     memset(&got_meta, 0, sizeof(got_meta));
@@ -742,7 +741,7 @@ static void test_pc_command_acceptance_refusal_and_protective_stop(void)
     TEST_ASSERT_FALSE(pc.stop_verified);
     TEST_ASSERT_FALSE(pc.dose_complete);
     TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
-    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    assert_command_result(&out, msg.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
     TEST_ASSERT_EQUAL_INT64(0, pc.prime_started_us);
     msg.u.pc_start.operation_id = 43;
     TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &msg, &out, 100));
@@ -830,7 +829,7 @@ static void test_reordered_stop_fences_start_without_fabricating_completion(void
     TEST_ASSERT_FALSE(pc.dose_complete);
     irr_pc_t fenced = pc;
     (void)send_msg_frame(&msg);
-    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
     TEST_ASSERT_EQUAL_MEMORY(&fenced, &pc, sizeof(pc));
     msg.u.pc_stop.operation_id = 41;
     (void)send_msg_frame(&msg);
@@ -857,7 +856,8 @@ static void test_reordered_stop_fences_start_without_fabricating_completion(void
     for (uint64_t id = 42; id <= 44; id += 2) {
         msg.u.pc_stop.operation_id = id;
         (void)send_msg_frame(&msg);
-        assert_command_result(&got, msg.type, id, IRR_COMMAND_RESULT_CONFLICT);
+        assert_command_result(&got, msg.type, id, id == 42 ?
+            IRR_COMMAND_RESULT_DUPLICATE : IRR_COMMAND_RESULT_CONFLICT);
         TEST_ASSERT_EQUAL_MEMORY(&active, &pc, sizeof(pc));
     }
 }
@@ -914,7 +914,7 @@ static void test_wire_start_retry_requires_original_intent_even_after_renewal(vo
         TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
     }
     send_start_frame(&start);
-    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
     TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
     irr_msg_t renew = {0};
     renew.type = IRR_MSG_PC_RENEW;
@@ -926,7 +926,7 @@ static void test_wire_start_retry_requires_original_intent_even_after_renewal(vo
     accepted = pc;
     now_us += 6000000; /* Original permit is past, current renewed permit is not. */
     send_start_frame(&start);
-    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
     TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
 }
 
@@ -984,7 +984,7 @@ static void test_wire_renewal_retry_requires_same_duration(void)
     }
     msg.u.pc_renew.permit_ms = 10000;
     (void)send_msg_frame(&msg);
-    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    assert_command_result(&got, msg.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
     TEST_ASSERT_EQUAL_MEMORY(&accepted, &pc, sizeof(pc));
 }
 
@@ -1096,6 +1096,7 @@ static void test_largest_known_finite_doses_complete_and_replay(void)
     const uint32_t scales[] = {1, 2, 500, UINT32_MAX};
     for (unsigned i = 0; i < sizeof(scales) / sizeof(scales[0]); ++i) {
         irr_pc_init(&pc, NULL);
+        irr_pc_node_init(&pc_ctx, &pc, 0x00000A0Au);
         pc.cfg.ul_per_pulse = scales[i];
         const uint64_t pulses = (UINT64_MAX - 1) / scales[i];
         const uint64_t finite = pulses * scales[i];
@@ -1229,9 +1230,270 @@ static void test_lifetime_volume_saturation_preserves_finite_relative_dose(void)
     TEST_ASSERT_TRUE(pc.dose_complete);
 }
 
+static irr_msg_t replay_start(uint64_t operation_id)
+{
+    irr_msg_t msg = {0};
+    msg.type = IRR_MSG_PC_START;
+    msg.u.pc_start.operation_id = operation_id;
+    msg.u.pc_start.volume_ul = 5000;
+    msg.u.pc_start.timeout_ms = 30000;
+    msg.u.pc_start.permit_ms = 30000;
+    return msg;
+}
+
+static void assert_replay_unchanged(const irr_msg_t *msg, uint8_t result,
+                                   irr_time_us receipt)
+{
+    irr_pc_t before = pc;
+    irr_msg_t out = {0};
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, msg, &out, receipt));
+    uint64_t id = msg->type == IRR_MSG_PC_START ? msg->u.pc_start.operation_id :
+        msg->type == IRR_MSG_PC_STOP ? msg->u.pc_stop.operation_id :
+        msg->u.pc_renew.operation_id;
+    assert_command_result(&out, msg->type, id, result);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+}
+
+static void test_lost_start_ack_after_completion_and_newer_operation(void)
+{
+    irr_msg_t start = replay_start(42), out = {0};
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 0));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    step_pc(0, true, true, 2000000);
+    step_pc(10, true, true, 2100000);
+    step_pc(10, true, false, 4000000);
+    TEST_ASSERT_TRUE(pc.dose_complete);
+    TEST_ASSERT_TRUE(pc.stop_verified);
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_DUPLICATE, 4100000);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 4200000));
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_DUPLICATE, 4300000);
+    TEST_ASSERT_FALSE(pc.dose_complete); /* Historical ACK is not live status. */
+    irr_msg_t newer = replay_start(43);
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &newer, &out, 4400000));
+    assert_command_result(&out, newer.type, 43, IRR_COMMAND_RESULT_APPLIED);
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_DUPLICATE, 90000000);
+    for (unsigned field = 0; field < 4; ++field) {
+        irr_msg_t changed = start;
+        if (field == 0) changed.u.pc_start.valve_index++;
+        if (field == 1) changed.u.pc_start.volume_ul = 0;
+        if (field == 2) changed.u.pc_start.timeout_ms = 0;
+        if (field == 3) changed.u.pc_start.permit_ms = 0;
+        assert_replay_unchanged(&changed, IRR_COMMAND_RESULT_CONFLICT, 90000000);
+    }
+    TEST_ASSERT_EQUAL_UINT64(43, pc.active_operation_id);
+}
+
+static void test_old_renew_and_stop_replay_preserve_newer_work(void)
+{
+    irr_msg_t start = replay_start(42), out = {0};
+    start.u.pc_start.permit_ms = 5000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 0));
+    irr_msg_t renew = {0};
+    renew.type = IRR_MSG_PC_RENEW;
+    renew.u.pc_renew.operation_id = 42;
+    renew.u.pc_renew.renewal_seq = 1;
+    renew.u.pc_renew.permit_ms = 10000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &renew, &out, 1000));
+    assert_command_result(&out, renew.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    irr_msg_t newer_renew = renew;
+    newer_renew.u.pc_renew.renewal_seq = 2;
+    newer_renew.u.pc_renew.permit_ms = 20000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &newer_renew, &out, 2000));
+    assert_command_result(&out, renew.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    assert_replay_unchanged(&renew, IRR_COMMAND_RESULT_DUPLICATE, 3000);
+    renew.u.pc_renew.permit_ms++;
+    assert_replay_unchanged(&renew, IRR_COMMAND_RESULT_CONFLICT, 4000);
+    renew.u.pc_renew.permit_ms--;
+    irr_msg_t stop = {0};
+    stop.type = IRR_MSG_PC_STOP;
+    stop.u.pc_stop.operation_id = 42;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &stop, &out, 5000));
+    assert_command_result(&out, stop.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    step_pc(0, true, false, 2000000);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 2100000));
+    start.u.pc_start.operation_id = 43;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 2200000));
+    assert_command_result(&out, start.type, 43, IRR_COMMAND_RESULT_APPLIED);
+    assert_replay_unchanged(&stop, IRR_COMMAND_RESULT_DUPLICATE, 2300000);
+    assert_replay_unchanged(&renew, IRR_COMMAND_RESULT_DUPLICATE, 90000000);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+    TEST_ASSERT_EQUAL_UINT64(43, pc.active_operation_id);
+    stop.type = IRR_MSG_STOP_ALL;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &stop, &out, 2400000));
+    assert_command_result(&out, stop.type, 43, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, pc.state);
+    step_pc(0, true, false, 4000000);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 4100000));
+    start.u.pc_start.operation_id = 44;
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 4200000));
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_PRIMING, pc.state);
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &stop, &out, 4300000));
+    assert_command_result(&out, stop.type, 44, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_COASTING, pc.state);
+}
+
+static void test_replay_eviction_keeps_core_start_and_renewal_fences(void)
+{
+    irr_msg_t start = replay_start(42), out = {0};
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 0));
+    irr_msg_t renew = {0};
+    renew.type = IRR_MSG_PC_RENEW;
+    renew.u.pc_renew.operation_id = 42;
+    renew.u.pc_renew.permit_ms = 30000;
+    for (uint32_t seq = 1; seq <= IRR_PC_NODE_REPLAY_CAPACITY + 1; ++seq) {
+        renew.u.pc_renew.renewal_seq = seq;
+        TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &renew, &out, seq * 1000));
+        assert_command_result(&out, renew.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    }
+    TEST_ASSERT_EQUAL_UINT8(IRR_PC_NODE_REPLAY_CAPACITY, pc_ctx.replay_count);
+    renew.u.pc_renew.renewal_seq = 1;
+    assert_replay_unchanged(&renew, IRR_COMMAND_RESULT_CONFLICT, 10000);
+    step_pc(0, true, true, 2000000);
+    step_pc(10, true, true, 2100000);
+    step_pc(10, true, false, 4000000);
+    TEST_ASSERT_TRUE(pc.dose_complete);
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_CONFLICT, 4100000);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 4200000));
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_CONFLICT, 4300000);
+    TEST_ASSERT_EQUAL_UINT8(IRR_PC_NODE_REPLAY_CAPACITY, pc_ctx.replay_count);
+}
+
+static void test_replay_fault_rearm_and_new_boot_initialization(void)
+{
+    irr_msg_t start = replay_start(42), out = {0};
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 0));
+    step_pc(0, false, false, 1000);
+    TEST_ASSERT_EQUAL_INT(IRR_PC_STATE_FAULT, pc.state);
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_DUPLICATE, 2000);
+    TEST_ASSERT_TRUE(irr_pc_reset(&pc, 3000));
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_DUPLICATE, 4000);
+    step_pc_wet(5000);
+    TEST_ASSERT_FALSE(irr_pc_reset(&pc, 6000));
+    assert_replay_unchanged(&start, IRR_COMMAND_RESULT_DUPLICATE, 7000);
+    /* Boot initializes both lifetimes; ordinary re-arm initializes neither. */
+    irr_pc_init(&pc, NULL);
+    irr_pc_node_init(&pc_ctx, &pc, 1234);
+    TEST_ASSERT_EQUAL_UINT8(0, pc_ctx.replay_count);
+    TEST_ASSERT_EQUAL_UINT8(0, pc_ctx.replay_next);
+    TEST_ASSERT_EQUAL_UINT32(1234, pc_ctx.serial);
+    TEST_ASSERT_FALSE(pc_ctx.level_valid);
+    TEST_ASSERT_TRUE(irr_pc_node_apply(&pc_ctx, &start, &out, 0));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+}
+
+static void test_replay_identity_separates_source_session_and_command(void)
+{
+    irr_msg_t start = replay_start(42), out = {0};
+    TEST_ASSERT_TRUE(irr_pc_node_apply_from(&pc_ctx, &start, &out, 0, 7, 11));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    step_pc(0, true, true, 2000000);
+    step_pc(10, true, true, 2100000);
+    step_pc(10, true, false, 4000000);
+    irr_pc_t before = pc;
+    TEST_ASSERT_TRUE(irr_pc_node_apply_from(&pc_ctx, &start, &out, 4100000, 7, 11));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
+    TEST_ASSERT_TRUE(irr_pc_node_apply_from(&pc_ctx, &start, &out, 4100000, 8, 11));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_TRUE(irr_pc_node_apply_from(&pc_ctx, &start, &out, 4100000, 7, 12));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_TRUE(irr_pc_node_apply_from(&pc_ctx, &start, &out, 4100000, 0, 0));
+    assert_command_result(&out, start.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+    irr_msg_t renew = {0};
+    renew.type = IRR_MSG_PC_RENEW;
+    renew.u.pc_renew.operation_id = 42;
+    renew.u.pc_renew.renewal_seq = 1;
+    renew.u.pc_renew.permit_ms = 1000;
+    TEST_ASSERT_TRUE(irr_pc_node_apply_from(&pc_ctx, &renew, &out, 4100000, 7, 11));
+    assert_command_result(&out, renew.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_UINT8(1, pc_ctx.replay_count);
+}
+
+static void test_command_result_replay_echoes_current_request_token(void)
+{
+    irr_msg_t start = replay_start(42);
+    uint16_t session, seq;
+    TEST_ASSERT_TRUE(irr_master_send_msg_token(&master, PC_ADDR, &start, &session, &seq));
+    expected_type = IRR_MSG_COMMAND_RESULT;
+    drive_until(got_expected, 500);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_APPLIED);
+    TEST_ASSERT_EQUAL_UINT16(session, got_meta.session);
+    TEST_ASSERT_EQUAL_UINT16(seq, got_meta.seq);
+    TEST_ASSERT_EQUAL_UINT8(PC_ADDR, got_meta.src);
+    const uint16_t first_seq = seq;
+    TEST_ASSERT_TRUE(irr_master_send_msg_token(&master, PC_ADDR, &start, &session, &seq));
+    drive_until(got_expected, 500);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
+    TEST_ASSERT_NOT_EQUAL(first_seq, seq);
+    TEST_ASSERT_EQUAL_UINT16(session, got_meta.session);
+    TEST_ASSERT_EQUAL_UINT16(seq, got_meta.seq);
+    TEST_ASSERT_TRUE(irr_master_send_msg_token_exact(&master, PC_ADDR, &start, session, first_seq));
+    drive_until(got_expected, 500);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
+    TEST_ASSERT_EQUAL_UINT16(first_seq, got_meta.seq);
+}
+
+static void test_wire_lost_ack_replay_after_completion_separates_sessions(void)
+{
+    irr_msg_t start = replay_start(42);
+    uint16_t session, seq;
+    TEST_ASSERT_TRUE(irr_master_send_msg_token(&master, PC_ADDR, &start, &session, &seq));
+    expected_type = IRR_MSG_COMMAND_RESULT;
+    drive_until(got_expected, 500);
+    /* Discard the first ACK, as if lost between the PC and the requester. */
+    memset(&got, 0, sizeof(got));
+    const irr_time_us t0 = pc.start_received_us;
+    step_pc(0, true, true, t0 + 2000000);
+    step_pc(10, true, true, t0 + 2100000);
+    step_pc(10, true, false, t0 + 4000000);
+    TEST_ASSERT_TRUE(pc.dose_complete);
+    irr_pc_t before = pc;
+    irr_pc_node_ctx_t history = pc_ctx;
+    now_us = t0 + 4100000;
+    uint16_t retry_session, retry_seq;
+    TEST_ASSERT_TRUE(irr_master_send_msg_token(&master, PC_ADDR, &start,
+                                              &retry_session, &retry_seq));
+    drive_until(got_expected, 500);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
+    TEST_ASSERT_EQUAL_UINT16(session, got_meta.session);
+    TEST_ASSERT_EQUAL_UINT16(retry_seq, got_meta.seq);
+    TEST_ASSERT_NOT_EQUAL(seq, retry_seq);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_MEMORY(&history, &pc_ctx, sizeof(pc_ctx));
+    irr_master_t other;
+    irr_master_init(&other, &master_link, IRR_LINK_ADDR_MASTER);
+    other.session = (uint16_t)(session + 1);
+    TEST_ASSERT_TRUE(irr_master_send_msg(&other, PC_ADDR, &start));
+    drive_until(got_expected, 500);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_CONFLICT);
+    TEST_ASSERT_EQUAL_UINT16(session + 1, got_meta.session);
+    TEST_ASSERT_EQUAL_UINT16(seq, got_meta.seq);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+    TEST_ASSERT_EQUAL_MEMORY(&history, &pc_ctx, sizeof(pc_ctx));
+
+    /* A newer operation does not turn the old session's retained ACK into
+     * permission, nor allow the other session to claim that acceptance. */
+    start.u.pc_start.operation_id = 43;
+    send_start_frame(&start);
+    TEST_ASSERT_EQUAL_UINT8(IRR_COMMAND_RESULT_APPLIED, got.u.command_result.result);
+    before = pc;
+    start.u.pc_start.operation_id = 42;
+    TEST_ASSERT_TRUE(irr_master_send_msg(&master, PC_ADDR, &start));
+    drive_until(got_expected, 500);
+    assert_command_result(&got, start.type, 42, IRR_COMMAND_RESULT_DUPLICATE);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &pc, sizeof(pc));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_lost_start_ack_after_completion_and_newer_operation);
+    RUN_TEST(test_old_renew_and_stop_replay_preserve_newer_work);
+    RUN_TEST(test_replay_eviction_keeps_core_start_and_renewal_fences);
+    RUN_TEST(test_replay_fault_rearm_and_new_boot_initialization);
+    RUN_TEST(test_replay_identity_separates_source_session_and_command);
+    RUN_TEST(test_command_result_replay_echoes_current_request_token);
+    RUN_TEST(test_wire_lost_ack_replay_after_completion_separates_sessions);
     RUN_TEST(test_invalid_volume_core_and_wire_never_mutate);
     RUN_TEST(test_largest_known_finite_doses_complete_and_replay);
     RUN_TEST(test_volume_saturation_faults_without_fake_completion);

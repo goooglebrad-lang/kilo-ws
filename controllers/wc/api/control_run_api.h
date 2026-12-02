@@ -45,6 +45,8 @@ typedef struct {
                                   bool explicit_enable);
     /* Optional pure owner callback; the adapter supplies monotonic now. */
     bool (*readiness)(void *ctx, uint64_t zone_id, irr_ccu_readiness_t *out);
+    irr_wc_clean_result_t (*recover)(void *ctx, uint64_t expected_revision,
+        uint64_t expected_run_token, uint64_t expected_operation_highwater);
 } irr_wc_control_run_source_t;
 
 bool irr_wc_control_run_set_source(const irr_wc_control_run_source_t *source);
@@ -58,6 +60,7 @@ void irr_wc_control_run_get(const irr_http_request_t *req, irr_http_response_t *
 void irr_wc_control_readiness_get(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_control_run_close(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_control_run_open(const irr_http_request_t *req, irr_http_response_t *resp);
+void irr_wc_control_run_recover(const irr_http_request_t *req, irr_http_response_t *resp);
 
 #ifdef __cplusplus
 }

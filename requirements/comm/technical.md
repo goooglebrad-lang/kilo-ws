@@ -94,10 +94,16 @@ contention and recovery verification in addition to existing component tests.
 
 Node and master runtimes shall decode, dispatch, step and encode bus traffic using an idle-gap stream parser that resynchronizes after framing errors and applies silence and retry bounds.
 
+Metadata-aware dispatch shall forward the validated ingress source/session to
+replay-aware bindings after all envelope/capacity checks, including protective
+dispatch under TX backpressure/fault. Optional legacy dispatch shall remain valid;
+response correlation shall retain the original request token and shall not convert
+historical acceptance into observed running or completion.
+
 - **Origin:** S31
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** S31
-- **Verify:** test_node_runtime · test_rs485_runtime
+- **Verify:** test_node_runtime · test_pc_node · test_rs485_runtime (metadata/correlation milestone; physical UART/session qualification separate)
 - **Task:** —
 - **Evidence:** test_node_runtime · test_rs485_runtime
 - **Deprecated by:** —

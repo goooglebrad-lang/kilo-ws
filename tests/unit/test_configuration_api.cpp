@@ -35,10 +35,18 @@ static irr_config_status_t preview(void *ctx,uint64_t id,uint64_t revision,irr_c
 {
     return static_cast<CcuRuntime *>(ctx)->previewZoneConfiguration(id,revision,preview_now,*out);
 }
+static irr_config_status_t validate_draft(void *ctx,const irr_config_zone_t *z,uint64_t revision,irr_config_validation_t *out)
+{
+    return static_cast<CcuRuntime *>(ctx)->validateZoneConfiguration(*z,revision,*out);
+}
+static irr_config_status_t explain(void *ctx,uint64_t id,uint64_t revision,irr_ccu_config_explanation_t *out)
+{
+    return static_cast<CcuRuntime *>(ctx)->explainZoneConfiguration(id,revision,*out);
+}
 static irr_wc_configuration_source_t port(CcuRuntime &rt)
 {
     preview_now=0;
-    return {&rt,false,snapshot,upsert,remove_zone,nullptr,preview};
+    return {&rt,false,snapshot,upsert,remove_zone,nullptr,preview,validate_draft,explain};
 }
 static void attach(CcuRuntime &rt,uint32_t size=sizeof(bytes))
 {
@@ -72,12 +80,14 @@ static std::string request(const char *method,const char *path,const std::string
         {"POST","/api/v1/config/owner/zones",irr_wc_configuration_upsert},
         {"POST","/api/v1/config/owner/zones/delete",irr_wc_configuration_delete},
         {"GET","/api/v1/config/owner/preview",irr_wc_configuration_preview},
+        {"POST","/api/v1/config/owner/validate",irr_wc_configuration_validate},
+        {"GET","/api/v1/config/owner/explain",irr_wc_configuration_explain},
         {"POST","/api/v1/control/arm",irr_wc_configuration_arm}
     };
     Exchange e;
     e.input=std::string(method)+" "+path+(query.empty()?"":"?"+query)+" HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
     irr_http_stream_t stream{&e,read_stream,write_stream}; irr_http_request_t req{};
-    TEST_ASSERT_EQUAL_INT(0,irr_http_serve(&stream,&req,routes,6));
+    TEST_ASSERT_EQUAL_INT(0,irr_http_serve(&stream,&req,routes,sizeof(routes)/sizeof(routes[0])));
     return e.output;
 }
 static void contains(const std::string &s,const char *needle) { TEST_ASSERT_NOT_NULL_MESSAGE(std::strstr(s.c_str(),needle),s.c_str()); }
@@ -233,7 +243,7 @@ static void test_real_36_zone_bounded_pagination(void)
     std::memset(bytes,0xff,sizeof(bytes)); irr_media_init(&media,IRR_MEDIA_FRAM,bytes,sizeof(bytes),1);
     irr_config_service_init(&service,&media,0,sizeof(bytes),qualified,prepare,nullptr);
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,irr_config_service_recover(&service,&staging));
-    irr_wc_configuration_source_t source{nullptr,false,service_snapshot,service_upsert,service_delete,nullptr,nullptr};
+    irr_wc_configuration_source_t source{nullptr,false,service_snapshot,service_upsert,service_delete,nullptr,nullptr,nullptr,nullptr};
     TEST_ASSERT_TRUE(irr_wc_configuration_set_source(&source));
     for(unsigned i=0;i<36;++i) status(post(zone(i),i),200);
     auto first=request("GET","/api/v1/config/owner/zones"); status(first,200);
@@ -301,7 +311,7 @@ static bool split_snapshot(void *,irr_config_snapshot_t *out,uint64_t *rev)
 }
 static void test_browser_safe_revision_and_effective_separation(void)
 {
-    irr_wc_configuration_source_t source{nullptr,true,split_snapshot,fail_upsert,fail_delete,nullptr,nullptr};
+    irr_wc_configuration_source_t source{nullptr,true,split_snapshot,fail_upsert,fail_delete,nullptr,nullptr,nullptr,nullptr};
     TEST_ASSERT_TRUE(irr_wc_configuration_set_source(&source));
     auto out=request("GET","/api/v1/config/owner"); status(out,200);
     contains(out,"\"revision\":\"18446744073709551615\""); contains(out,"\"effective_revision\":\"9007199254740993\"");
@@ -438,7 +448,7 @@ static irr_config_status_t wide_preview(void *,uint64_t id,uint64_t revision,irr
 }
 static void test_preview_preserves_wide_integer_contract(void)
 {
-    irr_wc_configuration_source_t source{nullptr,true,split_snapshot,fail_upsert,fail_delete,nullptr,wide_preview};
+    irr_wc_configuration_source_t source{nullptr,true,split_snapshot,fail_upsert,fail_delete,nullptr,wide_preview,nullptr,nullptr};
     TEST_ASSERT_TRUE(irr_wc_configuration_set_source(&source));
     auto out=request("GET","/api/v1/config/owner/preview",{},
         "zone_id=18446744073709551615&expected_revision=9007199254740993");
@@ -451,9 +461,64 @@ static void test_preview_preserves_wide_integer_contract(void)
     contains(out,"\"window_close_utc_epoch_s\":\"9223372036854775807\"");
 }
 
+static void test_draft_validation_and_explanation_are_strict_pure_reads(void)
+{
+    const char *validate_path="/api/v1/config/owner/validate";
+    const char *explain_path="/api/v1/config/owner/explain";
+    auto body=[](const std::string &z,const char *revision="0") {
+        return std::string("{\"expected_revision\":\"")+revision+"\",\"zone\":"+z+"}";
+    };
+    status(request("POST",validate_path,body(zone())),503);
+    CcuRuntime rt; attach(rt);
+    uint8_t before[sizeof(rt)],saved[sizeof(bytes)];
+    std::memcpy(before,&rt,sizeof(rt)); std::memcpy(saved,bytes,sizeof(bytes));
+    const auto valid=body(zone(0,2));
+    for(size_t length=0;length<valid.size();++length)
+        status(request("POST",validate_path,valid.substr(0,length)),400);
+    status(request("POST",validate_path,valid,"x=1"),400);
+    status(request("POST",validate_path,replace(valid,"\"basis\":0","\"basis\":0,\"basis\":0")),400);
+    status(request("POST",validate_path,replace(valid,"\"dose_ul\":\"50000\"","\"dose_ul\":50000")),400);
+    auto out=request("POST",validate_path,valid); status(out,200);
+    contains(out,"\"valid\":true"); contains(out,"\"effective_dose_ul\":\"50000\"");
+    contains(out,"\"permission\":false"); contains(out,"\"reservation\":false");
+    contains(out,"\"normalized_candidate\":{\"id\":\"1\"");
+    auto bad=replace(valid,"\"wet_threshold_permille\":600","\"wet_threshold_permille\":200");
+    out=request("POST",validate_path,bad); status(out,200);
+    contains(out,"\"valid\":false"); contains(out,"\"reason\":\"invalid_moisture_limits\"");
+    contains(out,"\"normalized_candidate\":null"); contains(out,"\"effective_dose_ul\":null");
+    status(request("POST",validate_path,body(zone(),"1")),409);
+    TEST_ASSERT_EQUAL_MEMORY(before,&rt,sizeof(rt)); TEST_ASSERT_EQUAL_MEMORY(saved,bytes,sizeof(bytes));
+    status(post(zone(0,2)),200);
+    TEST_ASSERT_TRUE(rt.commissioning().arm(1)); TEST_ASSERT_TRUE(rt.commissioning().arm(100));
+    std::memcpy(before,&rt,sizeof(rt)); std::memcpy(saved,bytes,sizeof(bytes));
+    const char *queries[]={"", "zone_id=1", "zone_id=01&expected_revision=1",
+        "zone_id=1&expected_revision=1&zone_id=1", "zone_id=1&expected_revision=1&extra=1",
+        "zone_id=1&expected_revision=1&", "zone_id=1&expected_revision=18446744073709551616"};
+    for(const char *q:queries) status(request("GET",explain_path,{},q),400);
+    status(request("GET",explain_path,"{}","zone_id=1&expected_revision=1"),400);
+    status(request("GET",explain_path,{},"zone_id=1&expected_revision=0"),409);
+    status(request("GET",explain_path,{},"zone_id=2&expected_revision=1"),404);
+    out=request("GET",explain_path,{},"expected_revision=1&zone_id=1"); status(out,200);
+    contains(out,"\"recurrence_role\":\"moisture_eligibility_only\"");
+    contains(out,"\"moisture_dose\":\"derived\""); contains(out,"\"soil_binding\":\"stored\"");
+    contains(out,"\"presence_history\":\"unsupported\"");
+    contains(out,"\"effective_dose_ul\":\"50000\"");
+    TEST_ASSERT_NULL(std::strstr(out.c_str(),"inherited"));
+    TEST_ASSERT_EQUAL_MEMORY(before,&rt,sizeof(rt)); TEST_ASSERT_EQUAL_MEMORY(saved,bytes,sizeof(bytes));
+    status(post(zone(0,0,1),1),200);
+    out=request("GET",explain_path,{},"zone_id=1&expected_revision=2"); status(out,200);
+    contains(out,"\"recurrence_role\":\"inactive\""); contains(out,"\"dose\":\"inactive\"");
+    contains(out,"\"effective_dose_ul\":\"0\""); contains(out,"\"dose_ul\":\"0\"");
+    media.fault.fail_sync=true;
+    status(post(zone(0,1,1),2),503);
+    status(request("POST",validate_path,body(zone(0,1,1),"2")),503);
+    status(request("GET",explain_path,{},"zone_id=1&expected_revision=2"),503);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_draft_validation_and_explanation_are_strict_pure_reads);
     RUN_TEST(test_preview_strict_query_statuses_and_persisted_policy);
     RUN_TEST(test_preview_preserves_wide_integer_contract);
     RUN_TEST(test_source_lifecycle);

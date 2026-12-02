@@ -92,6 +92,9 @@ typedef struct {
     bool eligibility_complete, admission_eligible;
     uint32_t reasons;
     irr_ccu_zone_readiness_t selected_zone;
+    /* Pure occupancy, not proof of budget/window/hydraulic eligibility. */
+    uint32_t queued_count, queue_capacity, admitted_count, admission_capacity;
+    bool queue_has_capacity;
 } irr_ccu_readiness_t;
 
 typedef enum {
@@ -112,6 +115,12 @@ typedef struct {
     bool has_occurrence;
     int64_t occurrence_utc_epoch_s, window_close_utc_epoch_s;
 } irr_ccu_policy_preview_t;
+
+typedef struct {
+    uint64_t zone_id, revision, effective_revision, effective_dose_ul;
+    uint32_t plant_multiplier;
+    irr_config_zone_t zone;
+} irr_ccu_config_explanation_t;
 
 #ifdef __cplusplus
 
@@ -186,7 +195,7 @@ public:
     bool configureFlowObservation(irr_time_us quiet_us, irr_time_us max_age_us);
     /* Explicit first-run enable intent on a newly provisioned identity-only
      * journal, not automatic startup. Does not bypass hardware/boot checks.
-     * Re-enable of an older open run needs a future audited state checkpoint. */
+     * Bound idle crashed runs use recoverIdleRun, then a separate explicit OPEN. */
     /**
      * @brief Explicit first-run control enable intent.
      *
@@ -211,6 +220,8 @@ public:
      * open(true) is explicit enable. Both require new qualified session facts. */
     CleanRunResult closeCleanRun(bool desired_enable_on_restart, irr_time_us now_us);
     CleanRunResult openCleanRun(bool explicit_enable, irr_time_us now_us);
+    CleanRunResult recoverIdleRun(uint64_t expected_run_token,
+        uint64_t expected_operation_highwater, irr_time_us now_us);
     bool cleanRunFrozen() const { return clean_frozen_; }
     bool cleanCheckpointDigest(uint8_t digest[32]) const;
     /**
@@ -308,6 +319,10 @@ public:
     irr_config_status_t deleteZoneConfiguration(uint64_t id,
         uint64_t expected_revision, uint64_t &revision, irr_time_us now_us);
     bool configurationSnapshot(irr_config_snapshot_t &out) const;
+    irr_config_status_t validateZoneConfiguration(const irr_config_zone_t &zone,
+        uint64_t expected_revision, irr_config_validation_t &out) const;
+    irr_config_status_t explainZoneConfiguration(uint64_t zone_id,
+        uint64_t expected_revision, irr_ccu_config_explanation_t &out) const;
     /* Pure persisted-zone preview. Caller supplies actual monotonic owner time,
      * not a client timestamp; no draft, clock synchronization or policy advance. */
     irr_config_status_t previewZoneConfiguration(uint64_t zone_id,
@@ -325,6 +340,7 @@ public:
         uint64_t expected_revision, const irr_operation_key_t &key,
         irr_time_us now_us, irr_operation_view_t &out, bool &duplicate);
     bool operationView(irr_operation_id_t id, irr_operation_view_t &out);
+    irr_operation_store_status_t lookupOperation(irr_operation_id_t id, irr_operation_view_t &out);
     irr_operation_store_status_t operationHistory(uint16_t offset,
         const uint8_t *generation, irr_operation_page_t &out) const;
     /**

@@ -372,7 +372,7 @@ static void test_invalid_configuration_projection_is_read_only()
 static void test_maintenance_does_not_attach_replace_or_invoke_http_source()
 {
     provision(); source_calls = 0;
-    const irr_wc_configuration_source_t source{nullptr, false, source_snapshot, source_upsert, source_remove, nullptr, nullptr};
+    const irr_wc_configuration_source_t source{nullptr, false, source_snapshot, source_upsert, source_remove, nullptr, nullptr, nullptr, nullptr};
     TEST_ASSERT_TRUE(irr_wc_configuration_set_source(&source));
     irr_operation_compact_summary_t summary{}; std::string error;
     TEST_ASSERT_EQUAL_INT(ControlOwner::Published, compact(summary, error));

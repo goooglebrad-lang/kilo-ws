@@ -44,6 +44,10 @@ typedef struct {
     /** Optional pure bounded recent retained projection; never authorizes work. */
     irr_operation_store_status_t (*history)(void *ctx, uint16_t offset,
         const uint8_t *generation, irr_operation_page_t *out);
+    /** Optional full retained-journal ID lookup. NOT_FOUND is verified absence;
+     * storage/corruption/unavailable results must never be collapsed into absence. */
+    irr_operation_store_status_t (*get_status)(void *ctx, irr_operation_id_t id,
+        irr_operation_view_t *out);
 } irr_wc_operation_source_t;
 
 /** Borrow complete callbacks on the owner thread; NULL detaches before teardown. */

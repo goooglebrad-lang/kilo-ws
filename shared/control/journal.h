@@ -53,7 +53,9 @@ typedef enum {
     IRR_JOURNAL_KIND_OP_BUDGET = 10,         /**< Atomic shared water ledger configuration/events. */
     IRR_JOURNAL_KIND_CLEAN_CLOSE = 11,       /**< Qualified clean run checkpoint. */
     IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE = 12, /**< Durable safety revocation. */
-    IRR_JOURNAL_KIND_MAX = IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE /**< Highest kind. */
+    IRR_JOURNAL_KIND_RUN_RECOVER = 13,       /**< Explicit idle recovery, never enable. */
+    IRR_JOURNAL_KIND_CONFIG_REBIND = 14,     /**< Prepared/committed exact configuration binding. */
+    IRR_JOURNAL_KIND_MAX = IRR_JOURNAL_KIND_CONFIG_REBIND /**< Highest kind. */
 } irr_journal_kind_t;
 
 /** @brief Maximum payload bytes in one record. */

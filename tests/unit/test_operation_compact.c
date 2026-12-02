@@ -38,6 +38,11 @@ static bool future_codec(void *ctx, const uint8_t *p, uint8_t n, bool apply)
     return n == 80u;
 }
 
+static bool replacement_codec(void *ctx, const uint8_t *p, uint8_t n, bool apply)
+{
+    return codec(ctx, p, n, apply) || (n == 98u && p[0] == 2u && p[97] == 0u);
+}
+
 static void reset(void)
 {
     memset(source, 0xff, sizeof(source));
@@ -863,9 +868,100 @@ static void test_all_torn_record_byte_cuts_preserve_source_and_summary(void)
     }
 }
 
+static bool recovery_checkpoint(void *ctx, const irr_operation_store_t *store)
+{
+    (void)ctx;
+    return store->run_state.closed && store->run_state.recovered &&
+        !store->run_state.close.desired_enable_on_restart &&
+        store->run_state.close.policy_count == 1 && store->run_state.close.policy_digest[0] == 0x52;
+}
+
+static void test_v2_policy_requires_approval_and_recover_audit_survives_export(void)
+{
+    reset();
+    irr_operation_store_init(&writer, &sm, 0, SIZE);
+    TEST_ASSERT_TRUE(irr_operation_store_require_identity(&writer, &request.expected_identity));
+    TEST_ASSERT_TRUE(irr_operation_store_require_run_guard(&writer));
+    TEST_ASSERT_TRUE(irr_operation_store_set_budget_workspace(&writer, &wb));
+    TEST_ASSERT_TRUE(irr_operation_store_require_budget(&writer, true));
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&writer, replacement_codec, NULL));
+    (void)irr_operation_store_recover(&writer);
+    irr_operation_budget_profile_t profile = {0};
+    profile.id = 1; profile.capacity_ul = 100000; profile.reserve_ul = 1000; profile.count = 1;
+    profile.zones[0] = (irr_operation_budget_zone_t){1, 90000, 0};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_configure_budget(&writer, &profile, true));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_reconcile_tank(&writer, 100000, 0, true));
+    irr_operation_store_open_t open = clean_open_request(100);
+    open.budget_profile_id = 1;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_open_next_run(&writer, &open, NULL));
+    policy(1, 1);
+    uint8_t p[98] = {2}; put64(p + 2, 1); p[80] = 3; p[82] = 1;
+    TEST_ASSERT_NOT_EQUAL(0, irr_journal_append(&writer.journal, IRR_JOURNAL_KIND_OP_POLICY, p, sizeof(p)));
+    writer.run_guard_owned = false; /* Cold ownership is never restored. */
+    irr_operation_store_close_t recovery = {0};
+    recovery.quiescence_basis = IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP;
+    recovery.quiescence_generation = 2; recovery.run_token = writer.run_guard_id;
+    recovery.config_revision = 7; recovery.budget_profile_id = 1; recovery.policy_count = 1;
+    memcpy(recovery.config_digest, checkpoint_config_digest, 32);
+    memset(recovery.policy_digest, 0x52, 32);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_recover_run(&writer, &recovery));
+    request.policy_codec = replacement_codec;
+    request.require_budget = true;
+    /* No checkpoint codec is a distinct source refusal, even for RECOVER. */
+    fails_without_mutation(IRR_OPERATION_COMPACT_ERR_SOURCE);
+    request.checkpoint_codec = recovery_checkpoint;
+    fails_without_mutation(IRR_OPERATION_COMPACT_ERR_POLICY);
+    request.policy_v2_approved = true;
+    irr_operation_compact_summary_t out = run();
+    TEST_ASSERT_EQUAL_UINT32(1, out.removed_policy_records);
+    TEST_ASSERT_FALSE(out.run_state.owned);
+    TEST_ASSERT_EQUAL_UINT64(1, out.run_state.run_token_highwater);
+    TEST_ASSERT_TRUE(out.run_state.closed);
+    TEST_ASSERT_TRUE(out.run_state.recovered);
+    TEST_ASSERT_EQUAL_UINT64(1, out.run_state.close.run_token);
+    TEST_ASSERT_EQUAL_MEMORY(recovery.policy_digest, out.run_state.close.policy_digest, 32);
+    TEST_ASSERT_EQUAL_UINT64(100000, ds.budget->ledger.available_ul);
+}
+
+static void test_bootstrap_policy_and_pending_or_committed_rebind_survive_compaction(void)
+{
+    for (unsigned committed = 0; committed < 2; ++committed) {
+        reset();
+        uint8_t pristine[80] = {1u}; put64(pristine + 2, 1);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_append_policy(&writer, pristine, sizeof(pristine)));
+        irr_operation_store_open_t open = clean_open_request(0);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_open_next_run(&writer, &open, NULL));
+        uint8_t digest[32] = {0x61};
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_prepare_rebind(&writer, 8, digest));
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_append_policy(&writer, pristine, sizeof(pristine)));
+        if (committed) TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            irr_operation_store_resolve_rebind(&writer, 8, digest));
+        irr_operation_compact_summary_t summary = run();
+        TEST_ASSERT_EQUAL_INT(!committed, summary.run_state.rebind_pending);
+        TEST_ASSERT_EQUAL_UINT64(committed ? 8 : 7, ds.run_state.config_revision);
+        TEST_ASSERT_EQUAL_UINT32(1, summary.removed_policy_records);
+        TEST_ASSERT_EQUAL_UINT64(writer.run_guard_id, ds.run_guard_id);
+        if (!committed) {
+            TEST_ASSERT_EQUAL_UINT64(8, ds.run_state.rebind_revision);
+            TEST_ASSERT_EQUAL_MEMORY(digest, ds.run_state.rebind_digest, 32);
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+                irr_operation_store_resolve_rebind(&ds, 8, digest));
+            TEST_ASSERT_FALSE(ds.run_guard_owned);
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_bootstrap_policy_and_pending_or_committed_rebind_survive_compaction);
+    RUN_TEST(test_v2_policy_requires_approval_and_recover_audit_survives_export);
     RUN_TEST(test_three_clean_runs_move_v2_frames_preserve_tokens_keys_and_cold_state);
     RUN_TEST(test_closed_checkpoint_requires_codec_and_revocation_remains_ineligible);
     RUN_TEST(test_invalid_closed_digest_count_and_policy_mode_never_prune_repaired);

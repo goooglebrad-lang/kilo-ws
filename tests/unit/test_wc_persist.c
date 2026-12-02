@@ -92,7 +92,7 @@ static void post_zone(const char *body)
     memcpy(req.body, body, req.body_len);
 
     irr_http_stream_t stream = {NULL, NULL, sink_write};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     g_resp_len = 0;
     route->handler(&req, &resp);
     g_resp[g_resp_len < sizeof(g_resp) ? g_resp_len : sizeof(g_resp) - 1u] = '\0';

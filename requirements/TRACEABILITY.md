@@ -12,6 +12,71 @@ the new blocks.
 - `Task N` executable tasks → new IDs.
 - `F-*` audit findings → new IDs (the `blocked`/`planned` owner).
 
+## Policy Inspection And Retained Lookup Milestone (2026-12-01)
+
+SYS-T-008/010 and UI-F-007/011 advance exactly three bounded software features
+under GP-09/25/27: pure unsaved draft validation sharing save semantics, saved
+control-projection explanation with honest current classifications, and typed
+retained-ID lookup beyond the RAM view with absence/error separation. Inspection
+never prepares/commits/disarms/reserves or grants permission; exact draft/CAS,
+selection/revision/response and owner-identity guards preserve observation scope.
+Tests prove byte-for-byte nonmutation during active work/retained soak and lookup
+of twelve keyed/unkeyed operations with corruption detected after a found record.
+Actual HTTP inspection leaves model pumping, configuration and reservation intact.
+Werror216/216, ASan/UBSan212/212 (RTOS excluded), Node289/289 and clean Arm ELF4/4
+pass; final JUnit has zero failures/skips. Independent backend/frontend reviews
+have no confirmed material findings. All full statuses and fixed limits remain
+unchanged; schema-1 historical presence, full archive browsing, native-browser and
+physical/target/authentication qualification remain gates. VC margin80 B. See
+`../docs/implementing.md`, `../docs/API.md` and `../docs/resource-budgets.md`.
+
+## Manual FIFO And Replay Safety Milestone (2026-12-01)
+
+SYS-T-002, PC-T-005 and COM-T-008 advance three bounded software features under
+GP-18/GP-14: durable concurrent-client FIFO admission with distinct capacity and
+retained safety guards, proactive waiting expiry/atomic release, and eight-entry
+volatile PC historical acceptance with validated ingress scope. HTTP/model tests
+cover queued retry/cancel without active interruption, crash classification and
+serial completion/combined settlement; failure cases cover durable cancellation
+prefixes. PC tests cover old retries/newer work, changed intent, local rearm, cache
+eviction/session separation and protective backpressure correlation. Werror216/216,
+ASan/UBSan212/212 (RTOS excluded), Node219/219 and clean Arm ELF4/4 pass with zero
+final JUnit failures/skips. Independent source review has no confirmed findings.
+Full statuses stay unchanged; persistent authenticated authority, target media/
+timing/stack/actuation and remaining draw classes remain gates. VC has 80 B flash
+headroom within unchanged limits. See `../docs/implementing.md`, `../docs/API.md`
+and `../docs/resource-budgets.md`.
+
+## Scoped Diagnostics And History Evidence Milestone (2026-12-01)
+
+UI-F-008, UI-F-011 and FLS-T-007 advance exactly three bounded software features
+under GP-25/27/28/29: revision/zone/freshness-bound read-only owner Diagnostics,
+atomic recent-operation CSV/JSON export, and strict UTC-range hot-only signed-scalar
+usage with explicit retention/unknown/gap coverage. Independent review identified
+an export/ledger loading race and hidden-tab follow-up reads; both are fixed and
+regression-tested, with no other material findings reported. Werror216/216,
+ASan/UBSan212/212 (RTOS excluded), Node214/214 and clean Arm ELF4/4 pass; both final
+JUnit reports show zero failures/skips. Actual HTTP-backed owner export is covered
+alongside 46 API cases. Full statuses and hardware limits are unchanged: full typed
+journal/merged history, fault lifecycle/source age, target HTTP/media and native
+download/layout/mobile qualification remain gates. See `../docs/implementing.md`,
+`../docs/API.md` and `../docs/resource-budgets.md`.
+
+## Restart Safety And Live Truth Milestone (2026-12-01)
+
+SYS-T-005 and UI-T-008 advance exactly three software slices under GP-07/11/18/25/
+26/29: disabled audited idle recovery with durable configuration rebind and pristine
+policy bootstrap, recurrence-bound durable occurrence claims/exclusions with v1/v2
+compatibility, and truthful full-owner health/freshness/resnapshot/read-generation
+fencing plus sticky HTTP transport failure. Unit fault loops cover 115 bootstrap
+and 141 rebind failure prefixes. Actual HTTP verifies idle edit/SIGKILL/recovery/
+retry/compaction/restart/explicit OPEN and refusal after a wet crash. Werror215/215,
+ASan/UBSan211/211 (RTOS excluded), Node171/171 and clean Arm ELF4/4 pass, with zero
+JUnit failures/skips. Independent final source review has no confirmed findings.
+Full statuses remain unchanged: physical media/RTC/actuation, unknown-water clear,
+authenticated sessions/rollback protection and native-browser layout remain gates.
+See `../docs/implementing.md`, `../docs/API.md` and `../docs/resource-budgets.md`.
+
 ## Target Time And Evidence Safety Milestone (2026-11-30)
 
 SYS-T-016, PC-T-004/011, COM-T-010 and GP-14/16/17/20 gain exactly three verified

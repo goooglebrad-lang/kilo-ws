@@ -147,7 +147,7 @@ static void api_request(const char *method, const char *path, const char *body,
 {
     irr_http_request_t req = {0};
     irr_http_stream_t stream = {out, NULL, api_write};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     size_t count = 0;
     const irr_http_route_t *routes = irr_wc_api_routes(&count);
     out->len = 0;
@@ -522,7 +522,7 @@ static void test_owner_projections_share_facts_and_wet_refusals_preserve_ledger(
     f.budget.lifetime_consumed_ul = UINT64_MAX;
     f.budget.uncertain = true;
     irr_wc_control_run_source_t run = {
-        &f, true, projection_state, projection_transition, projection_transition, projection_readiness
+        &f, true, projection_state, projection_transition, projection_transition, projection_readiness, NULL
     };
     irr_wc_operation_source_t operations = {0};
     operations.ctx = &f; operations.durable = true; operations.ready = projection_ready;

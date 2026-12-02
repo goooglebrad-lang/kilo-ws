@@ -135,7 +135,7 @@ static void network_post(const char *json, char response[1024])
     memcpy(req.body, json, req.body_len);
     response[0] = '\0';
     irr_http_stream_t stream = {response, NULL, capture_response};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {.stream = &stream};
     handle_config_network_post(&req, &resp);
 }
 
@@ -260,7 +260,7 @@ static void test_network_post_storage_failure_does_not_publish_credentials(void)
         memcpy(req.body, json, req.body_len);
         char response[1024] = {0};
         irr_http_stream_t stream = {response, NULL, capture_response};
-        irr_http_response_t resp = {&stream, false, false};
+        irr_http_response_t resp = {.stream = &stream};
         handle_config_network_post(&req, &resp);
         TEST_ASSERT_NOT_NULL(strstr(response, "500 Internal"));
         TEST_ASSERT_NULL(strstr(response, "new-secret"));

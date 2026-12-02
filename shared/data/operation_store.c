@@ -161,17 +161,20 @@ static void encode_close(uint8_t *p, const irr_operation_store_close_t *c)
 }
 
 static bool apply_close(irr_operation_store_t *store, const uint8_t *p,
-    uint8_t len, uint64_t max_id, bool publish)
+    uint8_t len, uint64_t max_id, bool publish, bool recovery)
 {
-    if (len != IRR_OP_STORE_CLOSE_SIZE || p[0] != 1u || (p[1] & ~1u) != 0u ||
+    if (len != IRR_OP_STORE_CLOSE_SIZE || p[0] != (recovery ? IRR_OPERATION_STORE_RECOVER_VERSION : 1u) ||
+        (recovery ? (p[1] != 0u || p[3] != 2u || store->run_state.guard_version != 2u) :
+                    ((p[1] & ~1u) != 0u || p[3] != 0u)) ||
         (p[2] != IRR_OPERATION_STORE_QUIESCENCE_STOP_FLOW &&
-         p[2] != IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP) || p[3] != 0u ||
+         p[2] != IRR_OPERATION_STORE_QUIESCENCE_BOOTSTRAP) ||
         store->run_guard_id == 0u || store->run_state.closed || store->run_state.revoked ||
+        store->run_state.rebind_pending ||
         !run_clean(store) || get_u64(p + 4) != store->run_guard_id ||
         get_u64(p + 12) != max_id || get_u64(p + 20) == 0u ||
         get_u64(p + 20) == UINT64_MAX || get_u64(p + 28) != run_profile(store) ||
-        !time_is_valid(get_time(p + 36)) || get_time(p + 36) < store->run_state.opened_us ||
-        (store->budget != NULL && store->budget->configured &&
+        !time_is_valid(get_time(p + 36)) || (!recovery && get_time(p + 36) < store->run_state.opened_us) ||
+        (!recovery && store->budget != NULL && store->budget->configured &&
          get_time(p + 36) < store->budget->ledger.now_us) || get_u64(p + 44) == 0u ||
         get_u64(p + 44) == UINT64_MAX || !digest_valid(p + 52) || !digest_valid(p + 84) ||
         (store->run_state.guard_version == 2u &&
@@ -191,9 +194,57 @@ static bool apply_close(irr_operation_store_t *store, const uint8_t *p,
     memcpy(c->policy_digest, p + 84, 32u);
     c->policy_count = get_u32(p + 116);
     store->run_state.closed = true;
+    store->run_state.recovered = recovery;
     store->run_state.previous_closed_token = c->run_token;
     store->run_guard_owned = false;
     store->bootstrap_only = false;
+    return true;
+}
+
+static bool apply_rebind(irr_operation_store_t *s, const uint8_t *p, uint8_t len,
+                         uint64_t highwater, bool publish)
+{
+    irr_operation_store_run_state_t *r = &s->run_state;
+    if (r->guard_version != 2u || r->closed || r->revoked || !run_clean(s)) return false;
+    if (len == 97u && p[0] == 1u) {
+        if (r->rebind_pending || get_u64(p + 1) != s->run_guard_id ||
+            get_u64(p + 9) != highwater || get_u64(p + 17) != r->config_revision ||
+            memcmp(p + 25, r->bound_config_digest, 32) != 0 ||
+            get_u64(p + 57) != r->config_revision + 1u ||
+            get_u64(p + 57) == UINT64_MAX || !digest_valid(p + 65)) return false;
+        if (publish) {
+            r->rebind_pending = true;
+            r->rebind_revision = get_u64(p + 57);
+            memcpy(r->rebind_digest, p + 65, 32);
+        }
+        return true;
+    }
+    if (len != 10u || p[0] != 2u || p[1] > 1u || !r->rebind_pending ||
+        get_u64(p + 2) != s->run_guard_id) return false;
+    if (publish) {
+        if (p[1] != 0u) {
+            r->config_revision = r->rebind_revision;
+            memcpy(r->bound_config_digest, r->rebind_digest, 32);
+        }
+        r->rebind_pending = false;
+        r->rebind_revision = 0;
+        memset(r->rebind_digest, 0, 32);
+    }
+    return true;
+}
+
+/* Known policy schemas only, with no evaluated/claimed/spent/latched state.
+ * The owner codec additionally validates recurrence and all structural fields. */
+static bool pristine_policy(const uint8_t *p, uint8_t len)
+{
+    if (!((len == 80u && p[0] == 1u) || (len == 98u && p[0] == 2u)) ||
+        (p[1] & ~3u) != 0u) return false;
+    for (unsigned i = 10; i < 34; ++i)
+        if (p[i] != (((p[1] & 3u) == 1u) ? 255u : 0u)) return false;
+    for (unsigned i = 34; i < 80; ++i) {
+        if ((p[1] & 2u) != 0u && i >= 71u && i < 79u) continue;
+        if (p[i] != 0u) return false;
+    }
     return true;
 }
 
@@ -225,6 +276,7 @@ static bool apply_open(irr_operation_store_t *store, const uint8_t *p, uint8_t l
     memcpy(store->run_state.bound_config_digest, p + 44, 32u);
     store->run_state.guard_version = 2u;
     store->run_state.closed = false;
+    store->run_state.recovered = false;
     store->bootstrap_only = false;
     return true;
 }
@@ -860,6 +912,10 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
         if (store->run_state.closed && kind != IRR_JOURNAL_KIND_BOOT_RUN_GUARD &&
             kind != IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE)
             return IRR_OPERATION_STORE_ERR_CORRUPT;
+        if (store->run_state.rebind_pending && kind != IRR_JOURNAL_KIND_CONFIG_REBIND &&
+            kind != IRR_JOURNAL_KIND_OP_POLICY && kind != IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE &&
+            !(kind == IRR_JOURNAL_KIND_OP_BUDGET && payload_len == 18u && payload[1] == BUDGET_REBASE))
+            return IRR_OPERATION_STORE_ERR_CORRUPT;
         switch (kind) {
         case IRR_JOURNAL_KIND_OP_IDENTITY: {
             if (off != 0u || store->identity_seen || payload_len != IRR_OP_STORE_IDENTITY_SIZE ||
@@ -898,7 +954,13 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
             ok = true;
             break;
         case IRR_JOURNAL_KIND_CLEAN_CLOSE:
-            ok = apply_close(store, payload, payload_len, max_id, true);
+            ok = apply_close(store, payload, payload_len, max_id, true, false);
+            break;
+        case IRR_JOURNAL_KIND_RUN_RECOVER:
+            ok = apply_close(store, payload, payload_len, max_id, true, true);
+            break;
+        case IRR_JOURNAL_KIND_CONFIG_REBIND:
+            ok = apply_rebind(store, payload, payload_len, max_id, true);
             break;
         case IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE:
             ok = payload_len == IRR_OP_STORE_REVOKE_SIZE && payload[0] == 1u &&
@@ -913,9 +975,11 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
             ok = apply_terminal(store, payload, payload_len);
             break;
         case IRR_JOURNAL_KIND_OP_POLICY:
-            store->bootstrap_only = false;
             ok = payload_len != 0u && store->policy_callback != NULL &&
                 store->policy_callback(store->policy_ctx, payload, payload_len, false);
+            if (store->run_guard_required && store->run_guard_id == 0u) ok = ok && store->bootstrap_only &&
+                store->identity_seen && pristine_policy(payload, payload_len);
+            else store->bootstrap_only = false;
             if (ok && apply_policy)
                 ok = store->policy_callback(store->policy_ctx, payload, payload_len, true);
             break;
@@ -1268,7 +1332,7 @@ bool irr_operation_store_require_run_guard(irr_operation_store_t *store)
 bool irr_operation_store_control_suspended(const irr_operation_store_t *store)
 {
     return store == NULL || !store->ready ||
-        store->run_state.closed || store->run_state.revoked ||
+        store->run_state.closed || store->run_state.revoked || store->run_state.rebind_pending ||
         (store->run_guard_required && (!store->run_guard_owned || store->run_guard_revoked));
 }
 
@@ -1286,8 +1350,9 @@ bool irr_operation_store_run_state(const irr_operation_store_t *store,
 {
     if (store == NULL || out == NULL || !store->ready) return false;
     *out = store->run_state;
+    out->operation_id_highwater = store->next_id - 1u;
     out->owned = store->run_guard_owned && !store->run_guard_revoked &&
-        !out->revoked && !out->closed;
+        !out->revoked && !out->closed && !out->rebind_pending;
     out->revoked |= store->run_guard_revoked;
     return true;
 }
@@ -1306,6 +1371,41 @@ static irr_operation_store_status_t append_run(irr_operation_store_t *store,
     store->run_guard_revoked = true;
     store->ready = false;
     store->status = status;
+    return status;
+}
+
+irr_operation_store_status_t irr_operation_store_prepare_rebind(irr_operation_store_t *s,
+    uint64_t revision, const uint8_t digest[32])
+{
+    if (s == NULL || digest == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (irr_operation_store_control_suspended(s)) return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    uint8_t p[97] = {1u};
+    put_u64(p + 1, s->run_guard_id);
+    put_u64(p + 9, s->next_id - 1u);
+    put_u64(p + 17, s->run_state.config_revision);
+    memcpy(p + 25, s->run_state.bound_config_digest, 32);
+    put_u64(p + 57, revision);
+    memcpy(p + 65, digest, 32);
+    if (!apply_rebind(s, p, sizeof(p), s->next_id - 1u, false)) return IRR_OPERATION_STORE_ERR_STATE;
+    irr_operation_store_status_t status = append_run(s, IRR_JOURNAL_KIND_CONFIG_REBIND, p, sizeof(p));
+    if (status == IRR_OPERATION_STORE_OK) (void)apply_rebind(s, p, sizeof(p), s->next_id - 1u, true);
+    return status;
+}
+
+irr_operation_store_status_t irr_operation_store_resolve_rebind(irr_operation_store_t *s,
+    uint64_t revision, const uint8_t digest[32])
+{
+    if (s == NULL || digest == NULL) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!s->ready) return s->status;
+    const irr_operation_store_run_state_t *r = &s->run_state;
+    bool next = revision == r->rebind_revision && memcmp(digest, r->rebind_digest, 32) == 0;
+    if (!next && !(revision == r->config_revision && memcmp(digest, r->bound_config_digest, 32) == 0))
+        return IRR_OPERATION_STORE_ERR_STATE;
+    uint8_t p[10] = {2u, next ? 1u : 0u};
+    put_u64(p + 2, s->run_guard_id);
+    if (!apply_rebind(s, p, sizeof(p), s->next_id - 1u, false)) return IRR_OPERATION_STORE_ERR_STATE;
+    irr_operation_store_status_t status = append_run(s, IRR_JOURNAL_KIND_CONFIG_REBIND, p, sizeof(p));
+    if (status == IRR_OPERATION_STORE_OK) (void)apply_rebind(s, p, sizeof(p), s->next_id - 1u, true);
     return status;
 }
 
@@ -1339,12 +1439,42 @@ irr_operation_store_status_t irr_operation_store_close_run(
         return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
     uint8_t p[IRR_OP_STORE_CLOSE_SIZE];
     encode_close(p, evidence);
-    if (!apply_close(store, p, sizeof(p), store->next_id - 1u, false))
+    if (!apply_close(store, p, sizeof(p), store->next_id - 1u, false, false))
         return IRR_OPERATION_STORE_ERR_STATE;
     irr_operation_store_status_t status = append_run(store, IRR_JOURNAL_KIND_CLEAN_CLOSE,
         p, sizeof(p));
     if (status != IRR_OPERATION_STORE_OK) return status;
-    (void)apply_close(store, p, sizeof(p), store->next_id - 1u, true);
+    (void)apply_close(store, p, sizeof(p), store->next_id - 1u, true, false);
+    store->status = IRR_OPERATION_STORE_OK;
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_recover_run(
+    irr_operation_store_t *store, const irr_operation_store_close_t *evidence)
+{
+    if (store == NULL || evidence == NULL || evidence->desired_enable_on_restart)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return store->status;
+    if (!store->identity_required || !store->run_guard_required || store->run_guard_owned ||
+        store->run_guard_revoked || store->run_state.revoked || !store->budget_required)
+        return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    uint8_t p[IRR_OP_STORE_CLOSE_SIZE];
+    encode_close(p, evidence);
+    p[0] = IRR_OPERATION_STORE_RECOVER_VERSION;
+    p[3] = 2u; /* Exact previous guard schema, not a legacy adoption. */
+    if (store->run_state.closed) {
+        uint8_t previous[IRR_OP_STORE_CLOSE_SIZE];
+        encode_close(previous, &store->run_state.close);
+        previous[0] = IRR_OPERATION_STORE_RECOVER_VERSION;
+        previous[3] = 2u;
+        return store->run_state.recovered && memcmp(p, previous, sizeof(p)) == 0 ?
+            IRR_OPERATION_STORE_OK : IRR_OPERATION_STORE_ERR_STATE;
+    }
+    if (!apply_close(store, p, sizeof(p), store->next_id - 1u, false, true))
+        return IRR_OPERATION_STORE_ERR_STATE;
+    irr_operation_store_status_t status = append_run(store, IRR_JOURNAL_KIND_RUN_RECOVER, p, sizeof(p));
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    (void)apply_close(store, p, sizeof(p), store->next_id - 1u, true, true);
     store->status = IRR_OPERATION_STORE_OK;
     return IRR_OPERATION_STORE_OK;
 }
@@ -1864,6 +1994,7 @@ static void init_replay(irr_operation_store_t *scratch, irr_operation_store_t *s
         store->journal.base_off, store->journal.region_size);
     scratch->journal = store->journal;
     scratch->identity_required = store->identity_required;
+    scratch->run_guard_required = store->run_guard_required;
     scratch->expected_identity = store->expected_identity;
     scratch->policy_callback = store->policy_callback;
     scratch->policy_ctx = store->policy_ctx;
@@ -1946,7 +2077,13 @@ irr_operation_store_status_t irr_operation_store_append_policy(
     if (!store->ready) return store->status;
     if (store->budget != NULL && store->budget->rebase_required)
         return IRR_OPERATION_STORE_ERR_BUDGET_REBASE;
-    if (irr_operation_store_control_suspended(store)) return IRR_OPERATION_STORE_ERR_SUSPENDED;
+    bool bootstrap = store->run_guard_id == 0u && store->bootstrap_only &&
+        store->identity_seen && !store->run_guard_revoked && !store->run_state.revoked &&
+        pristine_policy(payload, len);
+    bool rebind = store->run_state.rebind_pending && !store->run_guard_revoked &&
+        !store->run_state.revoked;
+    if (!bootstrap && !rebind && irr_operation_store_control_suspended(store))
+        return IRR_OPERATION_STORE_ERR_SUSPENDED;
     if (irr_operation_store_recovery_required(store)) return IRR_OPERATION_STORE_ERR_STATE;
     if (store->policy_callback == NULL ||
         !store->policy_callback(store->policy_ctx, payload, len, false))
@@ -1955,7 +2092,7 @@ irr_operation_store_status_t irr_operation_store_append_policy(
         return IRR_OPERATION_STORE_ERR_EXHAUSTED;
     if (irr_journal_append(&store->journal, IRR_JOURNAL_KIND_OP_POLICY, payload, len) == 0u)
         return append_failure(store);
-    store->bootstrap_only = false;
+    if (!bootstrap) store->bootstrap_only = false;
     store->status = IRR_OPERATION_STORE_OK;
     return IRR_OPERATION_STORE_OK;
 }

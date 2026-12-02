@@ -149,10 +149,13 @@ static bool run_state_equal(const irr_operation_store_run_state_t *a,
                             const irr_operation_store_run_state_t *b)
 {
     const irr_operation_store_close_t *x = &a->close, *y = &b->close;
-    return !a->owned && !b->owned && a->closed == b->closed && a->revoked == b->revoked &&
+    return !a->owned && !b->owned && a->closed == b->closed && a->recovered == b->recovered && a->revoked == b->revoked &&
         a->guard_version == b->guard_version && a->run_token_highwater == b->run_token_highwater &&
+        a->operation_id_highwater == b->operation_id_highwater &&
         a->previous_closed_token == b->previous_closed_token && a->config_revision == b->config_revision &&
         a->opened_us == b->opened_us &&
+        a->rebind_pending == b->rebind_pending && a->rebind_revision == b->rebind_revision &&
+        memcmp(a->rebind_digest, b->rebind_digest, sizeof(a->rebind_digest)) == 0 &&
         memcmp(a->bound_config_digest, b->bound_config_digest, sizeof(a->bound_config_digest)) == 0 &&
         x->desired_enable_on_restart == y->desired_enable_on_restart &&
         x->quiescence_basis == y->quiescence_basis && x->run_token == y->run_token &&
@@ -198,7 +201,9 @@ irr_operation_compact_status_t irr_operation_compact_export(
         uint32_t n = frame(&src->journal, off, seq, p, &kind, &len);
         if (n == 0u) return IRR_OPERATION_COMPACT_ERR_SOURCE;
         if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
-            if (!r->policy_v1_approved || len != 80u || p[0] != 1u ||
+            bool approved = (r->policy_v1_approved && len == 80u && p[0] == 1u) ||
+                (r->policy_v2_approved && len == 98u && p[0] == 2u);
+            if (!approved ||
                 !irr_zone_id_valid(get64(p + 2)) || !r->policy_codec(r->policy_ctx, p, len, false))
                 return IRR_OPERATION_COMPACT_ERR_POLICY;
             uint32_t slot = policy_slot(r, zones, get64(p + 2));

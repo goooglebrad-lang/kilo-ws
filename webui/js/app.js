@@ -19,6 +19,10 @@ function currentRoute() {
 
 function activate() {
   const name = currentRoute();
+  if (name !== "control") leaveControl();
+  if (name !== "history") leaveHistory();
+  if (name !== "diagnostics") leaveDiagnostics();
+  if (name !== "watering") leaveWatering();
   for (const id of Object.keys(routes)) {
     document.getElementById(id).hidden = (id !== name);
   }
@@ -57,7 +61,36 @@ function pad2num(n) {
   return (n < 10 ? "0" : "") + n;
 }
 
-subscribe(renderHeader);
+let dashboardSnapshot = null;
+subscribe(() => {
+  renderHeader();
+  if (snapshotFresh() && state.snapshot !== dashboardSnapshot) {
+    dashboardSnapshot = state.snapshot;
+    if (currentRoute() === "dashboard") {
+      loadDashboardStatus();
+      loadDashboardTelemetry();
+      loadDashboardEnvironment();
+    }
+  }
+  const card = document.getElementById("status-card");
+  if (card) renderStatusCard(card, snapshotFresh() ? state.telemetry : null,
+    snapshotFresh() ? state.environment : null, state.status);
+  const debug = document.getElementById("debug-panel");
+  if (debug) renderDebugPanel(debug, snapshotFresh() ? state.snapshot : null);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    setState({ connected: false, connection: "connecting" });
+    connectSSE();
+  }
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted) {
+    setState({ connected: false, connection: "connecting" });
+    connectSSE();
+  }
+});
 
 window.addEventListener("hashchange", activate);
 

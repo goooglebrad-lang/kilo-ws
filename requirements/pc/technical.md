@@ -56,10 +56,18 @@ Delivery intent shall be positive known volume. Saturated/unknown dose conversio
 
 The PC shall fence START/RENEW/STOP by operation ID, replay an active operation idempotently, reject non-increasing IDs, and preserve the session high-water across reset.
 
+Portable accepted-command replay shall retain a bounded volatile history keyed by
+command/operation/source/session and renewal sequence as applicable. Exact retained
+intent shall report historical acceptance without mutating outputs, metering,
+permits or newer work; changed intent shall conflict. Eviction shall preserve core
+fences, ordinary local/fault re-arm shall retain history, and STOP_ALL shall never
+be suppressed. New-boot initialization clears this RAM history; authenticated,
+reboot-persistent authority remains a separate GP-14 qualification gate.
+
 - **Origin:** S10
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** S10 · GP-14
-- **Verify:** test_pc · test_pc_node
+- **Verify:** test_pc · test_pc_node · test_node_runtime (volatile acceptance/cache and real-wire scope; reboot authority remains gated)
 - **Task:** —
 - **Evidence:** test_pc · test_pc_node
 - **Deprecated by:** —

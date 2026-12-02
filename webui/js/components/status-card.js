@@ -1,16 +1,18 @@
 /* StatusCard: overall status, uptime, battery, flow, capacity, environment. */
 
 function renderStatusCard(el, telemetry, environment, status) {
+  const recent = at => typeof at === "number" && performance.now() >= at &&
+    performance.now() - at < SNAPSHOT_MAX_AGE_MS;
+  if (!snapshotFresh() || !recent(state.telemetryReceivedAt)) telemetry = null;
+  if (!snapshotFresh() || !recent(state.environmentReceivedAt)) environment = null;
   el.innerHTML = "";
   const card = document.createElement("div");
   card.className = "status-card";
 
-  /* Overall status (OK/Wrn/Err) from /status degraded. */
-  const degraded = status && status.degraded === true;
+  const health = liveHealth();
   const overall = document.createElement("div");
-  overall.className = "status-overall " + (degraded ? "status-warn" : "status-ok");
-  overall.textContent = (degraded ? t("status_warn") : t("status_ok")) + " "
-    + (degraded ? "\u26A0" : "\u2714");
+  overall.className = "status-overall status-" + health;
+  overall.textContent = t("status_" + health);
   card.appendChild(overall);
 
   const uptime = telemetry && typeof telemetry.uptime_s === "number"
@@ -20,7 +22,8 @@ function renderStatusCard(el, telemetry, environment, status) {
   const battery = readingOrUnavailable(telemetry, "battery_pct", "%");
   const flow = readingOrUnavailable(telemetry, "flow_ml_min", " ml/min");
   const capacityPct = readingOrUnavailable(telemetry, "capacity_pct", "%");
-  const capacityMl = telemetry && typeof telemetry.capacity_ml === "number"
+  const capacityMl = telemetry && telemetry.valid && telemetry.valid.capacity === true &&
+    typeof telemetry.capacity_ml === "number" && Number.isFinite(telemetry.capacity_ml)
     ? formatMl(telemetry.capacity_ml) + " ml"
     : t("status_unavailable");
 
@@ -28,7 +31,8 @@ function renderStatusCard(el, telemetry, environment, status) {
     ? clamp(telemetry.battery_pct, 0, 100) : 0;
 
   card.appendChild(row(t("uptime"), uptime));
-  card.appendChild(row(t("battery"), battery, batteryBar(batteryPct)));
+  card.appendChild(row(t("battery"), battery, telemetry && telemetry.valid && telemetry.valid.battery === true
+    ? batteryBar(batteryPct) : null));
   card.appendChild(row(t("reserve"), reserveGauge(telemetry)));
   card.appendChild(row(t("flow"), flow));
   card.appendChild(row(t("tank_capacity"), capacityMl));
@@ -51,7 +55,7 @@ function renderStatusCard(el, telemetry, environment, status) {
 
 function reserveGauge(telemetry) {
   /* Reserve battery gauge: WC PSU ACC + battery (draft "7d / 98%"). */
-  if (!telemetry || telemetry.battery_pct == null) {
+  if (!telemetry || telemetry.battery_pct == null || !telemetry.valid || telemetry.valid.battery !== true) {
     return null;
   }
   const pct = telemetry.valid && telemetry.valid.battery
@@ -60,7 +64,9 @@ function reserveGauge(telemetry) {
 }
 
 function readingOrUnavailable(telemetry, key, suffix) {
-  if (!telemetry || telemetry[key] == null || telemetry[key] === false) {
+  const validity = { battery_pct: "battery", flow_ml_min: "flow", capacity_pct: "capacity" }[key];
+  if (!telemetry || !telemetry.valid || telemetry.valid[validity] !== true ||
+      typeof telemetry[key] !== "number" || !Number.isFinite(telemetry[key])) {
     return t("status_unavailable");
   }
   return String(telemetry[key]) + suffix;

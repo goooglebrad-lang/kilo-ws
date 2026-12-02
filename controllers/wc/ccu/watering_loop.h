@@ -19,9 +19,9 @@
  * sequencer. Each plan entry is OFF, schedule-driven or moisture-driven. A
  * recurrence in moisture mode gates eligibility only, never a second dose.
  * The loop evaluates due occurrences or dry-soil doses on every step,
- * claims/records them only once the corresponding delivery has actually been
- * enqueued, and then advances the coordinator so the real PC/VC cores execute
- * the ordered dose.
+ * durably claims/records them at the admission barrier before ADMIT, and then
+ * advances the coordinator so the real PC/VC cores execute the ordered dose.
+ * A crash or failed ADMIT after the claim conservatively excludes that work.
  *
  * Bounded member state only: no heap, no exceptions, no RTTI, no static
  * locals. The same class runs on host (tests/scenarios) and target (CCU).
@@ -79,6 +79,13 @@ struct WateringEntry {
     uint32_t moisture_sensor_serial = 0; /**< explicit soil source; 0 = unbound */
 };
 
+/* Stable identity in the scheduler's local civil timeline, not a UTC instant
+ * or a configuration revision. Dose/revision edits do not create occurrences. */
+struct ScheduledOccurrenceIdentity {
+    irr_zone_id_t zone_id = IRR_ZONE_ID_NONE;
+    int64_t local_civil_open_epoch_s = -1;
+};
+
 /**
  * @brief End-to-end watering loop over a bounded plan of destinations.
  *
@@ -92,6 +99,8 @@ public:
      * lines (D9/D10). Bounded static arrays only. */
     /** @brief Maximum number of plan entries. */
     static constexpr size_t kMaxEntries = 36;
+    static constexpr uint8_t kPolicyV1Bytes = 80;
+    static constexpr uint8_t kPolicyV2Bytes = 98;
 
     /* Validation-only maintenance context; entries are normalized projections.
      * Callback treats ctx as const, rejects apply=true and count > kMaxEntries,
@@ -151,7 +160,7 @@ public:
      * deliveries, then steps the coordinator.
      *
      * @param now_us       Current monotonic instant.
-     * @param epoch_s      Current authoritative local epoch seconds.
+     * @param epoch_s      Current authoritative local civil epoch seconds.
      * @param fb           Coordinator feedback for this tick.
      * @param moisture_fn  Soil sampling callback; may be null when no entry is
      *                     moisture-driven.
@@ -338,7 +347,12 @@ private:
     uint32_t doses_released_ = 0;  /**< moisture doses released */
     bool automatic_admission_enabled_ = true; /**< automatic admission gate */
     bool clean_frozen_ = false;
-    uint8_t retained_policy_[kMaxEntries][80]{};
+    uint8_t retained_policy_[kMaxEntries][kPolicyV2Bytes]{};
+    irr_time_us last_policy_step_us_ = -1;
+    bool scheduled_admission_pending_ = false;
+    ScheduledOccurrenceIdentity scheduled_admission_{};
+    int64_t scheduled_admission_epoch_s_ = -1;
+    irr_time_us scheduled_admission_now_us_ = -1;
     WateringEntry prepared_entry_{};
     EntryState prepared_state_{};
     size_t prepared_index_ = 0;

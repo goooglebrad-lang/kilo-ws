@@ -10,6 +10,7 @@ class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.value = ""; this.style = {}; }
   appendChild(child) { this.children.push(child); return child; }
   setAttribute(name, value) { this[name] = value; }
+  removeAttribute(name) { delete this[name]; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
   set innerHTML(value) { this.children = []; }
   get innerHTML() { return ""; }
@@ -36,7 +37,7 @@ async function harness({ storage = new Map(), handler, blockedStorage = false, l
   const root = new Element("div"), calls = [], responses = [], timers = [];
   let now = 1000, readinessSample = 1000000;
   const context = vm.createContext({
-    console, Uint8Array, crypto: webcrypto, AbortController,
+    console, Uint8Array, crypto: webcrypto, AbortController, Blob, URL, TextDecoder, TextEncoder,
     performance: liveBase ? performance : { now: () => now },
     document: { createElement: tag => new Element(tag), getElementById: () => root },
     localStorage: {
@@ -58,6 +59,7 @@ async function harness({ storage = new Map(), handler, blockedStorage = false, l
         return response;
       }
       const custom = handler && await handler(call, storage, options);
+      if (custom instanceof Response) return custom;
       const retained = storage.get(key);
       let body = call.body;
       try { body ||= retained && JSON.parse(retained).body; } catch { /* Corrupt browser storage is not a server failure. */ }
@@ -93,7 +95,8 @@ async function harness({ storage = new Map(), handler, blockedStorage = false, l
     for (const timer of [...timers]) if (timer.active && timer.at <= now) { timer.active = false; timer.fn(); }
     await flush();
   };
-  return { context, root, calls, responses, storage, all, button, input, click, select, timers, advance };
+  return { context, root, calls, responses, storage, all, button, input, click, select, timers, advance,
+    text: () => all().map(node => node.textContent).join("\n") };
 }
 
 test("persists exact START before send and retries it after lost response and reload", async () => {
@@ -497,6 +500,75 @@ test("incomplete and ineligible diagnostic booleans alone are not a permanent ma
   await h.click("Start now"); assert.ok(h.calls.some(c => c.path === "/operations/start"));
 });
 
+const queueView = (patch = {}) => ({ waiting: 1, capacity: 4, admitted: 2, admission_capacity: 4,
+  has_capacity: true, deadline_includes_wait: true, ...patch });
+const busyReadiness = (selected, patch = {}) => readinessView(selected, { busy: true, queue: queueView(),
+  reasons: [{ code: "busy", scope: "global" }], ...patch });
+
+test("another client's busy operation permits one explicit queued intent only with qualified queue capacity", async () => {
+  const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ?
+    busyReadiness(new URL("http://wc" + call.path).searchParams.get("zone_id")) : null });
+  h.select(); await flush();
+  assert.equal(h.button("Queue request").disabled, false);
+  assert.match(h.text(), /Waiting queue: 1 \/ 4/); assert.match(h.text(), /2 \/ 4/);
+  assert.match(h.text(), /Waiting time consumes the original delivery deadline/);
+  assert.match(h.input("Known readiness diagnostics").textContent, /global: busy/);
+  await h.click("Queue request");
+  assert.equal(h.calls.filter(c => c.path === "/operations/start").length, 1);
+  assert.match(h.all().find(n => n.role === "status").textContent, /Queued/);
+  assert.equal(h.button("Start now").disabled, true);
+});
+
+test("full, absent and inconsistent queue metadata cannot turn busy into admission permission", async () => {
+  const invalid = [undefined, null, queueView({ waiting: 3, admitted: 4, has_capacity: false }),
+    queueView({ waiting: 4, admitted: 4, has_capacity: false }), queueView({ has_capacity: false }),
+    queueView({ has_capacity: "true" }), queueView({ capacity: 5 }), queueView({ waiting: 3, admitted: 2 }),
+    queueView({ waiting: -1 }), queueView({ deadline_includes_wait: false })];
+  for (const queue of invalid) {
+    const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ?
+      busyReadiness(new URL("http://wc" + call.path).searchParams.get("zone_id"), { queue }) : null });
+    h.select(); await flush();
+    assert.equal(h.button("Start now").disabled, true);
+    h.button("Start now").listeners.click(); await flush();
+    assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  }
+});
+
+test("queue capacity does not bypass other global or selected-zone inhibitors", async () => {
+  for (const reason of [{ code: "run_revoked", scope: "global" }, { code: "budget_not_ready", scope: "global" },
+    { code: "zone_disarmed", scope: "zone" }, { code: "busy", scope: "zone" }]) {
+    const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ? busyReadiness(
+      new URL("http://wc" + call.path).searchParams.get("zone_id"), {
+        reasons: [{ code: "busy", scope: "global" }, reason] }) : null });
+    h.select(); await flush();
+    assert.equal(h.button("Queue request").disabled, true);
+    h.button("Queue request").listeners.click(); await flush();
+    assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  }
+});
+
+test("queue fullness is definitive only for a first unambiguous refusal, never a lost-response retry", async () => {
+  for (const ambiguous of [false, true]) {
+    const storage = ambiguous ? new Map([[key, JSON.stringify(retainedIntent({ transport_version: 1,
+      ambiguous: true, in_flight: false, rejected: false }))]]) : new Map();
+    const h = await harness({ storage, handler: call => call.path === "/operations/start" ?
+      { httpStatus: 409, error: "queue_full", ready: true, durable: true } : null });
+    h.select(); await flush(); await h.click(ambiguous ? "Retry retained START" : "Start now");
+    const saved = JSON.parse(storage.get(key));
+    assert.equal(saved.rejected, !ambiguous); assert.equal(saved.ambiguous, ambiguous);
+  }
+});
+
+test("expired queued results show their recorded cause without an automatic new request", async () => {
+  for (const [rejection, text] of [[11, /Original deadline expired/], [5, /Eligibility window closed/]]) {
+    const h = await harness({ handler: call => call.path.startsWith("/operations?id=") ? operation({
+      id: "19", phase: 10, outcome: 2, rejection, common_meter_ul: "0", uncertain_ul: "0" }) : null });
+    h.input("Selected operation ID").value = "19"; await h.click("Read operation");
+    assert.match(h.all().find(n => n.role === "status").textContent, text);
+    assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  }
+});
+
 test("global clock-invalid trigger diagnostics do not disable manual monotonic watering", async () => {
   const h = await harness({ handler: call => call.path.startsWith("/control/readiness") ? readinessView(
     new URL("http://wc" + call.path).searchParams.get("zone_id"), { clock_valid: false, global_ready: false,
@@ -621,6 +693,342 @@ const setPolicyField = (h, name, value) => {
 const previewView = (patch = {}) => ({ zone_id: "1", revision: "7", effective_revision: "7", policy: 1,
   eligibility_only: true, permission: false, reason: "occurrence_available",
   occurrence_utc_epoch_s: "1794809700", window_close_utc_epoch_s: "1794813300", ...patch });
+
+const inspectionLabel = (h, key) => vm.runInContext('t("' + key + '")', h.context);
+const inspectClick = (h, key) => h.click(inspectionLabel(h, key));
+const inspectionText = (h, key) => h.input(inspectionLabel(h, key)).textContent;
+const emptyMoisture = { dose_ul: "0", daily_cap_ul: "0", campaign_cap_ul: "0", dry_threshold_permille: 0,
+  wet_threshold_permille: 0, soak_minutes: 0, max_sample_age_us: "0", sensor_warmup_us: "0", max_campaign_doses: 0 };
+const emptyRecurrence = { kind: 0, weekday_mask: 0, n_days: 0, day_of_month: 0, anchor_epoch: "0",
+  hour: 0, minute: 0, window_minutes: 0 };
+const inspectionZone = (patch = {}) => ({ ...zone, moisture: { ...emptyMoisture }, ...patch });
+const validationView = (patch = {}) => ({ revision: "7", valid: true, field: "zone", reason: "valid",
+  permission: false, reservation: false, normalized_candidate: inspectionZone(), effective_dose_ul: "200000", ...patch });
+const explanationView = (patch = {}) => ({ zone_id: "1", revision: "7", effective_revision: "7", zone: inspectionZone(),
+  recurrence_role: "configured_schedule", plant_multiplier: 4, effective_dose_ul: "200000", permission: false,
+  classifications: { identity: "stored", binding: "stored", policy: "stored", recurrence: "stored", dose: "stored",
+    effective_dose: "derived", moisture_dose: "inactive", runtime: "stored", ceiling: "stored", soil_binding: "inactive",
+    presence_history: "unsupported" }, ...patch });
+
+test("inspection controls and notices use the actual English dictionary rather than fallback keys", async () => {
+  const h = await harness();
+  for (const key of ["watering_validate_draft", "watering_validation_notice", "watering_validation_valid",
+    "watering_validation_invalid", "watering_validation_local", "watering_inspection_unavailable",
+    "watering_explain_saved", "watering_explanation_notice", "watering_inspection_pending"]) {
+    assert.notEqual(inspectionLabel(h, key), key, "missing translation: " + key);
+  }
+  assert.ok(h.button("Validate draft")); assert.ok(h.button("Explain saved zone"));
+});
+
+test("valid draft inspection is pure, exact and never rewrites draft or grants permission", async () => {
+  const wide = "9007199254740993", effective = "36028797018963972";
+  const h = await harness({ handler: call => call.path === "/config/owner/validate" ? validationView({
+    normalized_candidate: inspectionZone({ dose_ul: wide, volume_limit_ul: effective }), effective_dose_ul: effective }) : null });
+  h.select(); await h.click("Load selected zone for editing");
+  setPolicyField(h, "dose_ul", wide); setPolicyField(h, "volume_limit_ul", effective);
+  await inspectClick(h, "watering_validate_draft");
+  assert.match(inspectionText(h, "watering_validate_draft"), new RegExp(effective));
+  assert.match(inspectionText(h, "watering_validate_draft"), /not permission|watering_validation_valid/);
+  assert.equal(policyField(h, "dose_ul").value, wide);
+  assert.equal(h.calls.filter(c => c.body).length, 1);
+  assert.equal(h.calls.some(c => /\/zones$|\/control\/arm|\/operations\/start|\/preview/.test(c.path)), false);
+  await h.click("Save zone at loaded revision");
+  assert.deepEqual(h.calls.find(c => c.path === "/config/owner/validate").body,
+    h.calls.find(c => c.path === "/config/owner/zones").body);
+});
+
+for (const [field, reason, policy] of [["zone", "invalid_identity_or_shape", "0"],
+  ["dose_ul", "scaled_dose_overflow", "1"], ["moisture", "invalid_moisture_limits", "2"],
+  ["soil_serial", "soil_binding_required", "2"], ["binding", "commissioning_projection_or_budget", "0"]]) {
+  test("server draft rejection " + reason + " is distinct from transport errors and preserves values", async () => {
+    const h = await harness({ handler: call => call.path === "/config/owner/validate" ? validationView({ valid: false,
+      field, reason, normalized_candidate: null, effective_dose_ul: null }) : null });
+    h.select(); await h.click("Load selected zone for editing"); setPolicyField(h, "policy", policy);
+    if (policy === "2") for (const [name, value] of Object.entries(moisture)) setPolicyField(h, name, String(value));
+    if (reason === "scaled_dose_overflow") setPolicyField(h, "dose_ul", "18446744073709551614");
+    await inspectClick(h, "watering_validate_draft");
+    assert.match(inspectionText(h, "watering_validate_draft"), new RegExp(field + ": " + reason));
+    assert.equal(policyField(h, "policy").value, policy);
+    assert.equal(h.calls.filter(c => c.body).length, 1);
+    assert.equal(h.storage.has(key), false);
+  });
+}
+
+test("new OFF draft validates without allocating its returned normalized ID into the draft", async () => {
+  const h = await harness({ handler: call => call.path === "/config/owner/validate" ? validationView({ effective_dose_ul: "0",
+    normalized_candidate: inspectionZone({ id: "2", pc_serial: 1, plant_count: 1, policy: 0, basis: 0,
+      dose_ul: "0", volume_limit_ul: "0", max_runtime_us: "0", recurrence: emptyRecurrence }) }) : null });
+  await h.click("New OFF zone template (enter commissioned device bindings)");
+  await inspectClick(h, "watering_validate_draft");
+  assert.match(inspectionText(h, "watering_validate_draft"), /not permission|watering_validation_valid/);
+  assert.equal(policyField(h, "id").value, "0");
+  assert.equal(h.calls.find(c => c.path === "/config/owner/validate").body.zone.id, "0");
+});
+
+for (const change of ["edit", "silent-edit", "import", "new", "selection", "revision", "remount", "dispose"]) {
+  test("pending validation cannot label a newer draft valid after " + change, async () => {
+    let release, signal, revision = "7";
+    const pending = new Promise(resolve => { release = resolve; });
+    const h = await harness({ handler: async (call, storage, options) => {
+      if (call.path === "/config/owner") return { available: true, ready: true, revision };
+      if (call.path.startsWith("/config/owner/zones?")) return { revision, zones: [zone, { ...zone, id: "2" }], next_offset: null };
+      if (call.path === "/config/owner/validate") { signal = options.signal; await pending; return validationView(); }
+    } });
+    h.select(); await h.click("Load selected zone for editing");
+    const oldOutput = h.input(inspectionLabel(h, "watering_validate_draft"));
+    await inspectClick(h, "watering_validate_draft");
+    if (change === "edit") setPolicyField(h, "dose_ul", "12345");
+    if (change === "silent-edit") policyField(h, "dose_ul").value = "12345";
+    if (change === "import") {
+      const json = h.input("Owner zone JSON editor (IDs and volumes are decimal strings)");
+      json.value = JSON.stringify({ ...zone, dose_ul: "12345" });
+      await h.click("Import JSON into structured draft");
+    }
+    if (change === "new") await h.click("New OFF zone template (enter commissioned device bindings)");
+    if (change === "selection") { const input = h.input("Commissioned zone"); input.value = "2"; input.listeners.change(); }
+    if (change === "revision") { revision = "8"; await h.click("Refresh owner configuration"); }
+    if (change === "remount") { await vm.runInContext("loadWatering()", h.context); await flush(); }
+    if (change === "dispose") { await vm.runInContext("leaveWatering()", h.context); await flush(); }
+    if (change !== "silent-edit") assert.equal(signal.aborted, true);
+    const text = oldOutput.textContent;
+    release(); await flush();
+    assert.equal(oldOutput.textContent, text);
+    assert.doesNotMatch(inspectionText(h, "watering_validate_draft"), /effective_dose_ul: 200000/);
+  });
+}
+
+test("saved explanation is explicit, decimal-exact and distinct from unsaved structured draft", async () => {
+  const wide = "9007199254740993";
+  const h = await harness({ handler: call => call.path.startsWith("/config/owner/explain?") ? explanationView({
+    effective_dose_ul: wide, zone: inspectionZone({ dose_ul: wide, max_runtime_us: wide, volume_limit_ul: wide }) }) : null });
+  h.select(); await h.click("Load selected zone for editing"); setPolicyField(h, "dose_ul", "12345");
+  await inspectClick(h, "watering_explain_saved");
+  const text = inspectionText(h, "watering_explain_saved");
+  assert.match(text, new RegExp(wide)); assert.match(text, /presence_history: unsupported/);
+  assert.match(text, /recurrence_role: configured_schedule/); assert.match(text, /plant_multiplier: 4/);
+  assert.match(text, /effective_dose: derived/); assert.match(text, /soil_binding: inactive/);
+  assert.equal(policyField(h, "dose_ul").value, "12345");
+  assert.equal(h.calls.some(c => c.body), false);
+  assert.ok(h.calls.some(c => c.path === "/config/owner/explain?zone_id=1&expected_revision=7"));
+});
+
+for (const policy of [0, 2]) {
+  test("saved policy " + policy + " explanation shows bounded current classifications only", async () => {
+    const active = policy !== 0, isMoisture = policy === 2;
+    const result = explanationView({ zone: inspectionZone({ policy,
+      ...(!active ? { dose_ul: "0", volume_limit_ul: "0", max_runtime_us: "0", recurrence: emptyRecurrence } : {}),
+      moisture: isMoisture ? { ...moisture, dose_ul: "200000" } : { ...emptyMoisture } }),
+      recurrence_role: isMoisture ? "moisture_eligibility_only" : "inactive",
+      effective_dose_ul: active ? "200000" : "0",
+      classifications: { identity: "stored", binding: "stored", policy: "stored", recurrence: active ? "stored" : "inactive",
+        dose: active ? "stored" : "inactive", effective_dose: active ? "derived" : "inactive",
+        moisture_dose: isMoisture ? "derived" : "inactive", runtime: active ? "stored" : "inactive",
+        ceiling: active ? "stored" : "inactive", soil_binding: isMoisture ? "stored" : "inactive", presence_history: "unsupported" } });
+    const h = await harness({ handler: call => call.path.startsWith("/config/owner/explain?") ? result : null });
+    h.select(); await inspectClick(h, "watering_explain_saved");
+    const text = inspectionText(h, "watering_explain_saved");
+    assert.match(text, new RegExp("recurrence_role: " + result.recurrence_role));
+    assert.match(text, new RegExp("moisture_dose: " + result.classifications.moisture_dose));
+    assert.match(text, /presence_history: unsupported/);
+    assert.doesNotMatch(text, /historically inherited|originally omitted|historically explicit/);
+    assert.equal(h.calls.some(c => c.body), false);
+  });
+}
+
+test("completed validation is invalidated on field edit even if the draft later returns to its old values", async () => {
+  const h = await harness({ handler: call => call.path === "/config/owner/validate" ? validationView() : null });
+  h.select(); await h.click("Load selected zone for editing"); await inspectClick(h, "watering_validate_draft");
+  assert.match(inspectionText(h, "watering_validate_draft"), /effective_dose_ul: 200000/);
+  setPolicyField(h, "dose_ul", "12345"); setPolicyField(h, "dose_ul", zone.dose_ul);
+  assert.doesNotMatch(inspectionText(h, "watering_validate_draft"), /effective_dose_ul: 200000/);
+  assert.equal(h.calls.filter(c => c.path === "/config/owner/validate").length, 1);
+});
+
+for (const kind of ["validation", "explanation"]) {
+  test("newer explicit " + kind + " request cancels old response and cannot be overwritten by its error", async () => {
+    let release, signal, count = 0;
+    const delayed = new Promise(resolve => { release = resolve; });
+    const h = await harness({ handler: async (call, storage, options) => {
+      if (call.path === "/config/owner/validate" || call.path.startsWith("/config/owner/explain?")) {
+        if (++count === 1) { signal = options.signal; await delayed; return { httpStatus: 503, error: "old_failure" }; }
+        return kind === "validation" ? validationView() : explanationView();
+      }
+    } });
+    const key = kind === "validation" ? "watering_validate_draft" : "watering_explain_saved";
+    h.select(); await h.click("Load selected zone for editing");
+    await inspectClick(h, key); await inspectClick(h, key); assert.equal(signal.aborted, true);
+    const text = inspectionText(h, key); assert.match(text, /effective_dose_ul: 200000/);
+    release(); await flush(); assert.equal(inspectionText(h, key), text);
+  });
+}
+
+for (const status of [404, 409, 503]) {
+  test("saved explanation HTTP " + status + " remains unavailable without altering the draft", async () => {
+    const h = await harness({ handler: call => call.path.startsWith("/config/owner/explain?") ?
+      { httpStatus: status, error: "not_ready" } : null });
+    h.select(); await h.click("Load selected zone for editing"); setPolicyField(h, "dose_ul", "12345");
+    await inspectClick(h, "watering_explain_saved");
+    assert.match(inspectionText(h, "watering_explain_saved"), /unknown|watering_inspection_unavailable/);
+    assert.equal(policyField(h, "dose_ul").value, "12345"); assert.equal(h.calls.some(c => c.body), false);
+  });
+}
+
+test("inspection deadline also bounds a stalled response body and cleanup cancels both independent inspections", async () => {
+  const signals = [];
+  const h = await harness({ handler: (call, storage, options) => {
+    if (call.path === "/config/owner/validate" || call.path.startsWith("/config/owner/explain?")) {
+      signals.push(options.signal);
+      return new Response(new ReadableStream({ start(controller) {
+        options.signal.addEventListener("abort", () => controller.error(new Error("aborted")), { once: true });
+      } }));
+    }
+  } });
+  h.select(); await h.click("Load selected zone for editing");
+  await inspectClick(h, "watering_validate_draft"); await inspectClick(h, "watering_explain_saved");
+  assert.equal(signals.length, 2); await h.advance(3000);
+  assert.ok(signals.every(signal => signal.aborted));
+  for (const key of ["watering_validate_draft", "watering_explain_saved"]) {
+    assert.match(inspectionText(h, key), /unknown|watering_inspection_unavailable/);
+  }
+  await inspectClick(h, "watering_validate_draft"); await inspectClick(h, "watering_explain_saved");
+  await vm.runInContext("leaveWatering()", h.context); await flush();
+  assert.ok(signals.every(signal => signal.aborted));
+  assert.equal(h.timers.some(timer => timer.active), false);
+});
+
+test("route exit invalidates an initial owner load before it can remount or start background reads", async () => {
+  let release, delayed = false;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = await harness({ handler: async call => {
+    if (delayed && call.path === "/config/owner") { await pending; return { available: true, ready: true, revision: "8" }; }
+  } });
+  delayed = true;
+  const loading = vm.runInContext("loadWatering()", h.context); await flush();
+  const calls = h.calls.length;
+  await vm.runInContext("leaveWatering()", h.context);
+  release(); await loading; await flush();
+  assert.equal(h.calls.length, calls);
+  assert.equal(h.all().some(node => node.tag === "button"), false);
+  assert.equal(h.timers.some(timer => timer.active), false);
+});
+
+for (const change of ["selection", "revision", "remount", "dispose"]) {
+  test("late saved explanation is discarded after " + change, async () => {
+    let release, signal, revision = "7";
+    const pending = new Promise(resolve => { release = resolve; });
+    const h = await harness({ handler: async (call, storage, options) => {
+      if (call.path === "/config/owner") return { available: true, ready: true, revision };
+      if (call.path.startsWith("/config/owner/zones?")) return { revision, zones: [zone], next_offset: null };
+      if (call.path.startsWith("/config/owner/explain?")) { signal = options.signal; await pending; return explanationView(); }
+    } });
+    h.select(); await inspectClick(h, "watering_explain_saved");
+    const output = h.input(inspectionLabel(h, "watering_explain_saved"));
+    if (change === "selection") { const input = h.input("Commissioned zone"); input.value = ""; input.listeners.change(); }
+    if (change === "revision") { revision = "8"; await h.click("Refresh owner configuration"); }
+    if (change === "remount") await vm.runInContext("loadWatering()", h.context);
+    if (change === "dispose") await vm.runInContext("leaveWatering()", h.context);
+    await flush(); assert.equal(signal.aborted, true);
+    const text = output.textContent; release(); await flush(); assert.equal(output.textContent, text);
+    assert.doesNotMatch(inspectionText(h, "watering_explain_saved"), /effective_dose_ul: 200000/);
+  });
+}
+
+for (const [kind, patches] of [["validation", [{ permission: true }, { reservation: true }, { revision: "8" },
+  { valid: false, reason: "invented", field: "zone", normalized_candidate: null, effective_dose_ul: null },
+  { effective_dose_ul: 9007199254740992 }, { normalized_candidate: inspectionZone({ id: "2" }) },
+  { normalized_candidate: inspectionZone({ max_runtime_us: 9007199254740992 }) }]],
+  ["explanation", [{ permission: true }, { zone_id: "2" }, { revision: "8" }, { effective_revision: "8" },
+    { effective_dose_ul: 9007199254740992 }, { recurrence_role: "future_role" },
+    { classifications: { ...explanationView().classifications, presence_history: "inherited" } },
+    { classifications: { ...explanationView().classifications, binding: "derived" } },
+    { classifications: {} }, { zone: inspectionZone({ dose_ul: 9007199254740992 }) }]]]) {
+  for (const patch of patches) test(kind + " malformed inspection remains unknown: " + JSON.stringify(patch), async () => {
+    const h = await harness({ handler: call => call.path === "/config/owner/validate" ? validationView(patch) :
+      call.path.startsWith("/config/owner/explain?") ? explanationView(patch) : null });
+    h.select(); await h.click("Load selected zone for editing");
+    const key = kind === "validation" ? "watering_validate_draft" : "watering_explain_saved";
+    await inspectClick(h, key);
+    assert.match(inspectionText(h, key), /unknown|watering_inspection_unavailable/);
+    assert.equal(policyField(h, "dose_ul").value, zone.dose_ul);
+    assert.equal(h.calls.some(c => /\/zones$|\/control\/arm|\/operations\/start/.test(c.path)), false);
+  });
+}
+
+test("inspection is explicit and local draft validation shares the save serializer", async () => {
+  const h = await harness();
+  assert.equal(h.calls.some(c => /\/validate|\/explain/.test(c.path)), false);
+  h.select(); await h.click("Load selected zone for editing");
+  setPolicyField(h, "dose_ul", "01");
+  await inspectClick(h, "watering_validate_draft");
+  assert.equal(h.calls.some(c => c.body), false);
+  assert.equal(policyField(h, "dose_ul").value, "01");
+  assert.match(inspectionText(h, "watering_validate_draft"), /canonical nonnegative integer/);
+  setPolicyField(h, "policy", "2"); setPolicyField(h, "dose_ul", "50000");
+  setPolicyField(h, "dry_threshold_permille", "500"); setPolicyField(h, "wet_threshold_permille", "500");
+  await inspectClick(h, "watering_validate_draft");
+  assert.equal(h.calls.some(c => c.body), false);
+  assert.match(inspectionText(h, "watering_validate_draft"), /Wet threshold/);
+});
+
+for (const failure of [400, 409, 503, "network"]) {
+  test("draft inspection failure " + failure + " preserves exact draft and CAS for save", async () => {
+    let revision = "7";
+    const h = await harness({ handler: call => {
+      if (call.path === "/config/owner") return { available: true, ready: true, revision };
+      if (call.path.startsWith("/config/owner/zones?")) return { revision, zones: [zone], next_offset: null };
+      if (call.path === "/config/owner/validate") {
+        if (failure === "network") throw new Error("network lost");
+        return { httpStatus: failure, error: "inspection_failed" };
+      }
+    } });
+    h.select(); await h.click("Load selected zone for editing");
+    setPolicyField(h, "dose_ul", "9007199254740993");
+    await inspectClick(h, "watering_validate_draft");
+    assert.match(inspectionText(h, "watering_validate_draft"), /unknown|watering_inspection_unavailable/);
+    assert.equal(policyField(h, "dose_ul").value, "9007199254740993");
+    revision = "8"; await h.click("Refresh owner configuration");
+    await h.click("Save zone at loaded revision");
+    const validated = h.calls.find(c => c.path === "/config/owner/validate");
+    const saved = h.calls.find(c => c.path === "/config/owner/zones");
+    assert.deepEqual(validated.body, saved.body);
+    assert.equal(saved.body.expected_revision, "7");
+    assert.equal(h.calls.some(c => /\/control\/arm|\/operations\/start|\/preview/.test(c.path)), false);
+    assert.equal(h.storage.has(key), false);
+  });
+}
+
+for (const kind of ["validation", "explanation"]) {
+  test(kind + " deadline bounds fetch and body reads with no automatic retry", async () => {
+    let signal;
+    const h = await harness({ handler: (call, storage, options) => {
+      if (call.path === "/config/owner/validate" || call.path.startsWith("/config/owner/explain?")) {
+        signal = options.signal;
+        return new Promise(() => {});
+      }
+    } });
+    h.select(); await h.click("Load selected zone for editing");
+    const key = kind === "validation" ? "watering_validate_draft" : "watering_explain_saved";
+    await inspectClick(h, key); assert.ok(signal); assert.equal(signal.aborted, false);
+    await h.advance(3000); assert.equal(signal.aborted, true);
+    assert.match(inspectionText(h, key), /unknown|watering_inspection_unavailable/);
+    await h.advance(5000);
+    assert.equal(h.calls.filter(c => /\/validate|\/explain/.test(c.path)).length, 1);
+    await vm.runInContext("wateringDispose()", h.context); await flush();
+    assert.equal(h.timers.some(timer => timer.active), false);
+  });
+}
+
+test("inspection rejects oversized and malformed JSON response streams", async () => {
+  for (const text of ["x".repeat(6145), "{"]) {
+    const h = await harness({ handler: call => call.path === "/config/owner/validate" ? new Response(text) : null });
+    h.select(); await h.click("Load selected zone for editing");
+    await inspectClick(h, "watering_validate_draft");
+    // Real ReadableStream reads need an event-loop turn beyond the DOM harness microtasks.
+    await new Promise(resolve => setImmediate(resolve)); await flush();
+    assert.match(inspectionText(h, "watering_validate_draft"), /unknown|watering_inspection_unavailable/);
+    assert.equal(policyField(h, "dose_ul").value, zone.dose_ul);
+  }
+});
 
 for (const policy of [0, 1, 2]) for (const kind of [0, 1, 2, 3, 4]) {
   test("structured exact roundtrip policy=" + policy + " recurrence=" + kind, async () => {
@@ -997,6 +1405,18 @@ test("real server: explicit arm, retained retry/reload, selected STOP, global AB
     assert.match(historyText, new RegExp(id));
     assert.equal(reloaded.calls.some(c => c.path.startsWith("/operations/history?offset=0")), true);
     assert.equal(reloaded.calls.some(c => c.path.startsWith("/history/usage")), false);
+    const mutations = reloaded.calls.filter(c => c.body).length;
+    await reloaded.button("Prepare recent JSON").listeners.click();
+    const download = reloaded.all().find(n => n.tag === "a" && n.hidden === false);
+    assert.ok(download, "complete real owner snapshot must offer a download");
+    const exported = await (await fetch(download.href)).json();
+    assert.equal(exported.source, "owner"); assert.equal(exported.complete_history, false);
+    assert.equal(exported.authority, aborted.result.authority || result.authority);
+    assert.ok(exported.entries.some(entry => entry.id === id));
+    assert.equal(exported.exported_count, exported.entries.length);
+    assert.equal(exported.time_basis, "per_operation_monotonic_us_not_utc");
+    assert.equal(reloaded.calls.filter(c => c.body).length, mutations);
+    vm.runInContext("leaveHistory()", reloaded.context);
   } finally {
     for (const ui of liveViews) vm.runInContext("wateringDispose()", ui.context);
     server.kill("SIGTERM");

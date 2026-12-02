@@ -2710,6 +2710,11 @@ static void test_deadline_permit_invalid_and_expired_instants_never_start_pc(voi
             }
             const auto cmd = w.step(now, fb);
             TEST_ASSERT_NOT_EQUAL((int)WcCmdKind::PcStart, (int)cmd.kind);
+            if (stage == 0 && now >= 10000000 && now != IRR_TIME_NEVER) {
+                TEST_ASSERT_FALSE(w.hasQueuedWork());
+                TEST_ASSERT_FALSE(w.active());
+                continue;
+            }
             TEST_ASSERT_EQUAL_INT64(0, w.current().pc_permit_us);
             TEST_ASSERT_EQUAL_INT64(10000000, w.current().deadline);
         }
@@ -3078,9 +3083,266 @@ static void test_unrelated_pc_session_does_not_rebind_active_observer(void)
     TEST_ASSERT_EQUAL_UINT64(1, certificate.session.generation);
 }
 
+struct QueueExpiryFixture {
+    irr_operation_store_t store;
+    CommissioningCoordinator c;
+    DeviceSupervisor s{c};
+    WateringCoordinator w{c, s};
+    Feedback fb;
+
+    void init()
+    {
+        reset_operation_media();
+        recover_operation_store(store);
+        TEST_ASSERT_TRUE(w.configureFlowObservation(1, 10000000, true));
+        TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+        commission(c, 1, 2);
+        s.noteLink(1, true, 0); s.noteLink(2, true, 0);
+    }
+    DeliveryRequest queued(irr_time_us deadline = 100000000)
+    {
+        return request(0, 1, 2, 1000, deadline, 3000000);
+    }
+    void start()
+    {
+        TEST_ASSERT_TRUE(w.enqueue(queued(), 0));
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)w.step(0, fb).kind);
+        fb.vc_open_ack = true;
+        (void)w.step(1, fb);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStart, (int)w.step(2, fb).kind);
+    }
+    void stop(irr_time_us now)
+    {
+        TEST_ASSERT_TRUE(w.stopOperation(w.current().operation_id, now));
+        fb.pc_terminal = false; fb.vc_closed_ack = false;
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)w.step(now, fb).kind);
+        fb.pc_terminal = true; fb.pc_dose_validity = IRR_VALIDITY_VALID;
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcClose, (int)w.step(now + 1, fb).kind);
+        fb.vc_closed_ack = true;
+        finish_quiet(w, fb, now + 2);
+        TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Idle, (int)w.phase());
+        fb = Feedback{};
+    }
+};
+
+static void assert_queue_terminal(irr_operation_store_t &store, irr_operation_id_t id,
+                                  irr_operation_rejection_t reason, irr_time_us finished)
+{
+    irr_operation_store_entry_t entry{};
+    TEST_ASSERT_TRUE(irr_operation_store_get(&store, id, &entry));
+    TEST_ASSERT_TRUE(entry.terminal_committed);
+    TEST_ASSERT_FALSE(entry.dispatch_intent);
+    TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_CANCELLED, entry.view.outcome);
+    TEST_ASSERT_EQUAL_INT(reason, entry.view.rejection);
+    TEST_ASSERT_EQUAL_UINT64(0, entry.view.common_meter_ul);
+    TEST_ASSERT_EQUAL_UINT64(0, entry.view.estimated_destination_ul);
+    TEST_ASSERT_EQUAL_UINT64(0, entry.view.uncertain_ul);
+    TEST_ASSERT_EQUAL_INT64(finished, entry.view.finished_us);
+}
+
+static void test_waiting_expiry_exact_boundary_behind_active_and_fifo(void)
+{
+    QueueExpiryFixture f; f.init(); f.start();
+    TEST_ASSERT_TRUE(f.w.enqueue(f.queued(), 3));                    // id 2 survives
+    TEST_ASSERT_TRUE(f.w.enqueue(f.queued(10000000), 3));            // id 3 expires
+    TEST_ASSERT_TRUE(f.w.enqueue(f.queued(), 3));                    // id 4 survives
+    TEST_ASSERT_EQUAL_UINT32(3, f.w.pendingCount());
+    TEST_ASSERT_EQUAL_UINT32(4, f.w.queueCapacity());
+    (void)f.w.step(9999999, f.fb);
+    TEST_ASSERT_EQUAL_UINT32(3, f.w.pendingCount());
+    (void)f.w.step(10000000, f.fb);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Delivering, (int)f.w.phase());
+    TEST_ASSERT_EQUAL_UINT64(1, f.w.current().operation_id);
+    TEST_ASSERT_EQUAL_UINT32(2, f.w.pendingCount());
+    assert_queue_terminal(f.store, 3, IRR_OP_REJECT_EXPIRED, 10000000);
+    TEST_ASSERT_TRUE(f.w.enqueue(f.queued(10000001), 10000000)); // new tail, id 5
+    const uint32_t count = f.store.journal.count;
+    for (int i = 0; i < 3; ++i) (void)f.w.step(10000000, f.fb);
+    TEST_ASSERT_EQUAL_UINT32(count, f.store.journal.count);
+    (void)f.w.step(10000001, f.fb);
+    assert_queue_terminal(f.store, 5, IRR_OP_REJECT_EXPIRED, 10000001);
+    f.stop(10000001);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)f.w.step(10000005, f.fb).kind);
+    TEST_ASSERT_EQUAL_UINT64(2, f.w.current().operation_id);
+    f.fb.vc_open_ack = true;
+    (void)f.w.step(10000006, f.fb);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStart, (int)f.w.step(10000007, f.fb).kind);
+    f.stop(10000008);
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)f.w.step(10000012, f.fb).kind);
+    TEST_ASSERT_EQUAL_UINT64(4, f.w.current().operation_id);
+}
+
+static void test_waiting_expiry_idle_replay_and_keyed_retry(void)
+{
+    QueueExpiryFixture f; f.init();
+    auto r = f.queued(10000000);
+    r.client_key.bytes[0] = 7;
+    TEST_ASSERT_TRUE(f.w.enqueue(r, 0));
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)f.w.step(10000000, {}).kind);
+    TEST_ASSERT_FALSE(f.w.active());
+    assert_queue_terminal(f.store, 1, IRR_OP_REJECT_EXPIRED, 10000000);
+    const auto count = f.store.journal.count;
+    irr_operation_store_t cold;
+    recover_operation_store(cold);
+    assert_queue_terminal(cold, 1, IRR_OP_REJECT_EXPIRED, 10000000);
+    irr_operation_store_entry_t retained{};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_find_key(&cold, &r.client_key, &retained));
+    TEST_ASSERT_EQUAL_UINT64(1, retained.view.id);
+    TEST_ASSERT_EQUAL_INT(IRR_OP_REJECT_EXPIRED, retained.view.rejection);
+    irr_operation_admission_t retry{};
+    retry.request = retained.request;
+    retry.binding = retained.binding;
+    irr_operation_id_t duplicate_id = IRR_OPERATION_ID_NONE;
+    irr_operation_view_t duplicate{};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_DUPLICATE,
+        irr_operation_store_admit(&cold, &retry, 10000001, &duplicate_id, &duplicate));
+    TEST_ASSERT_EQUAL_UINT64(1, duplicate_id);
+    TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_CANCELLED, duplicate.outcome);
+    TEST_ASSERT_EQUAL_INT(IRR_OP_REJECT_EXPIRED, duplicate.rejection);
+    TEST_ASSERT_EQUAL_INT64(10000000, duplicate.finished_us);
+    // A retry never allocates or republishes the expired operation.
+    irr_operation_id_t admitted = 99;
+    TEST_ASSERT_FALSE(f.w.enqueue(r, 10000001, &admitted));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_ID_NONE, admitted);
+    for (int i = 0; i < 3; ++i) (void)f.w.step(10000001, {});
+    TEST_ASSERT_EQUAL_UINT32(count, f.store.journal.count);
+    TEST_ASSERT_EQUAL_UINT64(2, f.store.next_id);
+}
+
+static void test_waiting_closed_civil_window_preserves_reason(void)
+{
+    QueueExpiryFixture f; f.init(); f.start();
+    auto r = f.queued(200000000);
+    r.civil_open_epoch_s = 100; r.civil_close_epoch_s = 1000;
+    TEST_ASSERT_TRUE(f.w.enqueue(r, 3));
+    // Missing or not-yet-open calendar evidence is not a definitively closed window.
+    (void)f.w.step(4, f.fb);
+    (void)f.w.step(5, f.fb, 99);
+    (void)f.w.step(6, f.fb, 999);
+    TEST_ASSERT_EQUAL_UINT32(1, f.w.pendingCount());
+    (void)f.w.step(7, f.fb, 1000);
+    TEST_ASSERT_EQUAL_UINT32(0, f.w.pendingCount());
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Delivering, (int)f.w.phase());
+    assert_queue_terminal(f.store, 2, IRR_OP_REJECT_WINDOW, 7);
+    irr_operation_store_t cold;
+    irr_operation_store_init(&cold, &g_op_media, 0u, OP_REGION);
+    TEST_ASSERT_EQUAL_UINT32(1, irr_operation_store_recover(&cold)); // active dispatch interrupted
+    assert_queue_terminal(cold, 2, IRR_OP_REJECT_WINDOW, 7);
+}
+
+static void test_waiting_expiry_storage_failures_stop_active_and_fence(void)
+{
+    for (int failure = 0; failure < 3; ++failure) {
+        QueueExpiryFixture f; f.init(); f.start();
+        TEST_ASSERT_TRUE(f.w.enqueue(f.queued(10000000), 3));
+        TEST_ASSERT_TRUE(f.w.enqueue(f.queued(), 3));
+        if (failure == 0) g_op_media.fault.fail_write_off = f.store.journal.head;
+        if (failure == 1) g_op_media.fault.fail_sync = true;
+        if (failure == 2) g_op_media.fault.fail_read_off = f.store.journal.head;
+        const auto cmd = f.w.step(10000000, f.fb);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)cmd.kind);
+        TEST_ASSERT_EQUAL_UINT64(1, cmd.operation_id);
+        TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Aborting, (int)f.w.phase());
+        TEST_ASSERT_FALSE(f.store.ready);
+        TEST_ASSERT_FALSE(f.w.enqueue(f.queued(), 10000000));
+        irr_fault_reset(&g_op_media.fault);
+        f.fb.pc_terminal = true;
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcClose, (int)f.w.step(10000001, f.fb).kind);
+        f.fb.vc_closed_ack = true;
+        for (int i = 0; i < 8; ++i) {
+            const auto next = f.w.step(10000002 + i, f.fb);
+            TEST_ASSERT_NOT_EQUAL((int)WcCmdKind::PcStart, (int)next.kind);
+            TEST_ASSERT_NOT_EQUAL((int)WcCmdKind::VcOpen, (int)next.kind);
+        }
+        irr_operation_store_t cold;
+        irr_operation_store_init(&cold, &g_op_media, 0u, OP_REGION);
+        (void)irr_operation_store_recover(&cold);
+        irr_operation_store_entry_t waiting{};
+        TEST_ASSERT_TRUE(irr_operation_store_get(&cold, 2, &waiting));
+        TEST_ASSERT_FALSE(waiting.dispatch_intent);
+        TEST_ASSERT_TRUE(waiting.terminal_committed ||
+            waiting.recovery == IRR_OPERATION_STORE_RECOVERY_CANCELLED_BEFORE_DISPATCH);
+    }
+}
+
+static void test_waiting_expiry_releases_budget_once_and_replays_zero_charge(void)
+{
+    reset_operation_media();
+    const irr_operation_store_identity_t identity = {{1}};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_provision_empty(&g_op_media, 0, OP_REGION, &identity));
+    static irr_operation_budget_t workspace, cold_workspace;
+    irr_operation_store_t store;
+    irr_operation_store_init(&store, &g_op_media, 0, OP_REGION);
+    TEST_ASSERT_TRUE(irr_operation_store_require_identity(&store, &identity));
+    TEST_ASSERT_TRUE(irr_operation_store_set_budget_workspace(&store, &workspace));
+    TEST_ASSERT_EQUAL_UINT32(0, irr_operation_store_recover(&store));
+    TEST_ASSERT_TRUE(store.ready);
+    irr_operation_budget_profile_t profile{};
+    profile.id = 1; profile.capacity_ul = 100000; profile.reserve_ul = 1000;
+    profile.count = 1; profile.zones[0].zone_id = 42;
+    profile.zones[0].rolling_cap_ul = 90000;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_configure_budget(&store, &profile, true));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_reconcile_tank(&store, 100000, 0, true));
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    commission(c, 1, 2); s.noteLink(1, true, 0); s.noteLink(2, true, 0);
+    TEST_ASSERT_TRUE(w.attachOperationStore(&store));
+    auto r = request(0, 1, 2, 5000, 10000000, 3000000);
+    r.client_key.bytes[0] = 8;
+    TEST_ASSERT_TRUE(w.enqueue(r, 0));
+    TEST_ASSERT_EQUAL_UINT64(94000, irr_budget_spendable(&store.budget->ledger));
+    (void)w.step(10000000, {});
+    assert_queue_terminal(store, 1, IRR_OP_REJECT_EXPIRED, 10000000);
+    TEST_ASSERT_EQUAL_UINT64(99000, irr_budget_spendable(&store.budget->ledger));
+    TEST_ASSERT_EQUAL_UINT64(0, store.budget->ledger.lifetime_consumed_ul);
+    const auto count = store.journal.count;
+    for (int i = 0; i < 4; ++i) (void)w.step(10000001 + i, {});
+    TEST_ASSERT_EQUAL_UINT32(count, store.journal.count);
+    TEST_ASSERT_EQUAL_UINT64(99000, irr_budget_spendable(&store.budget->ledger));
+    irr_operation_store_t cold;
+    irr_operation_store_init(&cold, &g_op_media, 0, OP_REGION);
+    TEST_ASSERT_TRUE(irr_operation_store_require_identity(&cold, &identity));
+    TEST_ASSERT_TRUE(irr_operation_store_set_budget_workspace(&cold, &cold_workspace));
+    TEST_ASSERT_EQUAL_UINT32(0, irr_operation_store_recover(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    assert_queue_terminal(cold, 1, IRR_OP_REJECT_EXPIRED, 10000000);
+    TEST_ASSERT_EQUAL_UINT64(99000, irr_budget_spendable(&cold.budget->ledger));
+    TEST_ASSERT_EQUAL_UINT64(0, cold.budget->ledger.lifetime_consumed_ul);
+    irr_operation_store_entry_t terminal{};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_find_key(&cold, &r.client_key, &terminal));
+    TEST_ASSERT_EQUAL_UINT64(1, terminal.view.id);
+    TEST_ASSERT_EQUAL_INT(IRR_OP_REJECT_EXPIRED, terminal.view.rejection);
+}
+
+static void test_waiting_sweep_covers_full_wrapped_queue(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    commission(c, 1, 2); s.noteLink(1, true, 0); s.noteLink(2, true, 0);
+    TEST_ASSERT_TRUE(w.enqueue(request(0, 1, 2, 1000, 100000000, 3000000), 0));
+    (void)w.step(0, {}); // head advances, so four waiting slots wrap the ring
+    for (int i = 0; i < 4; ++i)
+        TEST_ASSERT_TRUE(w.enqueue(request(0, 1, 2, 1000, 10000000, 3000000), 1));
+    TEST_ASSERT_EQUAL_UINT32(4, w.pendingCount());
+    TEST_ASSERT_FALSE(w.enqueue(request(0, 1, 2, 1000, 10000000, 3000000), 1));
+    (void)w.step(10000000, {});
+    TEST_ASSERT_EQUAL_UINT32(0, w.pendingCount());
+    TEST_ASSERT_EQUAL_UINT64(1, w.current().operation_id);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::AwaitVcAck, (int)w.phase());
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_waiting_expiry_exact_boundary_behind_active_and_fifo);
+    RUN_TEST(test_waiting_expiry_idle_replay_and_keyed_retry);
+    RUN_TEST(test_waiting_closed_civil_window_preserves_reason);
+    RUN_TEST(test_waiting_expiry_storage_failures_stop_active_and_fence);
+    RUN_TEST(test_waiting_expiry_releases_budget_once_and_replays_zero_charge);
+    RUN_TEST(test_waiting_sweep_covers_full_wrapped_queue);
     RUN_TEST(test_session_change_discards_active_quiet_and_old_stop);
     RUN_TEST(test_session_bootstrap_cannot_override_known_dispatch);
     RUN_TEST(test_stop_flow_certificate_continuous_renewal_and_gap);

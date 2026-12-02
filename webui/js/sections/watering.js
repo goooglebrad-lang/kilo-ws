@@ -3,6 +3,11 @@
 let wateringLoad = 0;
 let wateringDispose = () => {};
 
+function leaveWatering() {
+  ++wateringLoad;
+  wateringDispose();
+}
+
 async function loadWatering() {
   const generation = ++wateringLoad;
   wateringDispose();
@@ -82,6 +87,30 @@ function wateringPolicyValue(value, field) {
   return quoted ? value : Number(value);
 }
 
+function wateringInspectionDecimal(value) {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 18446744073709551615n;
+}
+
+function wateringInspectionZoneText(zone) {
+  if (!zone || typeof zone !== "object") throw new Error(t("watering_inspection_unavailable"));
+  const values = [];
+  for (const [group, fields] of Object.entries(wateringPolicyFields)) {
+    const source = group === "zone" ? zone : zone[group];
+    if (!source || typeof source !== "object") throw new Error(t("watering_inspection_unavailable"));
+    for (const field of fields) {
+      const [name, , , quoted, choices] = field, value = source[name];
+      if (quoted ? typeof value !== "string" : !Number.isSafeInteger(value)) throw new Error(t("watering_inspection_unavailable"));
+      wateringPolicyValue(String(value), field);
+      values.push(t("watering_policy_field_" + name) + ": " + (choices ? t("watering_policy_choice_" + name + "_" + value) : value));
+    }
+  }
+  if (!wateringInspectionDecimal(zone.moisture.dose_ul)) throw new Error(t("watering_inspection_unavailable"));
+  if (zone.id === "0" || zone.id === "18446744073709551615" || zone.pc_serial === 0 || zone.plant_count === 0 ||
+      ![1, 2].includes(zone.network)) throw new Error(t("watering_inspection_unavailable"));
+  values.push("moisture.dose_ul: " + zone.moisture.dose_ul);
+  return values.join(" | ");
+}
+
 function wateringViewMatches(view, intent) {
   return wateringAuthorityValid(intent.authority) && view.authority === intent.authority &&
     view.client_key === intent.body.idempotency_key && view.zone_id === intent.body.zone_id &&
@@ -113,7 +142,9 @@ function wateringOperationText(view) {
   return t("watering_" + phase) + ": " + t("watering_" + (outcomes[view.outcome] || "uncertain")) +
     " | " + t("watering_phase") + " " + view.phase + " | " + t("watering_requested") + ": " + view.requested_ul +
     " | " + t("watering_measured") + ": " + (view.common_meter_ul == null ? t("status_unknown") : view.common_meter_ul) +
-    " | " + t("watering_uncertain_volume") + ": " + (view.uncertain_ul == null ? t("status_unknown") : view.uncertain_ul);
+    " | " + t("watering_uncertain_volume") + ": " + (view.uncertain_ul == null ? t("status_unknown") : view.uncertain_ul) +
+    (view.phase === 10 && view.rejection === 11 ? " | " + t("watering_expired") :
+      view.phase === 10 && view.rejection === 5 ? " | " + t("watering_window_closed") : "");
 }
 
 function renderOwnerWatering(el, initialOwner) {
@@ -132,6 +163,8 @@ function renderOwnerWatering(el, initialOwner) {
   const effectiveRevision = add("p");
   const armedState = add("p");
   add("p", "watering_readiness_scope");
+  add("p", "watering_queue_notice");
+  const queueText = add("p"); queueText.setAttribute("aria-live", "polite");
   const readinessText = add("p");
   readinessText.setAttribute("aria-label", t("watering_readiness"));
   readinessText.setAttribute("aria-live", "polite");
@@ -156,9 +189,55 @@ function renderOwnerWatering(el, initialOwner) {
   let disposed = false, sequence = 0, configSequence = 0, timer, busy = false;
   let readiness = null, readinessSequence = 0, readinessAt = -Infinity;
   let sourceSample = null, sourceAt = -Infinity, readinessTimer, readinessExpiry, readinessRequest;
+  const inspectionRequests = new Map();
+  const cancelInspection = kind => {
+    const request = inspectionRequests.get(kind);
+    if (request) request.abort();
+    inspectionRequests.delete(kind);
+  };
+  const inspect = async (kind, path, body) => {
+    if (body !== undefined && new TextEncoder().encode(body).byteLength > 6144) throw new Error(t("watering_inspection_unavailable"));
+    cancelInspection(kind);
+    const request = new AbortController();
+    inspectionRequests.set(kind, request);
+    const deadline = setTimeout(() => request.abort(), 3000);
+    try {
+      const aborted = new Promise((resolve, reject) => request.signal.addEventListener("abort",
+        () => reject(new Error(t("watering_inspection_unavailable"))), { once: true }));
+      const result = await Promise.race([fetch(API + path, {
+        signal: request.signal,
+        ...(body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body }),
+      }).then(async response => {
+        // The owner adapter emits at most 6144 bytes. Bound reads even on a bad peer.
+        if (!response.body || !response.body.getReader) return apiResult(response);
+        const reader = response.body.getReader(), chunks = [];
+        let size = 0;
+        try {
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            size += chunk.value.byteLength;
+            if (size > 6144) { request.abort(); throw new Error(t("watering_inspection_unavailable")); }
+            chunks.push(chunk.value);
+          }
+        } finally { reader.releaseLock(); }
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+        return apiResult({ ok: response.ok, status: response.status, statusText: response.statusText,
+          json: async () => JSON.parse(new TextDecoder().decode(bytes)) });
+      }), aborted]);
+      if (request.signal.aborted) throw new Error(t("watering_inspection_unavailable"));
+      return result;
+    } finally {
+      clearTimeout(deadline);
+      if (inspectionRequests.get(kind) === request) inspectionRequests.delete(kind);
+    }
+  };
   wateringDispose = () => {
     disposed = true; clearTimeout(timer); clearTimeout(readinessTimer); clearTimeout(readinessExpiry);
     if (readinessRequest) readinessRequest.abort();
+    for (const kind of inspectionRequests.keys()) cancelInspection(kind);
   };
   const fail = (e) => { if (!disposed) feedback.textContent = e.message || String(e); };
   try {
@@ -189,6 +268,11 @@ function renderOwnerWatering(el, initialOwner) {
     armedState.textContent = t("watering_policy_armed") + ": " + (readinessFresh() && readiness.selected_zone && typeof readiness.selected_zone.armed === "boolean" ?
       String(readiness.selected_zone.armed) : t("status_unknown"));
     const fresh = readinessFresh();
+    const queue = queueState();
+    queueText.textContent = t("watering_queue_state") + ": " + (fresh && queue ?
+      queue.waiting + " / " + queue.capacity + " | " + t("watering_admitted_state") + ": " +
+      queue.admitted + " / " + queue.admission_capacity : t("status_unknown"));
+    start.textContent = t(!intent && fresh && readiness.busy && queue && queue.has_capacity ? "watering_enqueue" : "watering_start");
     const reasons = readiness ? readiness.reasons.concat(readiness.selected_zone ? readiness.selected_zone.reasons : []) : [];
     readinessText.textContent = t(!fresh ? "watering_readiness_stale" : manualReady() ?
       "watering_readiness_unknown" : "watering_readiness_inhibited") +
@@ -201,9 +285,20 @@ function renderOwnerWatering(el, initialOwner) {
     performance.now() >= readinessAt && performance.now() - readinessAt < WATERING_READINESS_TTL;
   const manualReady = () => {
     if (!readinessFresh()) return false;
+    const queue = queueState();
+    if (readiness.queue !== undefined && (!queue || !queue.has_capacity)) return false;
     const reasons = readiness.reasons.concat(readiness.selected_zone ? readiness.selected_zone.reasons : []);
     // Calendar/trigger clock validity is not a manual monotonic-admission gate.
-    return !reasons.some(reason => reason.code !== "clock_invalid" && reason.impact !== "trigger_only");
+    return !reasons.some(reason => !(reason.scope === "global" && reason.code === "busy" && queue && queue.has_capacity) &&
+      reason.code !== "clock_invalid" && reason.impact !== "trigger_only");
+  };
+  const queueState = () => {
+    const q = readiness && readiness.queue;
+    if (!q || q.capacity !== 4 || q.admission_capacity !== 4 || q.deadline_includes_wait !== true ||
+        !Number.isInteger(q.waiting) || !Number.isInteger(q.admitted) || q.waiting < 0 || q.admitted < q.waiting ||
+        q.waiting > q.capacity || q.admitted > q.admission_capacity || typeof q.has_capacity !== "boolean" ||
+        q.has_capacity !== (q.waiting < q.capacity && q.admitted < q.admission_capacity)) return null;
+    return q;
   };
   const refreshReadiness = async () => {
     const seq = ++readinessSequence, selected = zonesInput.value, expectedRevision = owner && owner.revision;
@@ -334,7 +429,7 @@ function renderOwnerWatering(el, initialOwner) {
       if (!current(seq, expected, raw)) return;
       if (!posted) blockProvenance();
       if (posted) {
-        const refusals = ["invalid_request", "invalid_state", "expired", "outside_window", "suspended",
+        const refusals = ["invalid_request", "invalid_state", "queue_full", "expired", "outside_window", "suspended",
           "budget_profile_unavailable", "water_inventory_unknown", "insufficient_water", "rolling_cap_exceeded", "minimum_interval_pending"];
         const definite = !previouslyAmbiguous && !expected.id && (e.status === 400 || e.status === 409) &&
           e.body && e.body.layer !== "transport" && typeof e.body.ready === "boolean" &&
@@ -442,12 +537,14 @@ function renderOwnerWatering(el, initialOwner) {
       zonesInput.appendChild(option);
     });
     zonesInput.value = zones.some(z => z.id === selected) ? selected : "";
-    invalidatePreview();
+    invalidatePreview(); invalidateValidation(); invalidateExplanation();
     update();
     await refreshReadiness();
   };
   button("watering_refresh_config", refresh);
-  zonesInput.addEventListener("change", () => { invalidatePreview(); refreshReadiness(); });
+  zonesInput.addEventListener("change", () => {
+    invalidatePreview(); invalidateValidation(); invalidateExplanation(); refreshReadiness();
+  });
   const editor = add("details");
   editor.open = true;
   const summary = document.createElement("summary");
@@ -456,7 +553,10 @@ function renderOwnerWatering(el, initialOwner) {
   const notice = document.createElement("p"); notice.textContent = t("watering_policy_notice"); editor.appendChild(notice);
   const controls = {}, groups = {};
   let editRevision, originalZone, editGeneration = 0, saving = false;
-  const changed = () => { ++editGeneration; draftStatus.textContent = t("watering_policy_draft") + ": " + editRevision; visibility(); };
+  const changed = () => {
+    ++editGeneration; invalidateValidation();
+    draftStatus.textContent = t("watering_policy_draft") + ": " + editRevision; visibility();
+  };
   for (const [group, fields] of Object.entries(wateringPolicyFields)) {
     const fieldset = document.createElement("fieldset"); groups[group] = fieldset; editor.appendChild(fieldset);
     const legend = document.createElement("legend"); legend.textContent = t("watering_policy_" + group); fieldset.appendChild(legend);
@@ -498,6 +598,7 @@ function renderOwnerWatering(el, initialOwner) {
       }
       wateringPolicyValue(String(value), field);
     }
+    invalidateValidation();
     originalZone = JSON.parse(JSON.stringify(zone));
     if (originalZone.moisture) delete originalZone.moisture.dose_ul;
     for (const [group, fields] of Object.entries(wateringPolicyFields)) for (const field of fields) {
@@ -535,6 +636,7 @@ function renderOwnerWatering(el, initialOwner) {
   const json = document.createElement("textarea");
   json.rows = 14; json.style.width = "100%";
   json.setAttribute("aria-label", t("watering_zone_editor")); advanced.appendChild(json);
+  json.addEventListener("input", () => { ++editGeneration; invalidateValidation(); });
   const editButton = (key, fn, parent = editor) => {
     const b = document.createElement("button"); b.type = "button"; b.textContent = t(key);
     b.addEventListener("click", () => Promise.resolve().then(fn).catch(fail)); parent.appendChild(b);
@@ -560,9 +662,68 @@ function renderOwnerWatering(el, initialOwner) {
     loadDraft({ id: "0", pc_serial: 1, vc_serial: 1, soil_serial: 1,
       outlet: 0, plant_count: 1, network: 2, policy: 0, basis: 0 });
   });
+  const validation = document.createElement("p"); editor.appendChild(validation);
+  validation.setAttribute("aria-label", t("watering_validate_draft")); validation.setAttribute("aria-live", "polite");
+  let validationGeneration = 0;
+  function invalidateValidation() {
+    ++validationGeneration; cancelInspection("validation");
+    validation.textContent = t("watering_validation_notice");
+  }
+  const draftBody = () => JSON.stringify({ expected_revision: editRevision, zone: readDraft() });
+  const validationText = (result, body) => {
+    const reasons = {
+      valid: "zone", invalid_identity_or_shape: "zone", positive_dose_required: "dose_ul",
+      scaled_dose_overflow: "dose_ul", finite_positive_runtime_required: "max_runtime_us",
+      ceiling_below_effective_dose: "volume_limit_ul", invalid_recurrence: "recurrence",
+      runtime_exceeds_window: "max_runtime_us", soil_binding_required: "soil_serial",
+      invalid_moisture_limits: "moisture", conflicting_route: "binding",
+      commissioning_projection_or_budget: "binding",
+    };
+    if (!result || result.revision !== body.expected_revision || result.permission !== false || result.reservation !== false ||
+        typeof result.valid !== "boolean" || !Object.hasOwn(reasons, result.reason) || reasons[result.reason] !== result.field ||
+        result.valid !== (result.reason === "valid")) throw new Error(t("watering_inspection_unavailable"));
+    const prefix = t("watering_validation_notice") + " | " + t("watering_revision") + ": " + result.revision;
+    if (!result.valid) {
+      if (result.normalized_candidate !== null || result.effective_dose_ul !== null) throw new Error(t("watering_inspection_unavailable"));
+      return prefix + " | " + t("watering_validation_invalid") + " | " + result.field + ": " + result.reason;
+    }
+    if (!wateringInspectionDecimal(result.effective_dose_ul)) throw new Error(t("watering_inspection_unavailable"));
+    const normalized = wateringInspectionZoneText(result.normalized_candidate);
+    for (const name of ["pc_serial", "vc_serial", "soil_serial", "outlet", "plant_count", "network", "policy", "basis"]) {
+      if (result.normalized_candidate[name] !== body.zone[name]) throw new Error(t("watering_inspection_unavailable"));
+    }
+    if (body.zone.id !== "0" && result.normalized_candidate.id !== body.zone.id) throw new Error(t("watering_inspection_unavailable"));
+    return prefix + " | " + t("watering_validation_valid") + " | effective_dose_ul: " + result.effective_dose_ul +
+      " | normalized_candidate: " + normalized;
+  };
+  editButton("watering_validate_draft", async () => {
+    if (disposed || saving) return;
+    invalidateValidation();
+    let body;
+    try { body = draftBody(); }
+    catch (e) {
+      validation.textContent = t("watering_validation_local") + ": " + String(e.message).slice(0, 200); return;
+    }
+    const seq = validationGeneration, generation = editGeneration, selected = zonesInput.value;
+    const savedRevision = owner && owner.revision, base = editRevision;
+    const currentDraft = () => {
+      if (disposed || seq !== validationGeneration || generation !== editGeneration || zonesInput.value !== selected ||
+          !owner || owner.revision !== savedRevision || editRevision !== base) return false;
+      try { return draftBody() === body; } catch { return false; }
+    };
+    validation.textContent = t("watering_inspection_pending");
+    try {
+      const result = await inspect("validation", "/config/owner/validate", body);
+      if (!currentDraft()) return;
+      validation.textContent = validationText(result, JSON.parse(body));
+    } catch (e) {
+      if (currentDraft()) validation.textContent = t("watering_inspection_unavailable") + ": " + String(e.message).slice(0, 200);
+    }
+  });
   const save = editButton("watering_save_zone", async () => {
     if (saving) return;
     const zone = readDraft(), generation = editGeneration;
+    invalidateValidation();
     saving = true; save.disabled = true;
     try {
       const result = await postJson("/config/owner/zones", { expected_revision: editRevision, zone });
@@ -575,6 +736,54 @@ function renderOwnerWatering(el, initialOwner) {
     } catch (e) {
       if (!disposed) { draftStatus.textContent = t("watering_policy_preserved") + ": " + editRevision; throw e; }
     } finally { saving = false; if (!disposed) save.disabled = false; }
+  });
+  const explanation = add("p");
+  explanation.setAttribute("aria-label", t("watering_explain_saved")); explanation.setAttribute("aria-live", "polite");
+  let explanationGeneration = 0;
+  const explanationText = (result, selected, savedRevision) => {
+    const roles = ["inactive", "configured_schedule", "moisture_eligibility_only"];
+    const keys = ["identity", "binding", "policy", "recurrence", "dose", "effective_dose", "moisture_dose",
+      "runtime", "ceiling", "soil_binding", "presence_history"];
+    if (!result || result.zone_id !== selected || result.revision !== savedRevision || result.effective_revision !== savedRevision ||
+        result.permission !== false || !result.zone || result.zone.id !== selected ||
+        result.recurrence_role !== roles[result.zone.policy] || !Number.isInteger(result.plant_multiplier) ||
+        result.plant_multiplier < 1 || result.plant_multiplier > 255 || !wateringInspectionDecimal(result.effective_dose_ul) ||
+        !result.classifications || Object.keys(result.classifications).length !== keys.length ||
+        keys.some(key => !["stored", "derived", "inactive", "unsupported"].includes(result.classifications[key])) ||
+        result.classifications.presence_history !== "unsupported") throw new Error(t("watering_inspection_unavailable"));
+    const normalized = wateringInspectionZoneText(result.zone);
+    const active = result.zone.policy !== 0, moisture = result.zone.policy === 2;
+    const expected = { identity: "stored", binding: "stored", policy: "stored", recurrence: active ? "stored" : "inactive",
+      dose: active ? "stored" : "inactive", effective_dose: active ? "derived" : "inactive",
+      moisture_dose: moisture ? "derived" : "inactive", runtime: active ? "stored" : "inactive",
+      ceiling: active ? "stored" : "inactive", soil_binding: moisture ? "stored" : "inactive", presence_history: "unsupported" };
+    if (keys.some(key => result.classifications[key] !== expected[key])) throw new Error(t("watering_inspection_unavailable"));
+    return t("watering_explanation_notice") + " | " + t("watering_revision") + ": " + savedRevision +
+      " | recurrence_role: " + result.recurrence_role + " | plant_multiplier: " + result.plant_multiplier +
+      " | effective_dose_ul: " + result.effective_dose_ul + " | " + normalized +
+      keys.map(key => " | " + key + ": " + result.classifications[key]).join("");
+  };
+  function invalidateExplanation() {
+    ++explanationGeneration; cancelInspection("explanation");
+    explanation.textContent = t("watering_explanation_notice");
+  }
+  button("watering_explain_saved", async () => {
+    if (disposed) return;
+    invalidateExplanation();
+    const selected = zonesInput.value, savedRevision = owner && owner.revision, seq = explanationGeneration;
+    if (!selected || !savedRevision) return;
+    const currentSaved = () => !disposed && seq === explanationGeneration && zonesInput.value === selected &&
+      owner && owner.revision === savedRevision;
+    explanation.textContent = t("watering_explanation_notice") + " | " + t("watering_inspection_pending");
+    try {
+      const result = await inspect("explanation", "/config/owner/explain?zone_id=" + encodeURIComponent(selected) +
+        "&expected_revision=" + encodeURIComponent(savedRevision));
+      if (!currentSaved()) return;
+      explanation.textContent = explanationText(result, selected, savedRevision);
+    } catch (e) {
+      if (currentSaved()) explanation.textContent = t("watering_explanation_notice") + " | " +
+        t("watering_inspection_unavailable") + ": " + String(e.message).slice(0, 200);
+    }
   });
   const preview = add("p"); preview.setAttribute("aria-label", t("watering_policy_preview")); preview.setAttribute("aria-live", "polite");
   let previewGeneration = 0;
@@ -601,7 +810,7 @@ function renderOwnerWatering(el, initialOwner) {
       if (!disposed && seq === previewGeneration) preview.textContent = t("watering_policy_preview_unavailable") + ": " + e.message;
     }
   });
-  visibility(); invalidatePreview();
+  visibility(); invalidatePreview(); invalidateValidation(); invalidateExplanation();
   update();
   refreshReadiness();
   refresh().catch(fail);

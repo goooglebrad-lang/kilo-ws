@@ -160,14 +160,14 @@ void Rs485Network::resync(const SimTopology &topo)
         irr_pc_config_default(&pcfg);
         irr_pc_init(&pc.core, &pcfg);
         if (!irr_pc_reset(&pc.core, 0)) all_pc_reset = false;
-        pc.node_ctx.core = &pc.core;
-        pc.node_ctx.serial = pc.serial;
+        irr_pc_node_init(&pc.node_ctx, &pc.core, pc.serial);
         const PcState &ps = topo.pcs[(size_t)(&pc - pcs_.data())];
         pc.node_ctx.level_ml = ps.level_ml;
         pc.node_ctx.level_valid = ps.level_valid;
         irr_bus_byte_link_init(&pc.link, &pc.link_ctx, &bus_, pc.address);
         irr_node_init(&pc.node, &pc.link, pc.address, irr_pc_node_apply,
                       &pc.node_ctx);
+        irr_node_set_apply_from(&pc.node, irr_pc_node_apply_from);
     }
     for (VcNode &vc : vcs_) {
         if (vc.address == 0) {

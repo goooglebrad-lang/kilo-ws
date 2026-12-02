@@ -15,8 +15,8 @@ async function apiResult(r) {
   return body;
 }
 
-async function getJson(path) {
-  const r = await fetch(API + path);
+async function getJson(path, options) {
+  const r = await fetch(API + path, options);
   return apiResult(r);
 }
 

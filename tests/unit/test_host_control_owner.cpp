@@ -523,6 +523,15 @@ static void assert_configured_dose_budget_boundary()
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID, runtime.upsertZoneConfiguration(z, 1, out_id, out_rev, 0));
     z.basis = IRR_CONFIG_PER_PLANT;
     z.dose_ul = 25001; /* Effective dose 100004, not the unscaled 25001. */
+    irr_config_validation_t validation{};
+    const auto operations = load(directory + "/" + files[1]);
+    uint8_t runtime_before[sizeof(runtime)]; std::memcpy(runtime_before, &runtime, sizeof(runtime));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.validateZoneConfiguration(z, 1, validation));
+    TEST_ASSERT_FALSE(validation.valid);
+    TEST_ASSERT_EQUAL_STRING("commissioning_projection_or_budget", validation.reason);
+    TEST_ASSERT_EQUAL_MEMORY(runtime_before, &runtime, sizeof(runtime));
+    TEST_ASSERT_TRUE(operations == load(directory + "/" + files[1]));
+    TEST_ASSERT_TRUE(media == load(directory + "/" + files[0]));
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID, runtime.upsertZoneConfiguration(z, 1, out_id, out_rev, 0));
     TEST_ASSERT_EQUAL_UINT64(99, out_id);
     TEST_ASSERT_EQUAL_UINT64(98, out_rev);
@@ -531,8 +540,15 @@ static void assert_configured_dose_budget_boundary()
     TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
     TEST_ASSERT_TRUE(media == load(directory + "/" + files[0]));
     z.dose_ul = 25000;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.validateZoneConfiguration(z, 1, validation));
+    TEST_ASSERT_TRUE(validation.valid); TEST_ASSERT_EQUAL_UINT64(100000, validation.effective_dose_ul);
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 1, id, revision, 0));
     TEST_ASSERT_EQUAL_UINT64(2, revision);
+    irr_ccu_config_explanation_t explanation{};
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.explainZoneConfiguration(id, revision, explanation));
+    TEST_ASSERT_EQUAL_UINT64(validation.effective_dose_ul, explanation.effective_dose_ul);
+    irr_operation_view_t absent{};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_NOT_FOUND, owner.lookupOperation(123, absent));
     z.basis = IRR_CONFIG_PER_ZONE;
     z.dose_ul = 100000;
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 2, id, revision, 0));

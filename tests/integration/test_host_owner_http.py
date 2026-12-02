@@ -166,17 +166,62 @@ def main():
             # Bounded observation of the real network's physical pump output,
             # not merely a controller queue flag or an acknowledgement.
             poll(number, "/api/v1/control", lambda value: value["pump"]["running"])
+            # Inspect saved and unsaved policy while real model output is active.
+            # Validation must not enter the mutation/disarm/rebind path.
+            inspection_config = request(number, "/api/v1/config/owner/zones")
+            saved_zone = next(zone for zone in inspection_config["zones"] if zone["id"] == "1")
+            draft_zone = json.loads(json.dumps(saved_zone))
+            draft_zone["moisture"].pop("dose_ul", None)  # Derived readback field is not writable.
+            validation = request(number, "/api/v1/config/owner/validate", {
+                "expected_revision": inspection_config["revision"], "zone": draft_zone})
+            assert validation["valid"] and not validation["permission"] and not validation["reservation"], validation
+            assert validation["revision"] == inspection_config["revision"] and validation["effective_dose_ul"] == "200000", validation
+            explanation = request(number, "/api/v1/config/owner/explain?zone_id=1&expected_revision=" + inspection_config["revision"])
+            assert explanation["zone"] == saved_zone and explanation["effective_dose_ul"] == "200000", explanation
+            assert explanation["plant_multiplier"] == 4 and not explanation["permission"], explanation
+            assert explanation["classifications"]["presence_history"] == "unsupported", explanation
+            bad_zone = json.loads(json.dumps(draft_zone))
+            bad_zone["max_runtime_us"] = str(int(saved_zone["recurrence"]["window_minutes"]) * 60 * 1000000 + 1)
+            rejected_draft = request(number, "/api/v1/config/owner/validate", {
+                "expected_revision": inspection_config["revision"], "zone": bad_zone})
+            assert not rejected_draft["valid"] and rejected_draft["field"] and rejected_draft["reason"], rejected_draft
+            assert not rejected_draft["permission"] and not rejected_draft["reservation"], rejected_draft
+            assert request(number, "/api/v1/config/owner/zones") == inspection_config
+            assert request(number, "/api/v1/budget")["spendable_ul"] == reserved["spendable_ul"]
+            assert request(number, "/api/v1/control")["pump"]["running"], "inspection disarmed active watering"
+            assert request(number, "/api/v1/operations/authority")["retained_lookup"] is True
+            lookup = request(number, "/api/v1/operations?id=" + operation_id)
+            assert lookup["read_only"] and not lookup["permission"] and lookup["lookup_scope"] == "retained_journal", lookup
+            assert not lookup["complete_history"] and lookup["id"] == operation_id, lookup
+            absent = request(number, "/api/v1/operations?id=18446744073709551615", expected=404)
+            assert absent["error"] == "not_retained", absent
             queued_intent = {**intent, "idempotency_key": "22222222222222222222222222222222"}
-            # The client-admission slice conservatively refuses new concurrent
-            # work until shared reservations/settlement are integrated.
-            request(number, "/api/v1/operations/start", queued_intent, expected=409)
+            queued = request(number, "/api/v1/operations/start", queued_intent)
+            assert queued["new_admission"] and queued["phase"] == 2 and int(queued["id"]) > int(operation_id), queued
+            queued_again = request(number, "/api/v1/operations/start", queued_intent)
+            assert queued_again["duplicate"] and queued_again["id"] == queued["id"], queued_again
+            waiting_budget = request(number, "/api/v1/budget")
+            assert waiting_budget["spendable_ul"] == "8600000", waiting_budget
+            queue_state = request(number, "/api/v1/control/readiness?zone_id=1")
+            assert queue_state["busy"] and not queue_state["global_ready"], queue_state
+            assert queue_state["queue"] == {"waiting": 1, "capacity": 4, "admitted": 2,
+                "admission_capacity": 4, "has_capacity": True, "deadline_includes_wait": True}, queue_state
+            request(number, "/api/v1/operations/stop", {"id": queued["id"]})
+            cancelled = request(number, "/api/v1/operations?id=" + queued["id"])
+            assert cancelled["phase"] == 10 and cancelled["outcome"] == 2, cancelled
+            assert request(number, "/api/v1/budget")["spendable_ul"] == reserved["spendable_ul"]
+            # Keep a distinct undispatched admission over the real process crash.
+            queued_intent = {**intent, "idempotency_key": "55555555555555555555555555555555"}
+            queued = request(number, "/api/v1/operations/start", queued_intent)
+            assert queued["new_admission"] and queued["phase"] == 2, queued
             request(number, "/api/v1/operations/stop", {"id": "18446744073709551614"}, expected=404)
             assert request(number, "/api/v1/control")["pump"]["running"], "rejected admission/wrong-ID STOP affected active run"
             active_history = request(number, "/api/v1/operations/history?offset=0")
             assert active_history["source"] == "owner" and active_history["read_only"]
             assert active_history["coverage"] == "recent_owner_projection" and not active_history["complete_history"]
-            assert active_history["entries"][0]["id"] == operation_id
-            assert active_history["entries"][0]["requested_ul"] == admitted["requested_ul"]
+            assert active_history["entries"][0]["id"] == queued["id"]
+            active_row = next(row for row in active_history["entries"] if row["id"] == operation_id)
+            assert active_row["requested_ul"] == admitted["requested_ul"]
             assert active_history["authority"] == request(number, "/api/v1/budget")["authority"]
             assert request(number, "/api/v1/operations/history?offset=1", expected=400)["error"] == "invalid_query"
             stop(process, kill=True)
@@ -194,6 +239,10 @@ def main():
             assert repeated["id"] == operation_id and repeated["duplicate"]
             assert repeated["phase"] == 10, "recovered operation must be terminal, not replayed"
             assert repeated["outcome"] == 4, "interrupted physical delivery must remain uncertain"
+            cancelled_queue = request(number, "/api/v1/operations/start", queued_intent)
+            assert cancelled_queue["id"] == queued["id"] and cancelled_queue["duplicate"], cancelled_queue
+            assert cancelled_queue["phase"] == 10 and cancelled_queue["outcome"] == 2, cancelled_queue
+            assert cancelled_queue["uncertain_ul"] == "0", cancelled_queue
             recovered_history = request(number, "/api/v1/operations/history")
             retained = next(row for row in recovered_history["entries"] if row["id"] == operation_id)
             assert retained["outcome"] == 4 and retained["phase"] == 10
@@ -302,14 +351,31 @@ def main():
             request(number, "/api/v1/control/arm", {"expected_revision": "1"})
             qualified_intent = {**intent, "expected_revision": "1"}
             admitted = request(number, "/api/v1/operations/start", qualified_intent)
+            poll(number, "/api/v1/control", lambda value: value["pump"]["running"])
+            second_intent = {**qualified_intent, "idempotency_key": "66666666666666666666666666666666"}
+            second = request(number, "/api/v1/operations/start", second_intent)
+            assert second["phase"] == 2 and second["new_admission"], second
             # The server advances on wall-clock ticks, independently of GETs.
             observation_timeout = (int(zone["max_runtime_us"]) +
                                    int(data["flow_observation"]["quiet_us"])) / 1_000_000 + 10
-            terminal = poll(number, f"/api/v1/operations?id={admitted['id']}",
-                            lambda value: value["phase"] == 10, timeout=observation_timeout)
+            def fifo_finished(snapshot):
+                rows = {row["id"]: row for row in snapshot["entries"]}
+                first_row, second_row = rows[admitted["id"]], rows[second["id"]]
+                # One owner snapshot avoids a race between independent GETs.
+                # Dispatch of the next operation follows the first durable terminal;
+                # absent actual-start timestamps must remain unknown, not invented.
+                if second_row["phase"] != 2:
+                    assert first_row["phase"] == 10, (first_row, second_row)
+                return first_row["phase"] == 10 and second_row["phase"] == 10
+
+            poll(number, "/api/v1/operations/history", fifo_finished, timeout=observation_timeout)
+            terminal = request(number, f"/api/v1/operations?id={admitted['id']}")
             assert terminal["outcome"] == 1 and terminal["isolation_quality"] == 2, terminal
             assert terminal["uncertain_ul"] == "0" and terminal["common_meter_ul"] is not None
             measured = int(terminal["common_meter_ul"])
+            second_terminal = request(number, f"/api/v1/operations?id={second['id']}")
+            assert second_terminal["outcome"] == 1 and second_terminal["isolation_quality"] == 2, second_terminal
+            measured += int(second_terminal["common_meter_ul"])
             water = request(number, "/api/v1/budget")
             assert water["ready"] and water["tank_known"] and not water["uncertain"], water
             assert int(water["inventory_ul"]) == 10000000 - measured, water

@@ -547,7 +547,7 @@ static void test_history_export_invalid_format(void)
 
 static void test_history_usage(void)
 {
-    uint8_t out[512];
+    uint8_t out[2048];
     size_t n = request("GET /api/v1/history/usage HTTP/1.1\r\nHost: x\r\n\r\n",
                        out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0);
@@ -555,6 +555,143 @@ static void test_history_usage(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"count\":2"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"min_ml\":20"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"max_ml\":30"));
+}
+
+static void usage_request(const char *query, uint8_t *out, size_t cap)
+{
+    char text[512];
+    snprintf(text, sizeof(text), "GET /api/v1/history/usage%s HTTP/1.1\r\nHost: x\r\n\r\n",
+             query);
+    TEST_ASSERT_TRUE(request(text, out, cap) > 0u);
+}
+
+static void test_usage_strict_queries(void)
+{
+    const char *bad[] = {
+        "?other=1", "?start=1&start=2", "?end=1&end=2", "?start=",
+        "?start=01", "?start=-0", "?start=+1", "?start=%31", "?%73tart=1",
+        "?start=1x", "?start=1.0", "?start=1e2", "?start=--1",
+        "?start=9223372036854775808", "?end=-9223372036854775809",
+        "?start=2&end=1", "?start=1&", "?&start=1", "?start=1&&end=2",
+        "?start=1;end=2", "?start=1=2", "?start=1&zone=2"
+    };
+    uint8_t out[2048];
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        usage_request(bad[i], out, sizeof(out));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr((char *)out, "400 Bad Request"), bad[i]);
+    }
+    (void)request("GET /api/v1/history/usage?start=1 HTTP/1.1\r\nHost: x\r\n"
+                  "Content-Length: 2\r\n\r\n{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400 Bad Request"));
+    usage_request("?start=-9223372036854775808&end=9223372036854775807", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"start\":-9223372036854775808"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"end\":9223372036854775807"));
+}
+
+static void test_usage_range_and_unknown_evidence(void)
+{
+    irr_wc_api_init();
+    irr_wc_api_append_watering(10, 20, 3u);
+    irr_wc_api_append_watering(20, 30, 3u);
+    irr_wc_api_append_watering(30, 40, 3u);
+    irr_wc_api_append_watering(15, 500, IRR_HISTORY_FLAG_TIME_VALID);
+    irr_wc_api_append_watering(0, 7, IRR_HISTORY_FLAG_SAMPLE_VALID);
+    irr_wc_api_append_watering(15, 900, 0u);
+    irr_wc_api_append_telemetry(15, 999, 3u);
+    uint8_t out[2048];
+    usage_request("?start=10&end=30", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":50,\"count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"min_ml\":20,\"max_ml\":30,\"mean_ml\":25"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"watering_count\":6"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_policy\":\"excluded\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"invalid_sample_count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"source\":\"hot\",\"source_policy\":\"hot_only\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"owner_ledger\":false,\"per_zone\":false"));
+    usage_request("?start=20", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":70,\"count\":2"));
+    usage_request("?end=20", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":20,\"count\":1"));
+    usage_request("?start=20&end=20", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":0,\"count\":0,\"min_ml\":0,\"max_ml\":0,\"mean_ml\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
+    usage_request("", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":97,\"count\":4"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"start\":null,\"end\":null"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"applied\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_policy\":\"included_legacy_no_range\""));
+}
+
+static void test_usage_empty_and_large_scalar_totals(void)
+{
+    irr_wc_api_init();
+    uint8_t out[2048];
+    usage_request("?start=0&end=1", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":0,\"count\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"retained_count\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
+    irr_wc_api_append_watering(0, INT32_MAX, 3u);
+    irr_wc_api_append_watering(0, INT32_MAX, 3u);
+    usage_request("?start=0&end=1", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":4294967294,\"count\":2"));
+    irr_wc_api_init();
+    irr_wc_api_append_watering(-1, INT32_MIN, 3u);
+    irr_wc_api_append_watering(-1, INT32_MIN, 3u);
+    usage_request("?start=-1&end=0", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":-4294967296,\"count\":2"));
+}
+
+static void test_usage_hot_only_wrap_and_recovered_gap(void)
+{
+    irr_wc_api_init();
+    for (uint32_t i = 0; i < IRR_WC_API_HISTORY_SLOTS + 2u; ++i) {
+        irr_wc_api_append_watering(i, 1, 3u);
+    }
+    uint8_t out[2048];
+    usage_request("?start=0&end=1000", out, sizeof(out));
+    char expected[64];
+    snprintf(expected, sizeof(expected), "\"total_ml\":%u,\"count\":%u",
+             IRR_WC_API_HISTORY_SLOTS, IRR_WC_API_HISTORY_SLOTS);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, expected));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"evictions\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"source_policy\":\"hot_only\""));
+    /* SD still has the two evicted samples; usage must not merge or switch. */
+    usage_request("?start=0&end=2", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"total_ml\":0,\"count\":0"));
+    (void)request("GET /api/v1/history/export?format=json&start=0&end=2 HTTP/1.1\r\nHost: x\r\n\r\n",
+                  out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ts_epoch\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ts_epoch\":1"));
+
+    char path[] = "/tmp/irr-usage-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_persist_save(path));
+    FILE *f = fopen(path, "r+b");
+    TEST_ASSERT_NOT_NULL(f);
+    /* Corrupt a retained slot and recover: a later valid slot must not be
+     * dropped simply because recovered count is now smaller than capacity. */
+    TEST_ASSERT_EQUAL_INT(0, fseek(f, 2u * IRR_CONFIG_SLOT_SIZE + IRR_WC_API_STAGE_SIZE, SEEK_SET));
+    TEST_ASSERT_TRUE(fputc(0, f) != EOF);
+    TEST_ASSERT_EQUAL_INT(0, fclose(f));
+    int loaded = irr_wc_api_persist_load(path);
+    char sdpath[sizeof(path) + 3u];
+    snprintf(sdpath, sizeof(sdpath), "%s.sd", path);
+    TEST_ASSERT_EQUAL_INT(0, unlink(path));
+    TEST_ASSERT_EQUAL_INT(0, unlink(sdpath));
+    TEST_ASSERT_EQUAL_INT(0, loaded);
+    usage_request("?start=0&end=1000", out, sizeof(out));
+    snprintf(expected, sizeof(expected), "\"total_ml\":%u,\"count\":%u",
+             IRR_WC_API_HISTORY_SLOTS - 1u, IRR_WC_API_HISTORY_SLOTS - 1u);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, expected));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"gaps\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unreadable_count\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
 }
 
 static void test_maintenance_lifecycle(void)
@@ -933,6 +1070,10 @@ int main(void)
     RUN_TEST(test_history_export_streams_pages);
     /* Reset/reload only after the other cases have used their seeded history. */
     RUN_TEST(test_network_revision_survives_saved_backing_reload);
+    RUN_TEST(test_usage_strict_queries);
+    RUN_TEST(test_usage_range_and_unknown_evidence);
+    RUN_TEST(test_usage_empty_and_large_scalar_totals);
+    RUN_TEST(test_usage_hot_only_wrap_and_recovered_gap);
 
     atomic_store(&server_stop, true);
     (void)shutdown(test_listener, SHUT_RDWR);

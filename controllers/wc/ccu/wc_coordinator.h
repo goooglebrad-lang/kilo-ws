@@ -583,6 +583,9 @@ public:
      * @return true when queued work exists.
      */
     bool hasQueuedWork() const { return queue_count_ != 0; }
+    /* Waiting work only; the active operation is not a queue slot. */
+    size_t pendingCount() const { return queue_count_; }
+    static constexpr size_t queueCapacity() { return kMaxQueue; }
     /**
      * @brief Current delivery phase.
      * @return Current phase.
@@ -751,9 +754,12 @@ private:
      * @brief Durably finish a queued cancellation.
      * @param r    Queued request.
      * @param now  Current monotonic instant.
+     * @param reason  Terminal rejection reason; NONE for an explicit stop.
      * @return     true when finished.
      */
-    bool finishQueuedCancellation(const DeliveryRequest &r, irr_time_us now);
+    bool finishQueuedCancellation(const DeliveryRequest &r, irr_time_us now,
+        irr_operation_rejection_t reason = IRR_OP_REJECT_NONE);
+    void expireQueued(irr_time_us now, int64_t civil_epoch_s);
     /**
      * @brief Enter the abort sequence for the active operation.
      */

@@ -12,6 +12,8 @@ static size_t response_size;
 static unsigned closes, opens, reads;
 static bool state_available, received_enable;
 static uint64_t received_revision;
+static uint64_t received_token, received_highwater;
+static unsigned recovers;
 static irr_wc_clean_result_t result;
 static irr_operation_store_run_state_t state;
 static irr_ccu_readiness_t readiness;
@@ -59,10 +61,21 @@ static bool owner_readiness(void *ctx, uint64_t zone_id, irr_ccu_readiness_t *ou
     return state_available;
 }
 
+static irr_wc_clean_result_t owner_recover(void *ctx, uint64_t revision,
+    uint64_t token, uint64_t highwater)
+{
+    TEST_ASSERT_EQUAL_PTR(&context, ctx);
+    ++recovers;
+    received_revision = revision;
+    received_token = token;
+    received_highwater = highwater;
+    return result;
+}
+
 static void attach(bool durable)
 {
     irr_wc_control_run_source_t port = {
-        &context, durable, owner_state, owner_close, owner_open, owner_readiness
+        &context, durable, owner_state, owner_close, owner_open, owner_readiness, owner_recover
     };
     TEST_ASSERT_TRUE(irr_wc_control_run_set_source(&port));
     memset(&port, 0, sizeof(port));
@@ -76,6 +89,7 @@ void setUp(void)
     readiness.readable = true;
     readiness_reads = 0;
     closes = opens = reads = 0;
+    recovers = 0;
     received_revision = 0;
     received_enable = false;
     state_available = true;
@@ -98,7 +112,8 @@ static int write_response(void *ctx, const uint8_t *data, size_t size)
 static void invoke(irr_http_handler_t handler, irr_http_request_t *req)
 {
     irr_http_stream_t stream = {NULL, NULL, write_response};
-    irr_http_response_t resp = {&stream, false, false};
+    irr_http_response_t resp = {0};
+    resp.stream = &stream;
     response_size = 0;
     response[0] = '\0';
     handler(req, &resp);
@@ -121,6 +136,7 @@ static void call(irr_http_handler_t handler, const char *body, const char *query
 {
     irr_http_request_t req = {0};
     memcpy(req.method, "GET", 4);
+    if (handler == irr_wc_control_run_recover) memcpy(req.method, "POST", 5);
     if (body) {
         req.body_len = strlen(body);
         TEST_ASSERT_TRUE(req.body_len <= sizeof(req.body));
@@ -139,7 +155,7 @@ static void test_source_lifecycle_is_copied_atomic_and_detachable(void)
     contains("\"reason\":\"not_attached\"");
     attach(true);
     irr_wc_control_run_source_t port = {
-        &context, false, owner_state, owner_close, owner_open, NULL
+        &context, false, owner_state, owner_close, owner_open, NULL, NULL
     };
     port.state = NULL;
     TEST_ASSERT_FALSE(irr_wc_control_run_set_source(&port));
@@ -412,6 +428,9 @@ static void test_readiness_diagnostics_are_scoped_lossless_and_never_permits(voi
     readiness.effective_revision = UINT64_MAX;
     readiness.inventory_ul = UINT64_MAX;
     readiness.admission_eligible = true; /* Incomplete owner evidence cannot imply eligibility. */
+    readiness.queued_count = 2; readiness.queue_capacity = 4;
+    readiness.admitted_count = 3; readiness.admission_capacity = 4;
+    readiness.queue_has_capacity = true;
     call(irr_wc_control_readiness_get, NULL, "zone_id=18446744073709551615");
     contains("200 OK");
     contains("\"effective_revision\":\"18446744073709551615\"");
@@ -421,6 +440,7 @@ static void test_readiness_diagnostics_are_scoped_lossless_and_never_permits(voi
     contains("{\"code\":\"zone_disarmed\",\"scope\":\"zone\"}");
     contains("\"eligibility_complete\":false");
     contains("\"admission_eligible\":false");
+    contains("\"queue\":{\"waiting\":2,\"capacity\":4,\"admitted\":3,\"admission_capacity\":4,\"has_capacity\":true,\"deadline_includes_wait\":true}");
     TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, received_revision);
     call(irr_wc_control_readiness_get, NULL, NULL);
     contains("200 OK"); contains("\"selected_zone\":null");
@@ -487,7 +507,7 @@ static void test_readiness_missing_or_failed_callback_is_unavailable_not_inhibit
     call(irr_wc_control_readiness_get, NULL, NULL); contains("HTTP/1.1 503 ");
     contains("readiness_unavailable");
     irr_wc_control_run_source_t port = {
-        &context, false, owner_state, owner_close, owner_open, NULL
+        &context, false, owner_state, owner_close, owner_open, NULL, NULL
     };
     TEST_ASSERT_TRUE(irr_wc_control_run_set_source(&port));
     call(irr_wc_control_readiness_get, NULL, NULL); contains("HTTP/1.1 503 ");
@@ -547,9 +567,52 @@ static void test_shared_projection_is_pure_and_conservative(void)
     TEST_ASSERT_EQUAL_UINT(0, opens);
 }
 
+static void test_recover_strict_typed_cas_and_lost_response_readback(void)
+{
+    const char *body = "{\"expected_revision\":\"7\",\"expected_run_token\":\"9007199254740993\","
+        "\"expected_operation_highwater\":\"18446744073709551614\"}";
+    attach(true);
+    state.closed = state.recovered = true;
+    call(irr_wc_control_run_recover, body, NULL);
+    contains("200 OK"); contains("\"durable_acknowledged\":true");
+    contains("\"recovery_supported\":true");
+    contains("\"recovered\":true"); contains("\"owned\":false");
+    TEST_ASSERT_EQUAL_UINT64(7, received_revision);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_C(9007199254740993), received_token);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX - 1, received_highwater);
+    call(irr_wc_control_run_recover, body, NULL);
+    contains("200 OK");
+    TEST_ASSERT_EQUAL_UINT(2, recovers);
+    result = IRR_WC_CLEAN_STORAGE;
+    call(irr_wc_control_run_recover, body, NULL);
+    contains("503 "); contains("\"durable_acknowledged\":false");
+    static const char *invalid[] = {
+        "{}", "{\"expected_revision\":7}",
+        "{\"expected_revision\":\"7\",\"expected_run_token\":\"0\",\"expected_operation_highwater\":\"0\"}",
+        "{\"expected_revision\":\"7\",\"expected_run_token\":\"1\",\"expected_operation_highwater\":\"0\",\"enable\":true}",
+        "{\"expected_revision\":\"7\",\"expected_run_token\":\"1\",\"expected_run_token\":\"1\",\"expected_operation_highwater\":\"0\"}",
+        "{\"expected_revision\":\"7\",\"expected_run_token\":\"01\",\"expected_operation_highwater\":\"0\"}"
+    };
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        call(irr_wc_control_run_recover, invalid[i], NULL);
+        contains("400 ");
+    }
+    for (size_t n = 0; n < strlen(body); ++n) {
+        char truncated[192]; memcpy(truncated, body, n); truncated[n] = '\0';
+        call(irr_wc_control_run_recover, truncated, NULL); contains("400 ");
+    }
+    TEST_ASSERT_EQUAL_UINT(3, recovers);
+    TEST_ASSERT_EQUAL_UINT(0, opens); TEST_ASSERT_EQUAL_UINT(0, closes);
+    attach(false);
+    call(irr_wc_control_run_recover, body, NULL);
+    contains("503 "); contains("\"recovery_supported\":false");
+    TEST_ASSERT_EQUAL_UINT(3, recovers);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_recover_strict_typed_cas_and_lost_response_readback);
     RUN_TEST(test_shared_projection_is_pure_and_conservative);
     RUN_TEST(test_readiness_diagnostics_are_scoped_lossless_and_never_permits);
     RUN_TEST(test_readiness_query_is_strict_and_errors_do_not_call_owner);

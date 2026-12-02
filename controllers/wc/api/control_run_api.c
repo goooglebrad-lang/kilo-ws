@@ -75,9 +75,9 @@ static void respond(irr_http_response_t *resp, int status, const char *reason,
         const char *phase = state.revoked ? "revoked" : state.closed ? "closed" :
             state.owned ? "open" : state.run_token_highwater ? "suspended" : "bootstrap";
         int n = snprintf(run, sizeof(run),
-            "{\"phase\":\"%s\",\"closed\":%s,\"owned\":%s,\"revoked\":%s,"
+            "{\"phase\":\"%s\",\"closed\":%s,\"owned\":%s,\"revoked\":%s,\"recovered\":%s,"
             "\"closed_eligibility\":%s,\"guard_version\":%u,"
-            "\"run_token_highwater\":\"%" PRIu64 "\",\"previous_closed_token\":\"%" PRIu64 "\","
+            "\"run_token_highwater\":\"%" PRIu64 "\",\"operation_id_highwater\":\"%" PRIu64 "\",\"previous_closed_token\":\"%" PRIu64 "\","
             "\"config_revision\":\"%" PRIu64 "\",\"bound_config_digest\":\"%s\","
             "\"opened_us\":\"%" PRId64 "\",\"close\":{"
             "\"desired_enable_on_restart\":%s,\"run_token\":\"%" PRIu64 "\","
@@ -85,9 +85,9 @@ static void respond(irr_http_response_t *resp, int status, const char *reason,
             "\"budget_profile_id\":\"%" PRIu64 "\",\"now_us\":\"%" PRId64 "\","
             "\"quiescence_basis\":%u,\"quiescence_generation\":\"%" PRIu64 "\","
             "\"config_digest\":\"%s\",\"policy_digest\":\"%s\",\"policy_count\":%" PRIu32 "}}",
-            phase, boolean(state.closed), boolean(state.owned), boolean(state.revoked),
+            phase, boolean(state.closed), boolean(state.owned), boolean(state.revoked), boolean(state.recovered),
             boolean(state.closed && !state.revoked), (unsigned)state.guard_version,
-            state.run_token_highwater, state.previous_closed_token, state.config_revision,
+            state.run_token_highwater, state.operation_id_highwater, state.previous_closed_token, state.config_revision,
             bound, state.opened_us, boolean(state.close.desired_enable_on_restart),
             state.close.run_token, state.close.operation_id_highwater, state.close.config_revision,
             state.close.budget_profile_id, state.close.now_us, (unsigned)state.close.quiescence_basis,
@@ -99,9 +99,9 @@ static void respond(irr_http_response_t *resp, int status, const char *reason,
     }
     char body[2048];
     int n = snprintf(body, sizeof(body),
-        "{\"reason\":\"%s\",\"transition_acknowledged\":%s,\"durable\":%s,"
+        "{\"reason\":\"%s\",\"recovery_supported\":%s,\"transition_acknowledged\":%s,\"durable\":%s,"
         "\"durable_acknowledged\":%s,\"state_unavailable\":%s,\"run\":%s}",
-        reason, boolean(transitioned), boolean(source.durable),
+        reason, boolean(source.durable && source.recover != NULL), boolean(transitioned), boolean(source.durable),
         boolean(transitioned && source.durable), boolean(!available), run);
     if (n < 0 || (size_t)n >= sizeof(body)) {
         irr_http_respond_json(resp, 503, "{\"reason\":\"response_overflow\"}",
@@ -336,9 +336,12 @@ void irr_wc_control_readiness_get(const irr_http_request_t *req, irr_http_respon
     valid = valid && append(body, sizeof(body), &used,
         "\"observed_at_us\":\"%" PRId64 "\",\"effective_revision\":\"%" PRIu64 "\",\"store_status\":%d,"
         "\"inventory_ul\":\"%" PRIu64 "\",\"eligibility_complete\":%s,"
-        "\"admission_eligible\":%s,\"reasons\":",
+        "\"admission_eligible\":%s,\"queue\":{\"waiting\":%" PRIu32 ",\"capacity\":%" PRIu32
+        ",\"admitted\":%" PRIu32 ",\"admission_capacity\":%" PRIu32
+        ",\"has_capacity\":%s,\"deadline_includes_wait\":true},\"reasons\":",
         s.observed_at_us, s.effective_revision, s.store_status, s.inventory_ul, boolean(s.eligibility_complete),
-        boolean(s.eligibility_complete && s.admission_eligible));
+        boolean(s.eligibility_complete && s.admission_eligible), s.queued_count, s.queue_capacity,
+        s.admitted_count, s.admission_capacity, boolean(s.queue_has_capacity));
     valid = valid && readiness_reasons(body, sizeof(body), &used, s.reasons, "global");
     valid = valid && append(body, sizeof(body), &used, ",\"selected_zone\":");
     if (zone_id == 0u) valid = valid && append(body, sizeof(body), &used, "null");
@@ -369,4 +372,39 @@ void irr_wc_control_run_close(const irr_http_request_t *req, irr_http_response_t
 void irr_wc_control_run_open(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     transition(req, resp, false);
+}
+
+void irr_wc_control_run_recover(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (strcmp(req->method, "POST") || req->query[0] || req->body_too_large ||
+        !req->body_len || req->body_len > sizeof(req->body) ||
+        memchr(req->body, '\0', req->body_len) || memchr(req->body, '\\', req->body_len)) {
+        respond(resp, 400, "invalid_request", false);
+        return;
+    }
+    irr_json_reader_t reader;
+    irr_json_reader_init(&reader, (const char *)req->body, req->body_len);
+    uint64_t revision = 0, token = 0, highwater = 0;
+    unsigned seen = 0;
+    char field[40];
+    bool valid = irr_json_begin_object(&reader);
+    while (valid && irr_json_next_key(&reader, field, sizeof(field))) {
+        unsigned bit;
+        uint64_t *value;
+        if (!strcmp(field, "expected_revision")) { bit = 1u; value = &revision; }
+        else if (!strcmp(field, "expected_run_token")) { bit = 2u; value = &token; }
+        else if (!strcmp(field, "expected_operation_highwater")) { bit = 4u; value = &highwater; }
+        else { valid = false; break; }
+        valid = !(seen & bit) && read_revision(&reader, value);
+        seen |= bit;
+    }
+    if (!valid || seen != 7u || token == 0 || !irr_json_end_object(&reader)) {
+        respond(resp, 400, "invalid_request", false);
+        return;
+    }
+    if (!source.state || !source.recover || !source.durable) {
+        respond(resp, 503, "recovery_not_attached", false);
+        return;
+    }
+    result_response(resp, source.recover(source.ctx, revision, token, highwater));
 }

@@ -18,7 +18,14 @@ namespace {
  * campaign amount/count [50..61], state [62], soak/warmup bounds [63..78],
  * limit latch [79]. No prior-boot monotonic timestamp is elapsed-time proof.
  * This is policy evidence, NOT a complete clean-run checkpoint or tank ledger. */
-constexpr uint8_t kPolicyBytes = 80u;
+/* v2 appends the exact recurrence, independent of global revision/dose:
+ * kind/mask/n-days/day/anchor/hour/minute/window [80..96], reserved [97]. */
+constexpr uint8_t kPolicyBytes = WateringLoop::kPolicyV2Bytes;
+static_assert(kPolicyBytes <= IRR_JOURNAL_MAX_PAYLOAD, "policy must fit one atomic journal frame");
+uint8_t policyLength(const uint8_t *b)
+{
+    return b[0] == 1u ? WateringLoop::kPolicyV1Bytes : WateringLoop::kPolicyV2Bytes;
+}
 void policyPut(uint8_t *p, uint64_t value, unsigned width)
 {
     for (unsigned i = 0; i < width; ++i) p[i] = static_cast<uint8_t>(value >> (8u * i));
@@ -28,6 +35,28 @@ uint64_t policyGet(const uint8_t *p, unsigned width)
     uint64_t value = 0;
     for (unsigned i = 0; i < width; ++i) value |= static_cast<uint64_t>(p[i]) << (8u * i);
     return value;
+}
+
+void policyRecurrence(uint8_t *b, const irr_recurrence_t &r)
+{
+    b[0] = static_cast<uint8_t>(r.kind);
+    b[1] = r.weekday_mask;
+    policyPut(b + 2, r.n_days, 2);
+    b[4] = r.day_of_month;
+    policyPut(b + 5, static_cast<uint64_t>(r.anchor_epoch), 8);
+    b[13] = r.hour;
+    b[14] = r.minute;
+    policyPut(b + 15, r.window_minutes, 2);
+}
+
+bool policyHasEvidence(const uint8_t *b)
+{
+    const bool schedule_evidence = (b[1] & 3u) == 1u &&
+        (policyGet(b + 10, 8) != UINT64_MAX ||
+        policyGet(b + 18, 8) != UINT64_MAX || policyGet(b + 26, 8) != UINT64_MAX ||
+        policyGet(b + 34, 4) != 0u);
+    return (b[1] & 12u) != 0u || schedule_evidence || policyGet(b + 38, 8) != 0u ||
+        policyGet(b + 50, 8) != 0u || b[62] != IRR_MOISTURE_IDLE || b[79] != 0u;
 }
 
 /* A fresh claim-free scheduler shares the full bounded window-span predicate,
@@ -79,7 +108,7 @@ bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
     if (store == nullptr) return true; /* standalone primitive harness */
     uint8_t bytes[kPolicyBytes]{};
     const auto &e = entries_[index];
-    bytes[0] = 1u;
+    bytes[0] = 2u;
     bytes[1] = static_cast<uint8_t>((e.schedule_enabled ? 1u : 0u) |
         (e.moisture_enabled ? 2u : 0u) | (st.evaluated ? 4u : 0u) |
         (st.scheduler.scan_incomplete ? 8u : 0u));
@@ -97,6 +126,7 @@ bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
     policyPut(bytes + 63, static_cast<uint64_t>(m.soak_duration_us), 8);
     policyPut(bytes + 71, static_cast<uint64_t>(m.warmup_duration_us), 8);
     bytes[79] = m.limit_pending ? 1u : 0u;
+    if (e.schedule_enabled) policyRecurrence(bytes + 80, e.schedule);
     if (irr_operation_store_append_policy(store, bytes, sizeof(bytes)) == IRR_OPERATION_STORE_OK) {
         std::memcpy(retained_policy_[index], bytes, sizeof(bytes));
         return true;
@@ -108,7 +138,8 @@ bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
 
 static bool policyStructure(const uint8_t *b, uint8_t len)
 {
-    if (b == nullptr || len != kPolicyBytes || b[0] != 1u || (b[1] & 0xf0u) != 0u ||
+    if (b == nullptr || !((len == WateringLoop::kPolicyV1Bytes && b[0] == 1u) ||
+        (len == kPolicyBytes && b[0] == 2u)) || (b[1] & 0xf0u) != 0u ||
         !irr_zone_id_valid(policyGet(b + 2, 8)) || b[62] > IRR_MOISTURE_LIMIT_REACHED ||
         b[79] > 1u || policyGet(b + 63, 8) >= static_cast<uint64_t>(IRR_TIME_NEVER) ||
         policyGet(b + 71, 8) >= static_cast<uint64_t>(IRR_TIME_NEVER)) return false;
@@ -123,6 +154,20 @@ static bool policyStructure(const uint8_t *b, uint8_t len)
         ((reserved == 0u) != (doses == 0u)) ||
         ((campaign == 0u) != (campaign_doses == 0u)) ||
         (b[62] == IRR_MOISTURE_AWAITING_SOAK && campaign == 0u)) return false;
+    if (b[0] == 2u) {
+        if (b[97] != 0u) return false;
+        if ((b[1] & 1u) != 0u) {
+            irr_recurrence_t r{};
+            r.kind = static_cast<irr_recur_kind_t>(b[80]); r.weekday_mask = b[81];
+            r.n_days = static_cast<uint16_t>(policyGet(b + 82, 2)); r.day_of_month = b[84];
+            r.anchor_epoch = static_cast<int64_t>(policyGet(b + 85, 8));
+            r.hour = b[93]; r.minute = b[94];
+            r.window_minutes = static_cast<uint16_t>(policyGet(b + 95, 2));
+            if (!irr_recurrence_valid(&r)) return false;
+        } else {
+            for (unsigned i = 80; i < 97; ++i) if (b[i] != 0u) return false;
+        }
+    }
     return true;
 }
 
@@ -135,10 +180,17 @@ bool WateringLoop::policyRecord(void *ctx, const uint8_t *b, uint8_t len, bool a
     for (size_t i = 0; i < loop.count_; ++i) {
         const auto &e = loop.entries_[i];
         if (e.zone_id != policyGet(b + 2, 8)) continue;
+        /* Unevaluated historical modes have no exclusions to restore. */
+        if (!policyHasEvidence(b) && (e.schedule_enabled != ((b[1] & 1u) != 0u) ||
+            e.moisture_enabled != ((b[1] & 2u) != 0u))) continue;
         EntryState st{};
-        if (!restorePolicy(e, b, loop.policy_recovery_now_, st)) return false;
+        if (!restorePolicy(e, b, loop.policy_recovery_now_, st)) {
+            loop.policy_ready_ = false;
+            return false;
+        }
         loop.states_[i] = st;
-        std::memcpy(loop.retained_policy_[i], b, kPolicyBytes);
+        std::memset(loop.retained_policy_[i], 0, kPolicyBytes);
+        std::memcpy(loop.retained_policy_[i], b, len);
     }
     return true;
 }
@@ -147,7 +199,13 @@ bool WateringLoop::restorePolicy(const WateringEntry &e, const uint8_t *b,
                                  irr_time_us now_us, EntryState &st)
 {
         if (e.schedule_enabled != ((b[1] & 1u) != 0u) ||
-            e.moisture_enabled != ((b[1] & 2u) != 0u)) return false;
+            e.moisture_enabled != ((b[1] & 2u) != 0u)) return !policyHasEvidence(b);
+        if (b[0] == 2u && e.schedule_enabled) {
+            uint8_t recurrence[17]{};
+            policyRecurrence(recurrence, e.schedule);
+            if (std::memcmp(recurrence, b + 80, sizeof(recurrence)) != 0 &&
+                policyHasEvidence(b)) return false;
+        }
         st.evaluated = (b[1] & 4u) != 0u;
         if (e.schedule_enabled && !e.moisture_enabled) {
             irr_scheduler_init(&st.scheduler, &e.schedule);
@@ -156,6 +214,17 @@ bool WateringLoop::restorePolicy(const WateringEntry &e, const uint8_t *b,
             st.scheduler.pending_claim_epoch = static_cast<int64_t>(policyGet(b + 26, 8));
             st.scheduler.missed_count = static_cast<uint32_t>(policyGet(b + 34, 4));
             st.scheduler.scan_incomplete = (b[1] & 8u) != 0u;
+            if (b[0] == 1u) {
+                /* v1 has no recurrence binding. Import timestamps as opaque
+                 * exclusion barriers, never as occurrences of the loaded rule.
+                 * This may skip an unclaimed overlapping legacy window; it
+                 * cannot reopen anything at/before the durable scan frontier. */
+                int64_t barrier = st.scheduler.scanned_through_epoch;
+                if (st.scheduler.last_claimed_epoch > barrier) barrier = st.scheduler.last_claimed_epoch;
+                if (st.scheduler.pending_claim_epoch > barrier) barrier = st.scheduler.pending_claim_epoch;
+                st.scheduler.last_claimed_epoch = barrier;
+                st.scheduler.pending_claim_epoch = -1;
+            }
         }
         if (e.moisture_enabled) {
             irr_moisture_init(&st.moisture, &e.moisture);
@@ -229,10 +298,12 @@ bool WateringLoop::retainedPolicyDigest(uint8_t digest[32]) const
         for (size_t i = 0; i < count_; ++i)
             if (entries_[i].zone_id > previous && (selected == count_ ||
                 entries_[i].zone_id < entries_[selected].zone_id)) selected = i;
-        if (selected == count_ || retained_policy_[selected][0] != 1u) return false;
+        if (selected == count_ || (retained_policy_[selected][0] != 1u &&
+            retained_policy_[selected][0] != 2u)) return false;
         previous = entries_[selected].zone_id;
-        /* Explicit v1 semantic fields, no raw object bytes or journal sequence. */
-        irr_sha256_update(&hash, retained_policy_[selected], kPolicyBytes);
+        if (policyGet(retained_policy_[selected] + 2, 8) != previous) return false;
+        /* Explicit versioned fields, no raw object bytes or journal sequence. */
+        irr_sha256_update(&hash, retained_policy_[selected], policyLength(retained_policy_[selected]));
     }
     irr_sha256_final(&hash, digest);
     return true;
@@ -287,12 +358,15 @@ bool WateringLoop::checkpointPolicyValid(const irr_operation_store_t &store,
             if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
                 if (!validatePolicy(const_cast<PolicyValidationWorkspace *>(&workspace), bytes, size, false))
                     return false;
-                if (policyGet(bytes + 2, 8) == previous) std::memcpy(latest, bytes, kPolicyBytes);
+                if (policyGet(bytes + 2, 8) == previous) {
+                    std::memset(latest, 0, sizeof(latest));
+                    std::memcpy(latest, bytes, size);
+                }
             }
             offset += length;
         }
-        if (latest[0] != 1u) return false;
-        irr_sha256_update(&hash, latest, sizeof(latest));
+        if (latest[0] != 1u && latest[0] != 2u) return false;
+        irr_sha256_update(&hash, latest, policyLength(latest));
     }
     uint8_t digest[32];
     return irr_sha256_final(&hash, digest) &&
@@ -309,12 +383,23 @@ bool WateringLoop::admissionPolicy(void *ctx, const DeliveryRequest &request,
         const auto &entry = loop.entries_[i];
         if (entry.destination != request.destination) continue;
         EntryState candidate = loop.states_[i];
+        if (request.trigger == IRR_OP_TRIGGER_SCHEDULED && entry.moisture_enabled) return false;
         if (entry.moisture_enabled) {
             if (candidate.moisture_pending != IRR_OPERATION_ID_NONE ||
                 !irr_moisture_record_dose(&candidate.moisture, request.volume_ul, now_us))
                 return false;
             candidate.evaluated = true;
         } else if (request.trigger == IRR_OP_TRIGGER_SCHEDULED) {
+            int64_t open = -1, close = -1;
+            if (!entry.schedule_enabled || !loop.scheduled_admission_pending_ ||
+                loop.scheduled_admission_now_us_ != now_us ||
+                loop.scheduled_admission_.zone_id != entry.zone_id ||
+                request.zone_id != entry.zone_id ||
+                request.civil_open_epoch_s != loop.scheduled_admission_.local_civil_open_epoch_s ||
+                !irr_scheduler_due(&candidate.scheduler, loop.scheduled_admission_epoch_s_, &open, &close) ||
+                open != request.civil_open_epoch_s || close != request.civil_close_epoch_s ||
+                loop.scheduled_admission_epoch_s_ < open ||
+                loop.scheduled_admission_epoch_s_ >= close) return false;
             if (!irr_scheduler_claim(&candidate.scheduler, request.civil_open_epoch_s)) return false;
             candidate.evaluated = true;
         } else return true;
@@ -377,6 +462,7 @@ bool WateringLoop::prepareConfiguration(irr_zone_id_t id, const WateringEntry *e
     EntryState next{};
     if (index < count_) next = states_[index];
     if (e == nullptr) {
+        if (entries_[index].schedule_enabled && next.evaluated) return false;
         /* A removed moisture context must not erase outstanding budgets/soak. */
         if (entries_[index].moisture_enabled &&
             (next.evaluated || next.moisture.reserved_ul != 0u ||
@@ -440,6 +526,7 @@ void WateringLoop::applyPreparedConfiguration()
         --count_;
         entries_[prepared_index_] = entries_[count_];
         states_[prepared_index_] = states_[count_];
+        std::memcpy(retained_policy_[prepared_index_], retained_policy_[count_], kPolicyBytes);
     } else {
         entries_[prepared_index_] = prepared_entry_;
         states_[prepared_index_] = prepared_state_;
@@ -567,7 +654,12 @@ bool WateringLoop::enqueueEntry(const WateringEntry &e, uint64_t volume_ul,
     r.window_close_us = window_close_us;
     r.civil_open_epoch_s = civil_open_epoch_s;
     r.civil_close_epoch_s = civil_close_epoch_s;
-    return wc_.enqueue(r, now_us, admitted_id);
+    scheduled_admission_pending_ = trigger == IRR_OP_TRIGGER_SCHEDULED;
+    scheduled_admission_ = {e.zone_id, civil_open_epoch_s};
+    scheduled_admission_now_us_ = now_us;
+    const bool admitted = wc_.enqueue(r, now_us, admitted_id);
+    scheduled_admission_pending_ = false;
+    return admitted;
 }
 
 /**
@@ -612,17 +704,30 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
     if (!policy_ready_ || !automatic_admission_enabled_ ||
         (configuration_managed_ && !configuration_authority_ready_))
         return wc_.step(now_us, fb, epoch_s);
+    if (now_us < 0 || now_us == IRR_TIME_NEVER || now_us < last_policy_step_us_)
+        return wc_.step(now_us, fb, epoch_s);
+    last_policy_step_us_ = now_us;
+    scheduled_admission_epoch_s_ = epoch_s;
     for (size_t i = 0; i < count_; i++) {
         WateringEntry &e = entries_[i];
         EntryState &st = states_[i];
 
-        /* Schedule-driven: claim only once the delivery is actually enqueued,
-         * so a full queue never loses an occurrence. */
+        /* Queue feasibility precedes the durable policy barrier. Once the
+         * barrier commits, a failed ADMIT/crash must not reopen the occurrence. */
         if (e.schedule_enabled && !e.moisture_enabled) {
+            if (epoch_s < 0 || epoch_s < st.scheduler.scanned_through_epoch) continue;
+            const bool first_evaluation = !st.evaluated;
             st.evaluated = true;
             const auto before = st.scheduler;
             irr_scheduler_advance(&st.scheduler, epoch_s);
-            if ((before.scanned_through_epoch != st.scheduler.scanned_through_epoch ||
+            int64_t previous_open = -1, next_open = -1;
+            const bool previous_available = irr_scheduler_next(&before, 0, &previous_open, nullptr);
+            const bool next_available = irr_scheduler_next(&st.scheduler, 0, &next_open, nullptr);
+            /* A scan frontier only excludes occurrences as their windows close.
+             * Persist first evaluation and exclusion transitions, not every second.
+             * Claim barriers still persist the full current scan before ADMIT. */
+            if ((first_evaluation ||
+                 previous_available != next_available || previous_open != next_open ||
                  before.pending_claim_epoch != st.scheduler.pending_claim_epoch ||
                  before.missed_count != st.scheduler.missed_count ||
                  before.scan_incomplete != st.scheduler.scan_incomplete) &&

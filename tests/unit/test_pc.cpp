@@ -1445,7 +1445,7 @@ static void test_target_missing_drivers_never_claim_valid_or_isolated(void)
     TEST_ASSERT_NOT_EQUAL(IRR_VALIDITY_VALID, irr_pc_measured_dose(&pc, &dose));
 
     irr_pc_node_ctx_t node = {};
-    node.core = &pc;
+    irr_pc_node_init(&node, &pc, 0);
     irr_msg_t request = {}, response = {};
     request.type = IRR_MSG_TELEMETRY;
     TEST_ASSERT_TRUE(irr_pc_node_apply(&node, &request, &response, in.now_us));

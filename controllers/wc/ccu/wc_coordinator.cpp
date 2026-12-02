@@ -936,7 +936,8 @@ bool WateringCoordinator::recordTerminal(irr_operation_outcome_t outcome,
  * @brief Durably finish a queued cancellation.
  */
 bool WateringCoordinator::finishQueuedCancellation(const DeliveryRequest &r,
-                                                   irr_time_us now)
+                                                   irr_time_us now,
+                                                   irr_operation_rejection_t reason)
 {
     if (!irr_operation_id_valid(r.operation_id)) {
         /* Corrupt queue identity: no terminal outcome can be attributed. */
@@ -963,7 +964,7 @@ bool WateringCoordinator::finishQueuedCancellation(const DeliveryRequest &r,
     irr_operation_result_t result{};
     result.id = r.operation_id;
     result.outcome = IRR_OP_OUTCOME_CANCELLED;
-    result.rejection = IRR_OP_REJECT_NONE;
+    result.rejection = reason;
     result.isolation_quality = (uint8_t)IRR_ISOLATION_NONE;
     result.finished_us = now;
     if (irr_operation_store_finish(store_, &result, nullptr) !=
@@ -976,6 +977,33 @@ bool WateringCoordinator::finishQueuedCancellation(const DeliveryRequest &r,
         return false;
     }
     return true;
+}
+
+void WateringCoordinator::expireQueued(irr_time_us now, int64_t civil_epoch_s)
+{
+    if (now < 0 || now == IRR_TIME_NEVER || store_fenced_) return;
+    for (size_t i = 0; i < queue_count_;) {
+        const DeliveryRequest &r = queue_[(queue_head_ + i) % kMaxQueue];
+        irr_operation_rejection_t reason = IRR_OP_REJECT_NONE;
+        if (now >= r.deadline) reason = IRR_OP_REJECT_EXPIRED;
+        else if ((r.window_close_us != IRR_TIME_NEVER && now >= r.window_close_us) ||
+                 (r.civil_close_epoch_s != 0 && civil_epoch_s >= r.civil_close_epoch_s))
+            reason = IRR_OP_REJECT_WINDOW;
+        if (reason == IRR_OP_REJECT_NONE) {
+            ++i;
+            continue;
+        }
+        if (!finishQueuedCancellation(r, now, reason)) {
+            /* The journal may contain an unconfirmed terminal. Never dispatch
+             * behind it, and stop active hydraulics through the safety path. */
+            abortAll(now);
+            return;
+        }
+        for (size_t j = i; j + 1u < queue_count_; ++j)
+            queue_[(queue_head_ + j) % kMaxQueue] = queue_[(queue_head_ + j + 1u) % kMaxQueue];
+        queue_[(queue_head_ + queue_count_ - 1u) % kMaxQueue] = DeliveryRequest{};
+        --queue_count_;
+    }
 }
 
 /**
@@ -1342,6 +1370,7 @@ WcCommand WateringCoordinator::step(irr_time_us now, const Feedback &fb, int64_t
         if (recovery_required && (store_->ready || store_->recovery_latched)) inhibitAllDestinations();
         stopForSafety(now); /* cancellation may fail; active stop/isolation still runs */
     }
+    expireQueued(now, civil_epoch_s);
     if (phase_ == DeliveryPhase::Idle && queue_count_ > 0 && !store_fenced_) {
         DeliveryRequest next = queue_[queue_head_];
         queue_head_ = (queue_head_ + 1) % kMaxQueue;

@@ -1,7 +1,9 @@
 /* Shared app state + one-shot SSE snapshot polling. */
 
 const state = {
-  connected: false,  // SSE snapshot received
+  connected: false,  // A validated, unexpired SSE snapshot is available.
+  connection: "connecting",
+  snapshot: null,
   status: null,      // /status
   devices: null,     // /devices
   telemetry: null,   // /telemetry/current
@@ -14,10 +16,11 @@ const listeners = [];
 
 function subscribe(fn) {
   listeners.push(fn);
+  return () => { const index = listeners.indexOf(fn); if (index >= 0) listeners.splice(index, 1); };
 }
 
 function notify() {
-  for (const fn of listeners) {
+  for (const fn of [...listeners]) {
     try {
       fn(state);
     } catch (e) {
@@ -31,33 +34,102 @@ function setState(patch) {
   notify();
 }
 
-/* The host emits a single snapshot per (re)connect; the browser re-opens the
- * stream every 2 s on error/close so "live" refresh is reconnect-driven. */
+const SNAPSHOT_MAX_AGE_MS = 6000;
+let snapshotReceivedAt = null;
+let snapshotGeneration = 0;
+let snapshotStream = null;
+let snapshotRetry = null;
+let snapshotDeadline = null;
+
+/* A receipt refreshes transport evidence only, never sensor age or permission. */
+function snapshotFresh() {
+  const age = snapshotReceivedAt === null ? Infinity : performance.now() - snapshotReceivedAt;
+  return state.connected && age >= 0 && age < SNAPSHOT_MAX_AGE_MS;
+}
+
+function liveHealth() {
+  const snap = state.snapshot;
+  if (!snapshotFresh() || !snap) return "unknown";
+  if (snap.source === "owner") {
+    if (!snap.run_available || !snap.readiness_available || snap.state === "unavailable") return "unknown";
+    if (snap.phase !== "open" || !snap.authority || !snap.global_ready || snap.reasons.length || snap.state === "inhibited") return "warn";
+    return snap.eligibility_complete && snap.admission_eligible && snap.state === "ready" ? "ok" : "unknown";
+  }
+  return typeof snap.degraded === "boolean" ? (snap.degraded ? "warn" : "ok") : "unknown";
+}
+
+function validSnapshot(snap) {
+  if (!snap || typeof snap !== "object" || Array.isArray(snap)) return false;
+  if (snap.source === "owner") {
+    return snap.mode === "owner" && ["unavailable", "inhibited", "eligibility_unknown", "ready"].includes(snap.state) &&
+      [null, "bootstrap", "open", "closed", "suspended", "revoked"].includes(snap.phase) &&
+      ["run_available", "readiness_available", "authority", "global_ready", "eligibility_complete", "admission_eligible"]
+        .every(key => typeof snap[key] === "boolean") &&
+      (snap.reasons === null ? !snap.readiness_available : Array.isArray(snap.reasons) &&
+        snap.reasons.every(reason => reason && typeof reason.code === "string" && reason.scope === "global"));
+  }
+  return (snap.source === undefined || snap.source === "legacy") && snap.state === "ready" &&
+    ["auto", "slave", "test"].includes(snap.mode) && typeof snap.watering_active === "boolean" &&
+    typeof snap.run_status === "string" && (snap.degraded === undefined || typeof snap.degraded === "boolean");
+}
+
+/* One-shot SSE is full resnapshot polling, not a replayable event journal.
+ * Own reconnection so a silent socket, malformed response or old callback cannot
+ * keep a green status or introduce a second polling loop. No command is retried. */
 function connectSSE() {
-  const es = new EventSource(API + "/events");
+  const generation = ++snapshotGeneration;
+  if (snapshotStream) snapshotStream.close();
+  clearTimeout(snapshotRetry);
+  clearTimeout(snapshotDeadline);
+  snapshotStream = null;
   let gotSnapshot = false;
-  es.addEventListener("snapshot", (e) => {
-    try {
-      const snap = JSON.parse(e.data);
-      gotSnapshot = true;
-      setState({
-        connected: true,
-        status: Object.assign({}, state.status, {
-          state: snap.state,
-          mode: snap.mode,
-          watering_active: snap.watering_active,
-          run_status: snap.run_status,
-        }),
-      });
-    } catch (err) {
-      /* ignore malformed snapshot */
-    }
-  });
-  es.onerror = () => {
-    es.close();
-    if (!gotSnapshot) {
-      setState({ connected: false });
-    }
-    setTimeout(connectSSE, 2000);
+  const reconnect = () => {
+    if (generation !== snapshotGeneration) return;
+    if (snapshotStream) snapshotStream.close();
+    snapshotStream = null;
+    clearTimeout(snapshotDeadline);
+    if (!gotSnapshot || !snapshotFresh()) {
+      setState({ connected: false, connection: "reconnecting" });
+    } else setState({ connection: "refreshing" });
+    clearTimeout(snapshotRetry);
+    snapshotRetry = setTimeout(connectSSE, 2000);
+    // The full snapshot must expire even between one-shot reconnects.
+    if (snapshotFresh()) snapshotDeadline = setTimeout(() => {
+      if (generation === snapshotGeneration) setState({ connected: false, connection: "stale" });
+    }, Math.max(0, SNAPSHOT_MAX_AGE_MS - (performance.now() - snapshotReceivedAt)));
   };
+  if (!snapshotFresh()) setState({ connected: false, connection: "connecting" });
+  snapshotDeadline = setTimeout(() => {
+    if (generation !== snapshotGeneration) return;
+    setState({ connected: false, connection: "stale" });
+    gotSnapshot = false;
+    reconnect();
+  }, snapshotReceivedAt === null ? SNAPSHOT_MAX_AGE_MS :
+    Math.max(0, SNAPSHOT_MAX_AGE_MS - (performance.now() - snapshotReceivedAt)) || SNAPSHOT_MAX_AGE_MS);
+  try {
+    const es = new EventSource(API + "/events");
+    snapshotStream = es;
+    es.addEventListener("snapshot", e => {
+      if (generation !== snapshotGeneration || snapshotStream !== es) return;
+      try {
+        const snap = JSON.parse(e.data);
+        if (!validSnapshot(snap)) throw new Error("Invalid snapshot");
+        gotSnapshot = true;
+        snapshotReceivedAt = performance.now();
+        clearTimeout(snapshotDeadline);
+        snapshotDeadline = setTimeout(() => {
+          if (generation !== snapshotGeneration) return;
+          setState({ connected: false, connection: "stale" });
+          gotSnapshot = false;
+          reconnect();
+        }, SNAPSHOT_MAX_AGE_MS);
+        setState({ connected: true, connection: "live", snapshot: snap });
+      } catch (err) {
+        gotSnapshot = false;
+        setState({ connected: false, connection: "invalid" });
+        reconnect();
+      }
+    });
+    es.onerror = reconnect;
+  } catch (err) { reconnect(); }
 }

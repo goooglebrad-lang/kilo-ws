@@ -56,6 +56,8 @@ typedef struct {
     irr_operation_compact_workspace_t workspace;
     irr_operation_compact_checkpoint_fn checkpoint_codec;
     void *checkpoint_ctx;
+    /* V2/98-byte per-zone replacement snapshots include exact recurrence. */
+    bool policy_v2_approved;
 } irr_operation_compact_request_t;
 
 typedef struct {

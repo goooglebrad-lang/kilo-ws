@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include "shared/data/operation_compact.h"
+#include "controllers/wc/ccu/ccu_runtime.h"
 
 namespace irr { namespace wc { class CcuRuntime; }
 namespace host {
@@ -27,8 +28,12 @@ public:
     bool open(const char *state_directory, const char *profile_path,
               bool provision, std::string &error);
     bool enableFirstRun(std::string &error);
+    wc::CcuRuntime::CleanRunResult recoverIdleRun(uint64_t expected_revision,
+        uint64_t expected_run_token, uint64_t expected_operation_highwater,
+        irr_time_us now_us);
     /** Explicit opt-in to synthetic model-session observation, never wire proof. */
     bool modelSessionObservation(irr_time_us &quiet_us, irr_time_us &max_age_us) const;
+    irr_operation_store_status_t lookupOperation(irr_operation_id_t id, irr_operation_view_t &out);
 private:
     struct State;
     std::unique_ptr<State> state_;

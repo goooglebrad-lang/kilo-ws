@@ -71,8 +71,10 @@ static bool binding_conflict(const irr_config_zone_t *a, const irr_config_zone_t
  * @param z   Receives the normalized zone.
  * @return    false when the zone is invalid or inconsistent.
  */
-static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
+static bool normalize_checked(const irr_config_zone_t *in, irr_config_zone_t *z,
+                              const char **field, const char **reason)
 {
+#define REJECT(f, r) do { *field = (f); *reason = (r); return false; } while (0)
     if (in == NULL || in->id == 0u || in->id == UINT64_MAX ||
         in->pc_serial == 0u || in->outlet > IRR_ZONE_PHYSICAL_OUTLET_MAX ||
         (in->network != IRR_NETWORK_PYRAMID && in->network != IRR_NETWORK_TRUNK) ||
@@ -82,7 +84,7 @@ static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
         (unsigned)in->recurrence.kind > IRR_RECUR_MONTHLY ||
         in->plant_count < 1u ||
         (in->network == IRR_NETWORK_PYRAMID &&
-         (in->plant_count & (in->plant_count - 1u)) != 0u)) return false;
+         (in->plant_count & (in->plant_count - 1u)) != 0u)) REJECT("zone", "invalid_identity_or_shape");
     memset(z, 0, sizeof(*z));
     z->id = in->id; z->pc_serial = in->pc_serial; z->vc_serial = in->vc_serial;
     z->soil_serial = in->soil_serial; z->outlet = in->outlet;
@@ -91,11 +93,15 @@ static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
     if (z->policy == IRR_CONFIG_OFF) return true;
     z->dose_ul = in->dose_ul;
     uint64_t multiplier = z->basis == IRR_CONFIG_PER_PLANT ? z->plant_count : 1u;
-    if (z->dose_ul == 0u || z->dose_ul > (UINT64_MAX - 1u) / multiplier ||
-        in->max_runtime_us <= 0 || in->max_runtime_us >= IRR_TIME_NEVER ||
-        in->volume_limit_ul == UINT64_MAX || in->volume_limit_ul < z->dose_ul * multiplier ||
-        !irr_recurrence_valid(&in->recurrence) ||
-        (uint64_t)in->max_runtime_us > (uint64_t)in->recurrence.window_minutes * 60000000u) return false;
+    if (z->dose_ul == 0u) REJECT("dose_ul", "positive_dose_required");
+    if (z->dose_ul > (UINT64_MAX - 1u) / multiplier) REJECT("dose_ul", "scaled_dose_overflow");
+    if (in->max_runtime_us <= 0 || in->max_runtime_us >= IRR_TIME_NEVER)
+        REJECT("max_runtime_us", "finite_positive_runtime_required");
+    if (in->volume_limit_ul == UINT64_MAX || in->volume_limit_ul < z->dose_ul * multiplier)
+        REJECT("volume_limit_ul", "ceiling_below_effective_dose");
+    if (!irr_recurrence_valid(&in->recurrence)) REJECT("recurrence", "invalid_recurrence");
+    if ((uint64_t)in->max_runtime_us > (uint64_t)in->recurrence.window_minutes * 60000000u)
+        REJECT("max_runtime_us", "runtime_exceeds_window");
     z->max_runtime_us = in->max_runtime_us; z->volume_limit_ul = in->volume_limit_ul;
     z->recurrence = in->recurrence;
     /* Unused recurrence basis members are normalized, not persisted as noise. */
@@ -105,12 +111,19 @@ static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
     }
     if (z->recurrence.kind != IRR_RECUR_MONTHLY) z->recurrence.day_of_month = 0;
     if (z->policy == IRR_CONFIG_MOISTURE) {
-        if (z->soil_serial == 0u) return false;
+        if (z->soil_serial == 0u) REJECT("soil_serial", "soil_binding_required");
         z->moisture = in->moisture;
         z->moisture.dose_ul = z->dose_ul * multiplier;
-        if (!irr_moisture_config_valid(&z->moisture)) return false;
+        if (!irr_moisture_config_valid(&z->moisture)) REJECT("moisture", "invalid_moisture_limits");
     }
     return true;
+#undef REJECT
+}
+
+static bool normalize(const irr_config_zone_t *in, irr_config_zone_t *z)
+{
+    const char *field, *reason;
+    return normalize_checked(in, z, &field, &reason);
 }
 
 bool irr_config_zone_budget_feasible(const irr_config_zone_t *zone,
@@ -338,13 +351,15 @@ static irr_config_status_t commit(irr_config_service_t *s, const irr_config_zone
     return IRR_CONFIG_OK;
 }
 
-/** @brief Create or update a zone configuration under revision CAS. */
-irr_config_status_t irr_config_service_upsert(irr_config_service_t *s, const irr_config_zone_t *input,
-    uint64_t expected, uint64_t *out_id, uint64_t *out_revision)
+irr_config_status_t irr_config_service_validate(const irr_config_service_t *s,
+    const irr_config_zone_t *input, uint64_t expected, irr_config_validation_t *out)
 {
-    if (s == NULL || input == NULL || out_id == NULL || out_revision == NULL) return IRR_CONFIG_INVALID;
-    if (!s->snapshot.ready) return IRR_CONFIG_NOT_READY;
+    if (s == NULL || input == NULL || out == NULL) return IRR_CONFIG_INVALID;
+    if (!s->snapshot.ready || s->validate == NULL) return IRR_CONFIG_NOT_READY;
     if (expected != s->snapshot.revision) return IRR_CONFIG_STALE;
+    irr_config_validation_t result = {0};
+    result.revision = s->snapshot.revision;
+    result.field = "zone"; result.reason = "valid";
     irr_config_zone_t candidate = *input, z;
     int idx = candidate.id == 0u ? -1 : index_of(&s->snapshot, candidate.id);
     if (candidate.id == 0u) {
@@ -352,9 +367,36 @@ irr_config_status_t irr_config_service_upsert(irr_config_service_t *s, const irr
         if (s->snapshot.highwater >= UINT64_MAX - 1u) return IRR_CONFIG_EXHAUSTED;
         candidate.id = s->snapshot.highwater + 1u;
     } else if (idx < 0) return IRR_CONFIG_NOT_FOUND;
-    if (!normalize(&candidate, &z) || !s->validate(s->ctx, &z)) return IRR_CONFIG_INVALID;
-    for (uint32_t i = 0; i < s->snapshot.count; ++i)
-        if ((int)i != idx && binding_conflict(&z, &s->snapshot.zones[i])) return IRR_CONFIG_INVALID;
+    if (!normalize_checked(&candidate, &z, &result.field, &result.reason)) {
+        *out = result; return IRR_CONFIG_OK;
+    }
+    for (uint32_t i = 0; i < s->snapshot.count; ++i) {
+        if ((int)i != idx && binding_conflict(&z, &s->snapshot.zones[i])) {
+            result.field = "binding"; result.reason = "conflicting_route";
+            *out = result; return IRR_CONFIG_OK;
+        }
+    }
+    if (!s->validate(s->ctx, &z)) {
+        result.field = "binding"; result.reason = "commissioning_projection_or_budget";
+        *out = result; return IRR_CONFIG_OK;
+    }
+    result.valid = true; result.normalized_candidate = z;
+    result.effective_dose_ul = z.dose_ul * (z.basis == IRR_CONFIG_PER_PLANT ? z.plant_count : 1u);
+    *out = result;
+    return IRR_CONFIG_OK;
+}
+
+/** @brief Create or update a zone configuration under revision CAS. */
+irr_config_status_t irr_config_service_upsert(irr_config_service_t *s, const irr_config_zone_t *input,
+    uint64_t expected, uint64_t *out_id, uint64_t *out_revision)
+{
+    if (s == NULL || input == NULL || out_id == NULL || out_revision == NULL) return IRR_CONFIG_INVALID;
+    irr_config_validation_t validation;
+    irr_config_status_t checked = irr_config_service_validate(s, input, expected, &validation);
+    if (checked != IRR_CONFIG_OK) return checked;
+    if (!validation.valid) return IRR_CONFIG_INVALID;
+    irr_config_zone_t z = validation.normalized_candidate;
+    int idx = index_of(&s->snapshot, z.id);
     const irr_config_zone_t *old = idx < 0 ? NULL : &s->snapshot.zones[idx];
     if (old != NULL) {
         uint8_t a[SIZE], b[SIZE]; encode(a, old, 1u, false); encode(b, &z, 1u, false);

@@ -32,14 +32,19 @@ const ledger = (patch = {}) => ({ source: "owner", read_only: true, readable: tr
 const flush = async () => { for (let i = 0; i < 40; ++i) await Promise.resolve(); };
 async function harness({ handler, section = "control", liveBase } = {}) {
   const root = new Element("div"), calls = [];
-  const context = vm.createContext({ console,
+  let now = 0, fresh = true, listener;
+  const timers = new Map(); let timerId = 0;
+  const context = vm.createContext({ console, AbortController,
     document: { createElement: tag => new Element(tag), getElementById: () => root },
     setState: () => {}, state: {},
+    snapshotFresh: () => fresh, performance: { now: () => now },
+    subscribe: fn => { listener = fn; return () => { listener = null; }; },
+    setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id),
     fetch: async (url, options = {}) => {
       const call = { path: url.replace("/api/v1", ""), body: options.body && JSON.parse(options.body) };
       calls.push(call);
       if (liveBase) return fetch(liveBase + url, { ...options, signal: AbortSignal.timeout(5000) });
-      const result = handler && await handler(call);
+      const result = handler && await handler(call, options);
       const body = result === undefined ? (call.path === "/config/owner" ? { available: true, durable: true, revision } :
         call.path === "/control/run" ? runView() : call.path === "/maintenance" ? ledger() :
           { transition_acknowledged: true, reason: "ok" }) : result;
@@ -69,6 +74,9 @@ async function harness({ handler, section = "control", liveBase } = {}) {
     choice.listeners.change();
   };
   return { root, calls, context, all, button, input, click, choose,
+    disconnect: () => { fresh = false; if (listener) listener(); },
+    reconnect: async () => { fresh = true; context.state.snapshot = {}; if (listener) listener(); await flush(); },
+    expire: () => { now += 6000; for (const fn of [...timers.values()]) fn(); timers.clear(); },
     text: () => all().map(n => n.textContent).join("\n"), posts: () => calls.filter(c => c.body !== undefined) };
 }
 
@@ -80,6 +88,124 @@ test("owner load makes no AUTO, raw output, legacy status or enable request", as
   assert.ok(h.all().some(n => n.tag === "a" && n.href === "#watering"));
   assert.match(h.text(), /open/);
   assert.match(h.text(), new RegExp(revision));
+});
+
+const interrupted = () => ({ ...runView("suspended", { run_token_highwater: revision,
+  operation_id_highwater: "9007199254740993", recovered: false }), recovery_supported: true });
+
+test("idle recovery requires a new deliberate choice bound to exact durable high-waters", async () => {
+  let recovered = false;
+  const h = await harness({ handler: c => {
+    if (c.path === "/control/run") return recovered ? runView("closed", { recovered: true }) : interrupted();
+    if (c.path === "/control/recover") { recovered = true; return { transition_acknowledged: true }; }
+  } });
+  assert.equal(h.posts().length, 0);
+  await h.click("Recover interrupted idle run");
+  assert.equal(h.button("Confirm idle recovery").disabled, true);
+  const choice = h.input("I explicitly choose recovery without enabling watering");
+  assert.equal(choice.checked, false);
+  choice.checked = true; choice.listeners.change();
+  await h.click("Confirm idle recovery");
+  assert.deepEqual(h.posts(), [{ path: "/control/recover", body: { expected_revision: revision,
+    expected_run_token: revision, expected_operation_highwater: "9007199254740993" } }]);
+  assert.match(h.text(), /Watering remains disabled and devices disarmed/);
+  assert.equal(h.button("Recover interrupted idle run").disabled, true);
+  await h.click("Explicit clean OPEN");
+  assert.equal(h.button("Confirm clean transition").disabled, true);
+  assert.equal(h.posts().length, 1);
+});
+
+test("lost recovery response and unavailable readback never enable or retry", async () => {
+  let lost = false;
+  const h = await harness({ handler: c => {
+    if (c.path === "/control/run") { if (lost) throw new Error("offline readback"); return interrupted(); }
+    if (c.path === "/control/recover") { lost = true; throw new Error("lost recovery response"); }
+  } });
+  await h.click("Recover interrupted idle run");
+  const choice = h.input("I explicitly choose recovery without enabling watering");
+  choice.checked = true; choice.listeners.change(); await h.click("Confirm idle recovery");
+  assert.match(h.text(), /lost recovery response/); assert.match(h.text(), /offline readback/);
+  assert.equal(h.button("Recover interrupted idle run").disabled, true);
+  assert.equal(h.button("Explicit clean OPEN").disabled, true);
+  assert.equal(h.posts().length, 1);
+});
+
+test("revoked, owned, unsupported and malformed-token runs cannot offer idle recovery", async () => {
+  for (const patch of [{ recovery_supported: false }, { run: { ...interrupted().run, revoked: true } },
+    { run: { ...interrupted().run, owned: true } }, { run: { ...interrupted().run, run_token_highwater: "0" } },
+    { run: { ...interrupted().run, operation_id_highwater: 9007199254740992 } }]) {
+    const h = await harness({ handler: c => c.path === "/control/run" ? { ...interrupted(), ...patch } : undefined });
+    assert.equal(h.button("Recover interrupted idle run").disabled, true); assert.equal(h.posts().length, 0);
+  }
+});
+
+test("ABORT during idle recovery confirmation cancels the local authority to submit", async () => {
+  const h = await harness({ handler: c => c.path === "/control/run" ? interrupted() : undefined });
+  await h.click("Recover interrupted idle run");
+  const choice = h.input("I explicitly choose recovery without enabling watering");
+  choice.checked = true; choice.listeners.change();
+  await h.click("Global ABORT"); await h.click("Confirm idle recovery");
+  assert.deepEqual(h.posts(), [{ path: "/operations/abort", body: {} }]);
+});
+
+test("expired run readback or disconnected snapshots disable ordinary transitions, not ABORT", async () => {
+  for (const invalidate of ["expire", "disconnect"]) {
+    const h = await harness();
+    await h.click("Clean CLOSE"); h.choose("true");
+    h[invalidate](); await h.click("Confirm clean transition");
+    assert.equal(h.posts().length, 0);
+    await h.click("Global ABORT");
+    assert.deepEqual(h.posts(), [{ path: "/operations/abort", body: {} }]);
+  }
+});
+
+test("ABORT immediately fences a pending recovery dialog before its HTTP response", async () => {
+  let release;
+  const h = await harness({ handler: c => c.path === "/control/run" ? interrupted() :
+    c.path === "/operations/abort" ? new Promise(resolve => { release = resolve; }) : undefined });
+  await h.click("Recover interrupted idle run");
+  const choice = h.input("I explicitly choose recovery without enabling watering");
+  choice.checked = true; choice.listeners.change();
+  const request = h.button("Global ABORT").listeners.click(); await flush();
+  await h.click("Confirm idle recovery");
+  assert.deepEqual(h.posts(), [{ path: "/operations/abort", body: {} }]);
+  release({}); await request;
+});
+
+test("hung run readback is aborted and a complete reconnect can read again without commands", async () => {
+  let hung = true;
+  const h = await harness({ handler: (c, options) => {
+    if (c.path === "/control/run" && hung) return new Promise((resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(new Error("read deadline exceeded")));
+    });
+  } });
+  assert.equal(h.button("Clean CLOSE").disabled, true);
+  h.expire(); await flush();
+  assert.match(h.text(), /read deadline exceeded/);
+  assert.equal(h.button("Clean CLOSE").disabled, true);
+  hung = false; await h.reconnect();
+  assert.equal(h.button("Clean CLOSE").disabled, false);
+  assert.equal(h.posts().length, 0);
+});
+
+test("pre-ABORT readback cannot restore enable eligibility after its late response", async () => {
+  let release;
+  const h = await harness({ handler: c => c.path === "/control/run" ? new Promise(resolve => { release = resolve; }) : undefined });
+  await h.click("Global ABORT");
+  release(runView("closed")); await flush();
+  assert.equal(h.button("Explicit clean OPEN").disabled, true);
+  assert.deepEqual(h.posts(), [{ path: "/operations/abort", body: {} }]);
+});
+
+test("leaving Control cancels its subscription and discards late readback", async () => {
+  let release;
+  const h = await harness({ handler: c => c.path === "/control/run" ? new Promise(resolve => { release = resolve; }) : undefined });
+  h.context.leaveControl();
+  const count = h.calls.length;
+  await h.reconnect(); assert.equal(h.calls.length, count);
+  release(runView("closed")); await flush();
+  assert.equal(h.button("Explicit clean OPEN").disabled, true);
+  assert.equal(h.posts().length, 0);
 });
 
 test("CLOSE dialog requires labeled explicit choice and cancel has no side effects", async () => {

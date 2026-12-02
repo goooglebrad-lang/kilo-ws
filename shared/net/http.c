@@ -14,14 +14,19 @@
 
 /**
  * @brief Write a byte span to the stream.
- * @param s     Transport stream.
+ * @param s     Response bound to the transport stream.
  * @param data  Bytes to write.
  * @param len   Number of bytes.
  * @return      true when the transport write succeeds.
  */
-static bool stream_write(irr_http_stream_t *s, const void *data, size_t len)
+static bool stream_write(irr_http_response_t *s, const void *data, size_t len)
 {
-    return s->write(s->ctx, (const uint8_t *)data, len) == 0;
+    if (s->write_failed) return false;
+    if (s->stream->write(s->stream->ctx, (const uint8_t *)data, len) != 0) {
+        s->write_failed = true;
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -30,7 +35,7 @@ static bool stream_write(irr_http_stream_t *s, const void *data, size_t len)
  * @param str  String to write.
  * @return     true when the transport write succeeds.
  */
-static bool stream_write_str(irr_http_stream_t *s, const char *str)
+static bool stream_write_str(irr_http_response_t *s, const char *str)
 {
     return stream_write(s, str, strlen(str));
 }
@@ -41,7 +46,7 @@ static bool stream_write_str(irr_http_stream_t *s, const char *str)
  * @param v  Value to write.
  * @return   true when every byte write succeeds.
  */
-static bool stream_write_u(irr_http_stream_t *s, size_t v)
+static bool stream_write_u(irr_http_response_t *s, size_t v)
 {
     char tmp[24];
     int i = 0;
@@ -63,7 +68,7 @@ static bool stream_write_u(irr_http_stream_t *s, size_t v)
  * @param v  Value to write.
  * @return   true when every byte write succeeds.
  */
-static bool stream_write_hex(irr_http_stream_t *s, size_t v)
+static bool stream_write_hex(irr_http_response_t *s, size_t v)
 {
     static const char digits[] = "0123456789abcdef";
     char tmp[2 * sizeof(size_t)];
@@ -148,7 +153,7 @@ const char *irr_http_reason(int status)
  */
 static void send_status(irr_http_response_t *resp, int status)
 {
-    irr_http_stream_t *s = resp->stream;
+    irr_http_response_t *s = resp;
     stream_write_str(s, "HTTP/1.1 ");
     stream_write_u(s, (size_t)status);
     stream_write_str(s, " ");
@@ -164,7 +169,7 @@ static void send_status(irr_http_response_t *resp, int status)
  */
 static void send_header(irr_http_response_t *resp, const char *name, const char *value)
 {
-    irr_http_stream_t *s = resp->stream;
+    irr_http_response_t *s = resp;
     stream_write_str(s, name);
     stream_write_str(s, ": ");
     stream_write_str(s, value);
@@ -177,8 +182,7 @@ static void send_header(irr_http_response_t *resp, const char *name, const char 
  */
 static void end_headers(irr_http_response_t *resp)
 {
-    stream_write_str(resp->stream, "\r\n");
-    resp->headers_sent = true;
+    if (stream_write_str(resp, "\r\n")) resp->headers_sent = true;
 }
 
 /**
@@ -202,7 +206,7 @@ void irr_http_respond_begin(irr_http_response_t *resp, int status,
                             const char *content_type, const char *content_encoding,
                             size_t content_length)
 {
-    irr_http_stream_t *s = resp->stream;
+    irr_http_response_t *s = resp;
     send_status(resp, status);
     send_header(resp, "Content-Type", content_type);
     if (content_encoding != NULL) {
@@ -221,7 +225,7 @@ void irr_http_respond_begin(irr_http_response_t *resp, int status,
 void irr_http_respond_body(irr_http_response_t *resp, const uint8_t *data, size_t len)
 {
     if (len != 0u) {
-        stream_write(resp->stream, data, len);
+        stream_write(resp, data, len);
     }
 }
 
@@ -255,7 +259,7 @@ void irr_http_sse_begin(irr_http_response_t *resp)
     send_header(resp, "Connection", "keep-alive");
     send_header(resp, "Transfer-Encoding", "chunked");
     end_headers(resp);
-    resp->chunked = true;
+    if (!resp->write_failed) resp->chunked = true;
 }
 
 /**
@@ -267,11 +271,12 @@ void irr_http_sse_begin(irr_http_response_t *resp)
  */
 static bool write_chunk(irr_http_response_t *resp, const void *data, size_t len)
 {
+    if (resp->write_failed) return false;
     if (len == 0u) return true;
-    return stream_write_hex(resp->stream, len) &&
-        stream_write_str(resp->stream, "\r\n") &&
-        stream_write(resp->stream, data, len) &&
-        stream_write_str(resp->stream, "\r\n");
+    return stream_write_hex(resp, len) &&
+        stream_write_str(resp, "\r\n") &&
+        stream_write(resp, data, len) &&
+        stream_write_str(resp, "\r\n");
 }
 
 /**
@@ -286,11 +291,11 @@ static bool write_chunk(irr_http_response_t *resp, const void *data, size_t len)
 static bool write_sse_field(irr_http_response_t *resp, const char *prefix,
                             size_t prefix_len, const char *data, size_t len)
 {
-    return stream_write_hex(resp->stream, prefix_len + len + 1u) &&
-        stream_write_str(resp->stream, "\r\n") &&
-        stream_write(resp->stream, prefix, prefix_len) &&
-        (len == 0u || stream_write(resp->stream, data, len)) &&
-        stream_write_str(resp->stream, "\n\r\n");
+    return stream_write_hex(resp, prefix_len + len + 1u) &&
+        stream_write_str(resp, "\r\n") &&
+        stream_write(resp, prefix, prefix_len) &&
+        (len == 0u || stream_write(resp, data, len)) &&
+        stream_write_str(resp, "\n\r\n");
 }
 
 /**
@@ -303,7 +308,7 @@ static bool write_sse_field(irr_http_response_t *resp, const char *prefix,
 bool irr_http_sse_send(irr_http_response_t *resp, const char *event, size_t event_len,
                        const char *data, size_t data_len)
 {
-    if (resp == NULL || resp->stream == NULL || !resp->chunked ||
+    if (resp == NULL || resp->stream == NULL || resp->write_failed || !resp->chunked ||
         event_len > IRR_HTTP_MAX_SSE_EVENT || data_len > IRR_HTTP_MAX_SSE_DATA ||
         (event == NULL && event_len != 0u) || (data == NULL && data_len != 0u))
         return false;
@@ -337,7 +342,7 @@ void irr_http_chunked_begin(irr_http_response_t *resp, int status,
     send_header(resp, "Connection", "close");
     send_header(resp, "Transfer-Encoding", "chunked");
     end_headers(resp);
-    resp->chunked = true;
+    if (!resp->write_failed) resp->chunked = true;
 }
 
 /**
@@ -356,7 +361,7 @@ void irr_http_send_chunk(irr_http_response_t *resp, const uint8_t *data, size_t 
  */
 void irr_http_chunked_end(irr_http_response_t *resp)
 {
-    stream_write_str(resp->stream, "0\r\n\r\n");
+    stream_write_str(resp, "0\r\n\r\n");
     resp->chunked = false;
 }
 
@@ -365,8 +370,7 @@ void irr_http_chunked_end(irr_http_response_t *resp)
  */
 void irr_http_sse_end(irr_http_response_t *resp)
 {
-    stream_write_str(resp->stream, "0\r\n\r\n");
-    resp->chunked = false;
+    irr_http_chunked_end(resp);
 }
 
 /* ---- request parsing --------------------------------------------------- */
@@ -518,6 +522,7 @@ int irr_http_serve_guarded(irr_http_stream_t *stream, irr_http_request_t *req,
     resp.stream = stream;
     resp.headers_sent = false;
     resp.chunked = false;
+    resp.write_failed = false;
 
     memset(req, 0, sizeof(*req));
     req->content_type[0] = '\0';
@@ -609,9 +614,16 @@ int irr_http_serve_guarded(irr_http_stream_t *stream, irr_http_request_t *req,
         }
     }
 
-    if (guard && !guard(guard_ctx, req, &resp)) {
-        if (!resp.headers_sent) return reject_request(&resp, 403);
-        return 0;
+    if (guard) {
+        bool allowed = guard(guard_ctx, req, &resp);
+        if (resp.write_failed) return -1;
+        if (!allowed) {
+            if (!resp.headers_sent) {
+                (void)reject_request(&resp, 403);
+                return resp.write_failed ? -1 : 1;
+            }
+            return 0;
+        }
     }
     if (strcmp(req->method, "POST") == 0 || strcmp(req->method, "OPTIONS") == 0) {
         if (!irr_http_request_origin_allowed(req)) return reject_request(&resp, 403);
@@ -641,7 +653,7 @@ int irr_http_serve_guarded(irr_http_stream_t *stream, irr_http_request_t *req,
     /* Same-origin OPTIONS never grants cross-origin access. */
     if (strcmp(req->method, "OPTIONS") == 0) {
         irr_http_respond(&resp, 204, "text/plain", NULL, 0);
-        return 0;
+        return resp.write_failed ? -1 : 0;
     }
     if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "POST") != 0)
         return reject_request(&resp, 405);
@@ -654,19 +666,19 @@ int irr_http_serve_guarded(irr_http_stream_t *stream, irr_http_request_t *req,
             if (resp.chunked) {
                 /* handler started SSE; it is expected to end it. */
             }
-            return 0;
+            return resp.write_failed ? -1 : 0;
         }
     }
 
     if (fallback != NULL) {
         fallback(req, &resp);
-        return 0;
+        return resp.write_failed ? -1 : 0;
     }
 
     irr_http_respond(&resp, 404, "application/json; charset=utf-8",
                      (const uint8_t *)"{\"error\":\"not_found\"}",
                      sizeof("{\"error\":\"not_found\"}") - 1u);
-    return 0;
+    return resp.write_failed ? -1 : 0;
 }
 
 /**

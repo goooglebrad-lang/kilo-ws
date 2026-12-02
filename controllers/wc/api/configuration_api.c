@@ -235,12 +235,14 @@ void irr_wc_configuration_zones(const irr_http_request_t *req,irr_http_response_
     for(uint32_t i=(uint32_t)v[0];i<end;++i) { if(i!=v[0]) append(&n,","); serialize_zone(&n,&scratch.zones[i]); }
     append(&n,"]}"); respond(resp,200,n);
 }
-static void mutation(const irr_http_request_t *req,irr_http_response_t *resp,bool remove)
+static void mutation(const irr_http_request_t *req,irr_http_response_t *resp,unsigned action)
 {
+    const bool remove = action == 1;
     static const field upsert_fields[]={{"expected_revision",UINT64_MAX,true},{"zone",0,false}};
     static const field delete_fields[]={{"expected_revision",UINT64_MAX,true},{"id",UINT64_MAX,true}};
     irr_config_zone_t z; memset(&z,0,sizeof(z)); uint64_t v[2]={0}; uint32_t seen=0;
-    if(req->query[0]!='\0' || req->body_len>IRR_HTTP_MAX_BODY) {
+    if(strcmp(req->method,"POST")!=0 || req->query[0]!='\0' ||
+       req->body_too_large || req->body_len>IRR_HTTP_MAX_BODY) {
         failure(resp,IRR_CONFIG_INVALID); return;
     }
     parser p={(const char *)req->body,(const char *)req->body+req->body_len};
@@ -249,6 +251,22 @@ static void mutation(const irr_http_request_t *req,irr_http_response_t *resp,boo
     }
     ws(&p); if(p.p!=p.end || (remove && v[1]==0)) { failure(resp,IRR_CONFIG_INVALID); return; }
     if(!irr_wc_configuration_attached()) { failure(resp,IRR_CONFIG_NOT_READY); return; }
+    if(action == 2) {
+        if(source.validate == NULL) { failure(resp,IRR_CONFIG_NOT_READY); return; }
+        irr_config_validation_t result = {0};
+        irr_config_status_t status = source.validate(source.ctx, &z, v[0], &result);
+        if(status != IRR_CONFIG_OK) { failure(resp,status); return; }
+        if(result.field == NULL || result.reason == NULL || result.revision != v[0]) {
+            failure(resp,IRR_CONFIG_NOT_READY); return;
+        }
+        size_t n=0;
+        append(&n,"{\"revision\":\"%"PRIu64"\",\"valid\":%s,\"field\":\"%s\",\"reason\":\"%s\",\"permission\":false,\"reservation\":false,\"normalized_candidate\":",
+            result.revision,result.valid?"true":"false",result.field,result.reason);
+        if(result.valid) serialize_zone(&n,&result.normalized_candidate); else append(&n,"null");
+        append(&n,",\"effective_dose_ul\":");
+        if(result.valid) append(&n,"\"%"PRIu64"\"",result.effective_dose_ul); else append(&n,"null");
+        append(&n,"}"); respond(resp,200,n); return;
+    }
     uint64_t id=v[1],revision=0;
     irr_config_status_t status=remove?source.remove(source.ctx,id,v[0],&revision):source.upsert(source.ctx,&z,v[0],&id,&revision);
     if(status!=IRR_CONFIG_OK) { failure(resp,status); return; }
@@ -256,30 +274,62 @@ static void mutation(const irr_http_request_t *req,irr_http_response_t *resp,boo
     append(&n,",\"id\":\"%"PRIu64"\",\"committed_revision\":\"%"PRIu64"\"}",id,revision);
     respond(resp,200,n);
 }
-void irr_wc_configuration_upsert(const irr_http_request_t *req,irr_http_response_t *resp) { mutation(req,resp,false); }
-void irr_wc_configuration_delete(const irr_http_request_t *req,irr_http_response_t *resp) { mutation(req,resp,true); }
+void irr_wc_configuration_upsert(const irr_http_request_t *req,irr_http_response_t *resp) { mutation(req,resp,0); }
+void irr_wc_configuration_delete(const irr_http_request_t *req,irr_http_response_t *resp) { mutation(req,resp,1); }
+void irr_wc_configuration_validate(const irr_http_request_t *req,irr_http_response_t *resp) { mutation(req,resp,2); }
 
-void irr_wc_configuration_preview(const irr_http_request_t *req,irr_http_response_t *resp)
+static bool selected_query(const irr_http_request_t *req, uint64_t v[2])
 {
-    uint64_t v[2]={0}; unsigned seen=0;
+    unsigned seen=0;
     const char *p=req->query;
     const char *keys[]={"zone_id","expected_revision"};
     if (strcmp(req->method,"GET")!=0 || req->body_len!=0 || req->body_too_large) {
-        failure(resp,IRR_CONFIG_INVALID); return;
+        return false;
     }
     while (*p!='\0') {
         const char *key=p; while (*p!='\0' && *p!='=') ++p;
-        if (*p!='=') { failure(resp,IRR_CONFIG_INVALID); return; }
+        if (*p!='=') return false;
         unsigned i; for(i=0;i<2;++i)
             if ((size_t)(p-key)==strlen(keys[i]) && memcmp(key,keys[i],(size_t)(p-key))==0) break;
-        if(i==2 || (seen&(1u<<i))!=0) { failure(resp,IRR_CONFIG_INVALID); return; }
+        if(i==2 || (seen&(1u<<i))!=0) return false;
         seen|=1u<<i; const char *value=++p; while(*p!='\0' && *p!='&') ++p;
         if(!decimal(value,(size_t)(p-value),UINT64_MAX,&v[i]) || (*p=='&' && p[1]=='\0')) {
-            failure(resp,IRR_CONFIG_INVALID); return;
+            return false;
         }
         if(*p=='&') ++p;
     }
-    if(seen!=3 || v[0]==0) { failure(resp,IRR_CONFIG_INVALID); return; }
+    return seen==3 && v[0]!=0;
+}
+
+void irr_wc_configuration_explain(const irr_http_request_t *req,irr_http_response_t *resp)
+{
+    uint64_t v[2]={0};
+    if(!selected_query(req,v)) { failure(resp,IRR_CONFIG_INVALID); return; }
+    if(source.explain==NULL) { failure(resp,IRR_CONFIG_NOT_READY); return; }
+    irr_ccu_config_explanation_t result={0};
+    irr_config_status_t code=source.explain(source.ctx,v[0],v[1],&result);
+    if(code!=IRR_CONFIG_OK) { failure(resp,code); return; }
+    if(result.zone_id!=v[0] || result.revision!=v[1] || result.effective_revision!=v[1]) {
+        failure(resp,IRR_CONFIG_NOT_READY); return;
+    }
+    const bool active=result.zone.policy!=IRR_CONFIG_OFF;
+    const bool moisture=result.zone.policy==IRR_CONFIG_MOISTURE;
+    const char *stored=active?"stored":"inactive";
+    size_t n=0;
+    append(&n,"{\"zone_id\":\"%"PRIu64"\",\"revision\":\"%"PRIu64"\",\"effective_revision\":\"%"PRIu64"\",\"zone\":",
+        result.zone_id,result.revision,result.effective_revision);
+    serialize_zone(&n,&result.zone);
+    append(&n,",\"recurrence_role\":\"%s\",\"plant_multiplier\":%"PRIu32",\"effective_dose_ul\":\"%"PRIu64"\",\"permission\":false,\"classifications\":{\"identity\":\"stored\",\"binding\":\"stored\",\"policy\":\"stored\",\"recurrence\":\"%s\",\"dose\":\"%s\",\"effective_dose\":\"%s\",\"moisture_dose\":\"%s\",\"runtime\":\"%s\",\"ceiling\":\"%s\",\"soil_binding\":\"%s\",\"presence_history\":\"unsupported\"}}",
+        !active?"inactive":moisture?"moisture_eligibility_only":"configured_schedule",
+        result.plant_multiplier,result.effective_dose_ul,stored,stored,active?"derived":"inactive",
+        moisture?"derived":"inactive",stored,stored,moisture?"stored":"inactive");
+    respond(resp,200,n);
+}
+
+void irr_wc_configuration_preview(const irr_http_request_t *req,irr_http_response_t *resp)
+{
+    uint64_t v[2]={0};
+    if(!selected_query(req,v)) { failure(resp,IRR_CONFIG_INVALID); return; }
     if(source.preview==NULL) { failure(resp,IRR_CONFIG_NOT_READY); return; }
     irr_ccu_policy_preview_t result={0};
     irr_config_status_t code=source.preview(source.ctx,v[0],v[1],&result);

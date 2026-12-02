@@ -1,9 +1,18 @@
 /* Control section: mode radios, pump toggle, per-valve open/close, run state. */
 
 let controlLoad = 0;
+let stopControlLive = () => {};
+
+function leaveControl() {
+  ++controlLoad;
+  stopControlLive();
+  stopControlLive = () => {};
+}
 
 async function loadControl() {
   const generation = ++controlLoad;
+  stopControlLive();
+  stopControlLive = () => {};
   const el = document.getElementById("control-content");
   try {
     let owner;
@@ -49,7 +58,20 @@ function renderOwnerControl(el, initialOwner) {
   const facts = document.createElement("dl");
   facts.className = "debug-dl";
   card.appendChild(facts);
-  let owner = initialOwner, run = null, pending = false, readable = false, choosing = false;
+  let owner = initialOwner, run = null, pending = false, readable = false, choosing = false, recoverySupported = false;
+  let receivedAt = null, expiry = null, lastSnapshot = state.snapshot, aborting = false;
+  let readGeneration = 0, readController = null, disposed = false;
+  function invalidateRead() {
+    ++readGeneration;
+    readable = false;
+    receivedAt = null;
+    clearTimeout(expiry);
+    if (readController) { readController.abort(); readController = null; pending = false; }
+  }
+  const freshRead = () => readable && !aborting && snapshotFresh() && receivedAt !== null &&
+    performance.now() >= receivedAt && performance.now() - receivedAt < 6000;
+  const u64 = value => typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) &&
+    BigInt(value) <= 18446744073709551615n;
   const button = (key, action) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -60,11 +82,14 @@ function renderOwnerControl(el, initialOwner) {
   };
   const reason = e => e.body && e.body.reason ? e.message + ": " + e.body.reason : e.message;
   button("control_owner_abort", async () => {
+    aborting = true;
+    invalidateRead();
+    update();
     try {
       await postJson("/operations/abort", {});
       feedback.textContent = t("control_owner_abort_pending");
     } catch (e) { feedback.textContent = reason(e); }
-    readable = false;
+    aborting = false;
     update();
   });
   const operations = document.createElement("a");
@@ -74,24 +99,38 @@ function renderOwnerControl(el, initialOwner) {
   const refresh = button("control_owner_read", () => read());
   const close = button("control_owner_close", () => deliberate(true));
   const open = button("control_owner_open", () => deliberate(false));
+  const recover = button("control_owner_recover", () => deliberate(false, true));
   function update() {
+    if (readable && !freshRead()) readable = false;
     facts.innerHTML = "";
     appendRun(facts, t("control_owner_phase"), readable ? run.phase : t("status_unavailable"));
     appendRun(facts, t("control_owner_revision"), readable ? owner.revision : null);
     appendRun(facts, t("control_owner_restart"), readable && run.close && typeof run.close.desired_enable_on_restart === "boolean"
       ? String(run.close.desired_enable_on_restart) : null);
+    appendRun(facts, t("control_owner_recovered"), readable && typeof run.recovered === "boolean" ? String(run.recovered) : null);
     close.disabled = choosing || pending || !readable || run.phase !== "open" || run.owned !== true || run.revoked !== false;
     open.disabled = choosing || pending || !readable || run.revoked !== false ||
       !(run.phase === "bootstrap" || (run.phase === "closed" && run.closed_eligibility === true));
+    recover.disabled = choosing || pending || !readable || !recoverySupported || run.phase !== "suspended" ||
+      run.owned !== false || run.revoked !== false || !u64(run.run_token_highwater) || run.run_token_highwater === "0" ||
+      !u64(run.operation_id_highwater);
     refresh.disabled = choosing || pending;
   }
   async function read() {
-    if (pending) return;
+    if (pending || aborting || disposed) return;
+    if (!snapshotFresh()) { readable = false; update(); return; }
+    clearTimeout(expiry);
     pending = true;
     readable = false;
     update();
+    const controller = new AbortController();
+    const generation = ++readGeneration;
+    readController = controller;
+    const timeout = setTimeout(() => controller.abort(), 6000);
     try {
-      const [config, view] = await Promise.all([getJson("/config/owner"), getJson("/control/run")]);
+      const [config, view] = await Promise.all([getJson("/config/owner", { signal: controller.signal }),
+        getJson("/control/run", { signal: controller.signal })]);
+      if (disposed || generation !== readGeneration) return;
       if (!(config.available || config.durable) || typeof config.revision !== "string" ||
           !/^(0|[1-9][0-9]{0,19})$/.test(config.revision) ||
           BigInt(config.revision) > 18446744073709551615n || view.state_unavailable !== false || !view.run ||
@@ -100,27 +139,39 @@ function renderOwnerControl(el, initialOwner) {
       }
       owner = config;
       run = view.run;
+      recoverySupported = view.recovery_supported === true;
+      receivedAt = performance.now();
       readable = true;
+      expiry = setTimeout(() => { readable = false; update(); }, 6000);
     } catch (e) {
+      if (disposed || generation !== readGeneration) return;
       feedback.textContent = (feedback.textContent ? feedback.textContent + "\n" : "") +
         t("control_owner_uncertain") + " " + reason(e);
-    } finally { pending = false; update(); }
+    } finally {
+      clearTimeout(timeout); controller.abort();
+      if (!disposed && generation === readGeneration) { readController = null; pending = false; update(); }
+    }
   }
-  function deliberate(isClose) {
-    if ((isClose ? close : open).disabled) return;
+  function deliberate(isClose, isRecovery = false) {
+    if (disposed) return;
+    update();
+    if ((isRecovery ? recover : isClose ? close : open).disabled) return;
     choosing = true;
     update();
     const revision = owner.revision;
+    const token = run.run_token_highwater, highwater = run.operation_id_highwater;
     const dialog = document.createElement("dialog");
     dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-label", t(isClose ? "control_owner_close" : "control_owner_open"));
+    dialog.setAttribute("aria-label", t(isRecovery ? "control_owner_recover" : isClose ? "control_owner_close" : "control_owner_open"));
     const explanation = document.createElement("p");
-    explanation.textContent = t(isClose ? "control_owner_close_explain" : "control_owner_open_explain") +
+    explanation.textContent = t(isRecovery ? "control_owner_recover_explain" : isClose ? "control_owner_close_explain" : "control_owner_open_explain") +
       " " + t("control_owner_revision") + ": " + revision;
+    if (isRecovery) explanation.textContent += " / " + t("control_owner_run_token") + ": " + token +
+      " / " + t("control_owner_operation_highwater") + ": " + highwater;
     dialog.appendChild(explanation);
     const label = document.createElement("label");
     const labelText = document.createElement("span");
-    labelText.textContent = t(isClose ? "control_owner_choice" : "control_owner_enable_choice");
+    labelText.textContent = t(isRecovery ? "control_owner_recover_choice" : isClose ? "control_owner_choice" : "control_owner_enable_choice");
     label.appendChild(labelText);
     const choice = document.createElement(isClose ? "select" : "input");
     choice.setAttribute("aria-label", labelText.textContent);
@@ -137,7 +188,7 @@ function renderOwnerControl(el, initialOwner) {
     dialog.appendChild(label);
     const confirm = document.createElement("button");
     confirm.type = "button";
-    confirm.textContent = t("control_owner_confirm");
+    confirm.textContent = t(isRecovery ? "control_owner_recover_confirm" : "control_owner_confirm");
     confirm.disabled = true;
     choice.addEventListener("change", () => { confirm.disabled = isClose ? !["true", "false"].includes(choice.value) : choice.checked !== true; });
     const dismiss = () => { if (dialog.close) dialog.close(); dialog.remove(); choosing = false; update(); };
@@ -147,17 +198,19 @@ function renderOwnerControl(el, initialOwner) {
     cancel.textContent = t("control_owner_cancel");
     cancel.addEventListener("click", dismiss);
     confirm.addEventListener("click", async () => {
-      if (confirm.disabled || pending || !readable || owner.revision !== revision) return;
+      update();
+      if (disposed || confirm.disabled || pending || !readable || owner.revision !== revision) return;
       confirm.disabled = true;
-      const body = isClose ? { expected_revision: revision, desired_enable_on_restart: choice.value === "true" } :
+      const body = isRecovery ? { expected_revision: revision, expected_run_token: token, expected_operation_highwater: highwater } :
+        isClose ? { expected_revision: revision, desired_enable_on_restart: choice.value === "true" } :
         { expected_revision: revision, explicit_enable: true };
       dismiss();
       pending = true;
       readable = false;
       update();
       try {
-        const result = await postJson(isClose ? "/control/clean-close" : "/control/clean-open", body);
-        feedback.textContent = result.transition_acknowledged === true ? t("control_owner_ack") :
+        const result = await postJson(isRecovery ? "/control/recover" : isClose ? "/control/clean-close" : "/control/clean-open", body);
+        feedback.textContent = result.transition_acknowledged === true ? t(isRecovery ? "control_owner_recover_ack" : "control_owner_ack") :
           t("control_owner_uncertain") + " " + (result.reason || "");
       } catch (e) { feedback.textContent = reason(e) + " " + t("control_owner_uncertain"); }
       finally { pending = false; await read(); }
@@ -169,6 +222,14 @@ function renderOwnerControl(el, initialOwner) {
     if (dialog.show) dialog.show();
     else dialog.setAttribute("open", "");
   }
+  const unsubscribe = subscribe(() => {
+    if (!snapshotFresh()) { invalidateRead(); update(); }
+    else if (state.snapshot !== lastSnapshot) {
+      lastSnapshot = state.snapshot;
+      if (!choosing && !pending) read();
+    }
+  });
+  stopControlLive = () => { disposed = true; invalidateRead(); update(); unsubscribe(); };
   update();
   if (initialOwner) read();
 }

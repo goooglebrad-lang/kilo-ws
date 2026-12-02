@@ -7,16 +7,77 @@
 
 #include "controllers/pc/pc_node.h"
 
+#include <string.h>
+
+void irr_pc_node_init(irr_pc_node_ctx_t *ctx, irr_pc_t *core, uint32_t serial)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->core = core;
+    ctx->serial = serial;
+}
+
 /**
  * @brief Apply one wire message to the PC core and build the response.
  */
 bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
                        irr_time_us now_us)
 {
+    return irr_pc_node_apply_from(ctx, in, out, now_us, 0, 0);
+}
+
+bool irr_pc_node_apply_from(void *ctx, const irr_msg_t *in, irr_msg_t *out,
+                            irr_time_us now_us, uint8_t source, uint16_t session)
+{
     irr_pc_node_ctx_t *c = (irr_pc_node_ctx_t *)ctx;
     uint64_t operation_id = 0;
     bool applied = false;
     bool invalid = false;
+    bool identified = true;
+    irr_pc_node_replay_t intent = {0};
+    intent.source = source;
+    intent.session = session;
+    intent.command = (uint8_t)in->type;
+    switch (in->type) {
+    case IRR_MSG_PC_START:
+        intent.operation_id = in->u.pc_start.operation_id;
+        intent.volume_ul = in->u.pc_start.volume_ul;
+        intent.timeout_ms = in->u.pc_start.timeout_ms;
+        intent.permit_ms = in->u.pc_start.permit_ms;
+        intent.valve_index = in->u.pc_start.valve_index;
+        break;
+    case IRR_MSG_PC_STOP:
+        intent.operation_id = in->u.pc_stop.operation_id;
+        break;
+    case IRR_MSG_PC_RENEW:
+        intent.operation_id = in->u.pc_renew.operation_id;
+        intent.renewal_seq = in->u.pc_renew.renewal_seq;
+        intent.permit_ms = in->u.pc_renew.permit_ms;
+        break;
+    default:
+        identified = false;
+        break;
+    }
+    if (identified) {
+        for (uint8_t i = 0; i < c->replay_count; ++i) {
+            const irr_pc_node_replay_t *entry = &c->replay[i];
+            if (entry->source != source || entry->session != session ||
+                entry->command != intent.command ||
+                entry->operation_id != intent.operation_id ||
+                entry->renewal_seq != intent.renewal_seq) continue;
+            /* Compare wire fields, not padded structs or receipt-derived times.
+             * A hit must not consult or mutate current operation state. */
+            const bool exact = entry->volume_ul == intent.volume_ul &&
+                entry->timeout_ms == intent.timeout_ms &&
+                entry->permit_ms == intent.permit_ms &&
+                entry->valve_index == intent.valve_index;
+            out->type = IRR_MSG_COMMAND_RESULT;
+            out->u.command_result.command = intent.command;
+            out->u.command_result.operation_id = intent.operation_id;
+            out->u.command_result.result = exact ? IRR_COMMAND_RESULT_DUPLICATE :
+                IRR_COMMAND_RESULT_CONFLICT;
+            return true;
+        }
+    }
 
     switch (in->type) {
     case IRR_MSG_HELLO:
@@ -121,7 +182,11 @@ bool irr_pc_node_apply(void *ctx, const irr_msg_t *in, irr_msg_t *out,
     out->type = IRR_MSG_COMMAND_RESULT;
     out->u.command_result.command = (uint8_t)in->type;
     out->u.command_result.operation_id = operation_id;
-    /* The boolean core API cannot distinguish a replay from fresh acceptance. */
+    if (identified && applied) {
+        c->replay[c->replay_next] = intent;
+        c->replay_next = (uint8_t)((c->replay_next + 1u) % IRR_PC_NODE_REPLAY_CAPACITY);
+        if (c->replay_count < IRR_PC_NODE_REPLAY_CAPACITY) c->replay_count++;
+    }
     out->u.command_result.result = applied ? IRR_COMMAND_RESULT_APPLIED :
         invalid ? IRR_COMMAND_RESULT_INVALID :
         (c->core->state == IRR_PC_STATE_FAULT ||

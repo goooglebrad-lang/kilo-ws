@@ -121,6 +121,7 @@ struct irr_http_response_t {
     irr_http_stream_t *stream; /**< Borrowed transport stream. */
     bool headers_sent; /**< true once the header block has been terminated. */
     bool chunked; /**< true while a chunked/SSE response is active. */
+    bool write_failed; /**< Sticky transport failure; all later writes are suppressed. */
 };
 
 /**
@@ -268,7 +269,8 @@ void irr_http_sse_begin(irr_http_response_t *resp);
  *
  * Accepts bounded borrowed spans; no NUL terminators are required. Invalid
  * lengths, NUL bytes and event-name line injection are rejected before
- * writing. Data line endings are normalized into separate SSE data fields.
+ * writing without marking a transport failure. Data line endings are normalized
+ * into separate SSE data fields. A transport failure suppresses all later writes.
  *
  * @param resp       Response begun with irr_http_sse_begin().
  * @param event      Event name span; may be NULL when @p event_len is 0.

@@ -29,6 +29,10 @@ typedef struct {
     /** Optional pure persisted-zone preview, using actual owner monotonic time. */
     irr_config_status_t (*preview)(void *ctx, uint64_t zone_id,
         uint64_t expected_revision, irr_ccu_policy_preview_t *out);
+    irr_config_status_t (*validate)(void *ctx, const irr_config_zone_t *zone,
+        uint64_t expected_revision, irr_config_validation_t *out);
+    irr_config_status_t (*explain)(void *ctx, uint64_t zone_id,
+        uint64_t expected_revision, irr_ccu_config_explanation_t *out);
 } irr_wc_configuration_source_t;
 
 /** Attach a complete borrowed callback port; NULL resets it before owner teardown. */
@@ -43,6 +47,8 @@ void irr_wc_configuration_arm(const irr_http_request_t *req, irr_http_response_t
  * uint64 decimals, and no body. UTC epochs/revisions/IDs serialize as strings;
  * missing epochs are null. Preview is eligibility only, never permission. */
 void irr_wc_configuration_preview(const irr_http_request_t *req, irr_http_response_t *resp);
+void irr_wc_configuration_validate(const irr_http_request_t *req, irr_http_response_t *resp);
+void irr_wc_configuration_explain(const irr_http_request_t *req, irr_http_response_t *resp);
 
 #ifdef __cplusplus
 }

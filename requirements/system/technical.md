@@ -18,10 +18,18 @@ The system shall boot safe and explicitly select either WC-controlled or standal
 
 A single command arbiter shall own each hydraulic resource across automatic, manual, maintenance, self-test, and update operations, serializing all shared-manifold/common-meter deliveries with no simultaneous pumps; the queue shall be bounded and deterministic with fair order, expiry, and explicit rejection.
 
+Manual requests shall share the durable automatic FIFO without interrupting active
+delivery or bypassing existing admission/dispatch guards. Waiting and total-live
+capacity shall be reported separately and saturation explicitly rejected without
+allocating another operation. Every tick shall durably cancel expired/closed-window
+waiting work before removal and release its shared reservation exactly once while
+preserving survivor order. Terminal persistence failure shall fence new work and
+retain the active safety-stop path. Waiting shall not extend original deadlines.
+
 - **Origin:** GR-02
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** GR-02 · F36
-- **Verify:** GS-07/GS-12
+- **Verify:** GS-07/GS-12 (full draw-class/target qualification pending); test_ccu_runtime · test_wc_coordinator · test_operation_api · test_control_run_api · test_host_owner_http · test_browser_watering (durable manual FIFO/expiry milestone; docs/implementing.md)
 - **Task:** GP-18
 - **Evidence:** —
 - **Deprecated by:** —
@@ -54,10 +62,12 @@ The system shall separate monotonic safety time from valid UTC with an explicit 
 
 The system shall persist occurrence identity, claims, operation status, budget reservations, and soak recovery state before irreversible actuation; configuration changes shall not recreate eligible occurrences, and interrupted runs shall recover as aborted or uncertain with outputs off, never automatically delivering the remaining portion after reboot.
 
+Software occurrence identity shall explicitly name its local civil time basis. Durable claims shall bind recurrence semantics independently of dose/global revision, precede admission, and retain conservative exclusion evidence through legacy-record recovery and compaction. A claim-only interrupted write sequence shall never reopen the occurrence; invalid/backward clock authority shall not grant a claim. Scan-write coalescing shall preserve closed-window exclusions even when counters saturate. Explicit idle recovery shall record a disabled audit checkpoint, preserve uncertain water/revocation, and require a separate fresh explicit enable.
+
 - **Origin:** GR-17
-- **Added:** 2026-11-07 · **Changed:** 2026-11-15
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** GR-17 · F08
-- **Verify:** GS-19; test_operation_store · test_ccu_runtime · test_watering_loop · test_host_owner_http (verified same-writer policy/V5 reservation/settlement, rebase and restriction preservation; complete clean checkpoints and remaining wet-operation/target contracts pending; docs/implementing.md)
+- **Verify:** GS-19; test_operation_store · test_ccu_runtime · test_watering_loop · test_operation_compact · test_idle_recovery_http · test_host_owner_http (software occurrence/idle-recovery milestone and durable reservation/settlement, rebase and restriction preservation; unknown-water reconciliation, target durability/RTC qualification pending; docs/implementing.md)
 - **Task:** GP-11
 - **Evidence:** —
 - **Deprecated by:** —
@@ -90,10 +100,18 @@ The system shall publish a fault matrix with detection evidence, severity, affec
 
 Configurations and calibrations shall be versioned and validated for units, ranges, overflow, and cross-field constraints before narrowing, using atomic revisions with readback and explicit effective status; edits to a relevant active run shall be rejected or staged until stopped, and every exposed setting shall affect behavior or be clearly unsupported or read-only.
 
+Unsaved draft inspection shall share canonical normalization and semantic checks
+with save, bind its result to the supplied revision, and return stable field/reason
+evidence without invoking preparation, journal writes/rebind, arming changes,
+policy/campaign mutation or ID/water allocation. A valid draft shall not imply
+later save/admission permission. Saved effective explanation shall use the control
+projection and classify current stored/derived/inactive/unsupported values; missing
+historical field-presence evidence shall not be invented as explicit or inherited.
+
 - **Origin:** GR-31
-- **Added:** 2026-11-07 · **Changed:** 2026-11-14
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** GR-31 · F21 · F32
-- **Verify:** GS-18/GS-32; test_config_service · test_ccu_runtime · test_watering_loop · test_wc_api_json (verified portable/validation milestones; production owner routing and full closure pending; docs/implementing.md)
+- **Verify:** GS-18/GS-32; test_config_service · test_configuration_api · test_host_control_owner · test_ccu_runtime · test_browser_watering · test_host_owner_http (pure inspection/effective explanation and portable validation milestones; full provenance/calibration/target closure pending; docs/implementing.md)
 - **Task:** GP-09
 - **Evidence:** —
 - **Deprecated by:** —
@@ -114,10 +132,16 @@ The system shall define crash-durable commit separately from in-memory acceptanc
 
 The system shall store production operation records capturing operation/zone/device IDs, trigger, config/calibration revision, requested/common-meter/estimated-destination/uncertain volume, start/end monotonic and valid civil times, outcome, fault, and isolation quality; replacement shall preserve historical attribution.
 
+Retained-ID reads shall preserve typed lookup results: only a complete validated
+retained-journal absence may be reported as not retained. Storage/corruption/identity
+and unavailable evidence shall not become absence or zero delivery. Wide values,
+unknown times and owner provenance shall remain exact, and readback shall not
+claim live execution, full lifetime coverage or admission/recovery permission.
+
 - **Origin:** GR-33
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-01
 - **Trace:** GR-33 · F11 · F39
-- **Verify:** GS-05/GS-34
+- **Verify:** GS-05/GS-34 (complete typed history/physical attribution pending); test_operation_api · test_ccu_runtime · test_browser_history · test_host_owner_http (typed retained-ID readback milestone; docs/implementing.md)
 - **Task:** GP-27
 - **Evidence:** —
 - **Deprecated by:** —

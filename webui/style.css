@@ -140,6 +140,7 @@ h3 { font-size: 1.05rem; margin: 0 0 0.5rem; }
 
 .status-ok { color: var(--ok); }
 .status-warn { color: var(--warn); }
+.status-unknown { color: var(--muted); }
 .status-err { color: var(--err); }
 .status-online { color: var(--ok); }
 .status-offline { color: var(--err); }

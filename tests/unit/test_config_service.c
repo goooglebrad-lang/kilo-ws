@@ -559,9 +559,49 @@ static void test_recovery_revalidates_permanent_budget_without_rewriting_media(v
     TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
 }
 
+static void test_draft_validation_is_pure_and_shared_with_save(void)
+{
+    recover();
+    irr_config_zone_t z = zone();
+    uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+    irr_config_service_t prior = service;
+    irr_config_validation_t result;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, irr_config_service_validate(&service, &z, 0, &result));
+    TEST_ASSERT_TRUE(result.valid); TEST_ASSERT_EQUAL_UINT64(1, result.normalized_candidate.id);
+    TEST_ASSERT_EQUAL_UINT64(40, result.effective_dose_ul);
+    TEST_ASSERT_EQUAL_UINT64(40, result.normalized_candidate.moisture.dose_ul);
+    TEST_ASSERT_EQUAL_MEMORY(&prior, &service, sizeof(service));
+    TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes)); TEST_ASSERT_EQUAL_UINT(0, prepares);
+    const irr_config_zone_t canonical = result.normalized_candidate;
+    create(&z); TEST_ASSERT_EQUAL_MEMORY(&canonical, &service.snapshot.zones[0], sizeof(canonical));
+    for (unsigned i = 0; i < 6; ++i) {
+        irr_config_zone_t bad = z;
+        const char *reason = NULL;
+        switch (i) {
+        case 0: bad.dose_ul = UINT64_MAX; reason = "scaled_dose_overflow"; break;
+        case 1: bad.max_runtime_us = 1800000001; reason = "runtime_exceeds_window"; break;
+        case 2: bad.moisture.wet_threshold_permille = 100; reason = "invalid_moisture_limits"; break;
+        case 3: bad.soil_serial = 0; reason = "soil_binding_required"; break;
+        case 4: bad.pc_serial = 99; reason = "commissioning_projection_or_budget"; break;
+        default: bad.id = 0; reason = "conflicting_route"; break;
+        }
+        prior = service; memcpy(before, bytes, sizeof(bytes)); unsigned count = prepares;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, irr_config_service_validate(&service, &bad, 1, &result));
+        TEST_ASSERT_FALSE(result.valid); TEST_ASSERT_EQUAL_STRING(reason, result.reason);
+        uint64_t id = 0, revision = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID, irr_config_service_upsert(&service, &bad, 1, &id, &revision));
+        TEST_ASSERT_EQUAL_MEMORY(&prior, &service, sizeof(service));
+        TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes)); TEST_ASSERT_EQUAL_UINT(count, prepares);
+    }
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_STALE, irr_config_service_validate(&service, &z, 0, &result));
+    service.snapshot.ready = false;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_NOT_READY, irr_config_service_validate(&service, &z, 1, &result));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_draft_validation_is_pure_and_shared_with_save);
     RUN_TEST(test_permanent_budget_feasibility_uses_effective_dose_not_ceiling);
     RUN_TEST(test_budget_feasibility_refuses_unknown_invalid_and_overflow);
     RUN_TEST(test_recovery_revalidates_permanent_budget_without_rewriting_media);

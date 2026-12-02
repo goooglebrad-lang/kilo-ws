@@ -72,14 +72,17 @@ def main():
                       "idempotency_key": "abcdef0123456789abcdef0123456789"}
             admitted = request(number, "/api/v1/operations/start", intent)
             compact(expected=1)  # A live owner must retain all locks and authority.
-            # GETs do not advance time. Observe an actual tick's durable policy
-            # update before killing the host, so positive reclaim is evidenced.
+            # The first guard already has a durable policy baseline. Wait for
+            # actual dispatch as well as a superseded policy before a wet crash.
             deadline = time.monotonic() + 4
             while True:
+                current = records((state / "control-operations.bin").read_bytes())
                 policy_ids = [int.from_bytes(payload[2:10], "little")
-                              for kind, payload in records((state / "control-operations.bin").read_bytes())
+                              for kind, payload in current
                               if kind == 9]
-                if len(policy_ids) > len(set(policy_ids)):
+                dispatched = any(kind == 5 and int.from_bytes(payload[1:9], "little") == int(admitted["id"])
+                                 for kind, payload in current)
+                if dispatched and len(policy_ids) > len(set(policy_ids)):
                     break
                 assert time.monotonic() < deadline, "fixture produced no superseded policy before deadline"
                 time.sleep(0.02)

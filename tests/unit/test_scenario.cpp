@@ -4,6 +4,7 @@
 #include "sim/scenario/config.h"
 #include "sim/scenario/runner.h"
 #include "sim/scenario/scenario.h"
+#include "sim/scenario/runtime.h"
 #include "shared/comm/json.h"
 #include <cstring>
 
@@ -168,10 +169,110 @@ static void test_report_strings_are_escaped_and_parseable(void)
     TEST_ASSERT_TRUE(irr_json_end_object(&reader)); TEST_ASSERT_TRUE(found);
 }
 
+static int64_t observed(const ScenarioRuntime &runtime, const char *name)
+{
+    int64_t value = -1;
+    TEST_ASSERT_TRUE(runtime.observation(name, value));
+    return value;
+}
+
+static Config deliveryConfig()
+{
+    Config config = makeConfig();
+    config.devices = {{"wc", DeviceRole::WC, "wc"}, {"pc", DeviceRole::PC, "pc", 4},
+                      {"vc1", DeviceRole::VC, "vc1"}};
+    return config;
+}
+
+static void advance(ScenarioRuntime &runtime, int64_t until_us)
+{
+    while (runtime.nowUs() < until_us) runtime.step(1000);
+}
+
+static void startDelivery(ScenarioRuntime &runtime)
+{
+    TEST_ASSERT_TRUE(runtime.init(deliveryConfig()));
+    Action enqueue;
+    enqueue.type = ActionType::WcEnqueue;
+    enqueue.vc = "vc1"; enqueue.pc = "pc";
+    enqueue.volume_ul = 1000000; enqueue.deadline_us = 60000000; enqueue.permit_us = 10000000;
+    TEST_ASSERT_TRUE(runtime.apply(enqueue));
+    advance(runtime, 1000000);
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.active"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.pc_start_commands"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "pc.pump_on"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "vc.vc1.valve_energized"));
+}
+
+static void test_active_vc_loss_masks_feedback_keeps_close_unconfirmed_and_never_restarts()
+{
+    ScenarioRuntime runtime; startDelivery(runtime);
+    const int64_t lease = observed(runtime, "vc.vc1.lease_expiry_us");
+    TEST_ASSERT_TRUE(lease > runtime.nowUs());
+    TEST_ASSERT_TRUE(lease < 14000000);
+    Action link; link.type = ActionType::WcLink; link.device = "vc1"; link.up = 0;
+    TEST_ASSERT_TRUE(runtime.apply(link));
+    runtime.step(1000);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.vc_feedback_available"));
+    advance(runtime, 3000000);
+    TEST_ASSERT_TRUE(observed(runtime, "wc.pc_stop_commands") > 0);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "pc.pump_on"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "vc.vc1.valve_energized"));
+    TEST_ASSERT_EQUAL_INT64(lease, observed(runtime, "vc.vc1.lease_expiry_us"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.vc_renew_commands"));
+    advance(runtime, lease + 1000);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "vc.vc1.valve_energized"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "vc.vc1.lease_active"));
+    link.up = 1; TEST_ASSERT_TRUE(runtime.apply(link));
+    advance(runtime, 20000000);
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.pc_start_commands"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.vc_open_commands"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "pc.pump_on"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.active"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.aborted"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.done"));
+}
+
+static void test_pc_loss_masks_feedback_and_local_permit_expires_without_remote_stop()
+{
+    ScenarioRuntime runtime; startDelivery(runtime);
+    Action link; link.type = ActionType::WcLink; link.device = "pc"; link.up = 0;
+    TEST_ASSERT_TRUE(runtime.apply(link));
+    runtime.step(1000);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.pc_feedback_available"));
+    advance(runtime, 3000000);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.pc_stop_commands"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "vc.vc1.valve_energized"));
+    advance(runtime, 15000000);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "pc.pump_on"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "pc.terminal_stopped"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.pc_stop_commands"));
+    link.up = 1; TEST_ASSERT_TRUE(runtime.apply(link));
+    advance(runtime, 20000000);
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.pc_start_commands"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.active"));
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "pc.pump_on"));
+}
+
+static void test_runtime_reinit_resets_link_and_command_evidence()
+{
+    ScenarioRuntime runtime; startDelivery(runtime);
+    Action link; link.type = ActionType::WcLink; link.device = "vc1"; link.up = 0;
+    TEST_ASSERT_TRUE(runtime.apply(link));
+    runtime.step(1000);
+    startDelivery(runtime);
+    TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "wc.commands_dropped"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.vc_feedback_available"));
+    TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "wc.pc_start_commands"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_report_strings_are_escaped_and_parseable);
+    RUN_TEST(test_active_vc_loss_masks_feedback_keeps_close_unconfirmed_and_never_restarts);
+    RUN_TEST(test_pc_loss_masks_feedback_and_local_permit_expires_without_remote_stop);
+    RUN_TEST(test_runtime_reinit_resets_link_and_command_evidence);
     RUN_TEST(test_reject_bad_schema);
     RUN_TEST(test_reject_bad_op);
     RUN_TEST(test_reject_input_out_of_range);

@@ -33,34 +33,21 @@ function renderStatusCard(el, telemetry, environment, status) {
   card.appendChild(row(t("uptime"), uptime));
   card.appendChild(row(t("battery"), battery, telemetry && telemetry.valid && telemetry.valid.battery === true
     ? batteryBar(batteryPct) : null));
-  card.appendChild(row(t("reserve"), reserveGauge(telemetry)));
   card.appendChild(row(t("flow"), flow));
   card.appendChild(row(t("tank_capacity"), capacityMl));
   card.appendChild(row(t("tank_fullness"), capacityPct));
 
   /* Environmental gauges from the first online VC. */
   const env = environment || {};
-  const pressure = env.pressure_pa != null && env.valid && env.valid.pressure
-    ? env.pressure_pa + " Pa" : t("status_unavailable");
   const light = env.light_lux != null && env.valid && env.valid.light
     ? env.light_lux + " lx" : t("status_unavailable");
   const temp = env.temp_mc != null && env.valid && env.valid.temp
     ? (env.temp_mc / 1000).toFixed(1) + " \u00b0C" : t("status_unavailable");
-  card.appendChild(row(t("sensor_pressure"), pressure));
+  /* The VC telemetry contract provides no trustworthy pressure capability/provenance. */
   card.appendChild(row(t("sensor_light"), light));
   card.appendChild(row(t("sensor_temp"), temp));
 
   el.appendChild(card);
-}
-
-function reserveGauge(telemetry) {
-  /* Reserve battery gauge: WC PSU ACC + battery (draft "7d / 98%"). */
-  if (!telemetry || telemetry.battery_pct == null || !telemetry.valid || telemetry.valid.battery !== true) {
-    return null;
-  }
-  const pct = telemetry.valid && telemetry.valid.battery
-    ? clamp(telemetry.battery_pct, 0, 100) : 0;
-  return batteryBar(pct);
 }
 
 function readingOrUnavailable(telemetry, key, suffix) {

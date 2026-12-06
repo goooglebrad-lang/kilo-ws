@@ -15,6 +15,7 @@
 #include "controllers/wc/api/wc_api.h"
 #include "hal/host/socket.h"
 #include "shared/comm/hash.h"
+#include "shared/comm/json.h"
 #include "shared/data/config_store.h"
 #include "shared/data/history.h"
 #include "shared/net/http.h"
@@ -217,6 +218,11 @@ static void test_update_flow(void)
     size_t n = request(begin, out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "staging"));
+    char *response_body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(response_body);
+    response_body += 4;
+    TEST_ASSERT_EQUAL_size_t(strlen("{\"status\":\"staging\"}"), n - (size_t)(response_body - (char *)out));
+    TEST_ASSERT_EQUAL_MEMORY("{\"status\":\"staging\"}", response_body, strlen("{\"status\":\"staging\"}"));
 
     /* Chunk (raw body bytes). */
     char chunk[128];
@@ -231,6 +237,11 @@ static void test_update_flow(void)
     /* Activate (finalize + activate). */
     n = request("POST /api/v1/updates/activate HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"status\":\"active\""));
+    response_body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(response_body);
+    response_body += 4;
+    TEST_ASSERT_EQUAL_size_t(strlen("{\"status\":\"active\"}"), n - (size_t)(response_body - (char *)out));
+    TEST_ASSERT_EQUAL_MEMORY("{\"status\":\"active\"}", response_body, strlen("{\"status\":\"active\"}"));
 }
 
 static void test_sse_resnapshot(void)
@@ -694,6 +705,432 @@ static void test_usage_hot_only_wrap_and_recovered_gap(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
 }
 
+static void qualified_request(const char *query, uint8_t *out, size_t cap)
+{
+    char text[1024];
+    (void)snprintf(text, sizeof(text),
+        "GET /api/v1/history/export/qualified%s HTTP/1.1\r\nHost: x\r\n\r\n", query);
+    size_t size = request(text, out, cap);
+    if (strstr((char *)out, "Transfer-Encoding: chunked") == NULL) return;
+    TEST_ASSERT_TRUE(size >= 5u);
+    TEST_ASSERT_EQUAL_STRING("0\r\n\r\n", (char *)out + size - 5u);
+    char *read = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(read);
+    read += 4;
+    char *body = read;
+    char *write = read;
+    for (;;) {
+        char *end = NULL;
+        unsigned long bytes = strtoul(read, &end, 16);
+        TEST_ASSERT_TRUE(end != read && end[0] == '\r' && end[1] == '\n');
+        read = end + 2;
+        TEST_ASSERT_TRUE((size_t)(read - (char *)out) <= size);
+        TEST_ASSERT_TRUE(bytes + 2u <= size - (size_t)(read - (char *)out));
+        TEST_ASSERT_TRUE(read[bytes] == '\r' && read[bytes + 1u] == '\n');
+        if (bytes == 0u) break;
+        memmove(write, read, bytes);
+        write += bytes;
+        read += bytes + 2u;
+    }
+    *write = '\0';
+    irr_json_reader_t reader;
+    irr_json_reader_init(&reader, body, (size_t)(write - body));
+    TEST_ASSERT_TRUE(irr_json_begin_object(&reader));
+    char key[64];
+    while (irr_json_next_key(&reader, key, sizeof(key))) irr_json_skip_value(&reader);
+    TEST_ASSERT_TRUE(irr_json_end_object(&reader));
+}
+
+static void test_qualified_export_strict_range(void)
+{
+    const char *invalid[] = {"?start=", "?start=00", "?start=-0", "?start=+1",
+        "?start=%31", "?start=1&start=2", "?end=1&start=2", "?end=1&end=2",
+        "?start=9223372036854775808", "?start=-9223372036854775809",
+        "?end=2&", "?format=json", "?cursor=0"};
+    uint8_t out[4096];
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        qualified_request(invalid[i], out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "400 Bad Request"));
+        TEST_ASSERT_NULL(strstr((char *)out, "Transfer-Encoding: chunked"));
+    }
+    (void)request("GET /api/v1/history/export/qualified HTTP/1.1\r\nHost: x\r\n"
+        "Content-Length: 1\r\n\r\nx", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400 Bad Request"));
+}
+
+static void test_qualified_export_evidence_and_boundaries(void)
+{
+    irr_wc_api_init();
+    irr_wc_api_append_telemetry(10, 7, 3u);
+    irr_wc_api_append_telemetry(20, 99, IRR_HISTORY_FLAG_TIME_VALID);
+    irr_wc_api_append_watering(30, 8, 3u);
+    irr_wc_api_append_telemetry(15, 555, IRR_HISTORY_FLAG_SAMPLE_VALID);
+    irr_wc_api_append_telemetry(0, -4, 0u);
+    uint8_t out[8192];
+    qualified_request("?start=10&end=30", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"schema\":1,\"read_only\":true,\"source\":\"sd\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"source_policy\":\"sd_else_hot_not_merged\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unit\":null,\"owner_ledger\":false,\"per_zone\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"start\":\"10\",\"end\":\"30\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"value\":99,\"time_valid\":true,\"sample_valid\":false"));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"ts_epoch\":\"30\""));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"value\":555"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"readable_count\":5,\"unreadable_count\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"invalid_sample_count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"outside_range_count\":1,\"returned_count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"source_counters_unchanged\":true,\"scan_complete\":true,\"complete\":false"));
+    qualified_request("?start=20&end=20", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":[]"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"returned_count\":0"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
+    qualified_request("", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"start\":null,\"end\":null"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"returned_count\":3"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_policy\":\"excluded\""));
+    irr_wc_api_append_telemetry(INT64_MIN, INT32_MIN, 3u);
+    qualified_request("?start=-9223372036854775808&end=-9223372036854775807", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ts_epoch\":\"-9223372036854775808\",\"value\":-2147483648"));
+}
+
+static void test_qualified_export_wrap_and_recovered_hole(void)
+{
+    irr_wc_api_init();
+    for (uint32_t i = 0; i < IRR_WC_API_SD_HISTORY_SLOTS + 2u; ++i)
+        irr_wc_api_append_telemetry(i, (int32_t)i, 3u);
+    uint8_t out[8192];
+    qualified_request("?start=0&end=2", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":[]"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"evictions\":2"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
+    char path[] = "/tmp/irr-export-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_sd_save(path));
+    FILE *f = fopen(path, "r+b");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_TRUE(fputc(0, f) != EOF);
+    TEST_ASSERT_EQUAL_INT(0, fclose(f));
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_sd_load(path));
+    TEST_ASSERT_EQUAL_INT(0, unlink(path));
+    char query[80], expected[80];
+    (void)snprintf(query, sizeof(query), "?start=%u&end=%u", IRR_WC_API_SD_HISTORY_SLOTS + 1u,
+                   IRR_WC_API_SD_HISTORY_SLOTS + 2u);
+    qualified_request(query, out, sizeof(out));
+    (void)snprintf(expected, sizeof(expected), "\"ts_epoch\":\"%u\"", IRR_WC_API_SD_HISTORY_SLOTS + 1u);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, expected));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"recorded_gaps\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unreadable_count\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"returned_count\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"scan_complete\":true,\"complete\":false"));
+}
+
+typedef struct {
+    char data[65536];
+    size_t used;
+    unsigned calls, fail_call;
+    bool mutate;
+} qualified_stream_t;
+
+static int qualified_write(void *ctx, const uint8_t *data, size_t len)
+{
+    qualified_stream_t *stream = ctx;
+    if (++stream->calls == stream->fail_call) return -1;
+    if (len >= sizeof(stream->data) - stream->used) return -1;
+    memcpy(stream->data + stream->used, data, len);
+    stream->used += len;
+    stream->data[stream->used] = '\0';
+    if (stream->mutate && strstr(stream->data, "\"entries\":[") != NULL) {
+        stream->mutate = false;
+        irr_wc_api_append_telemetry(99, 99, 3u);
+    }
+    return 0;
+}
+
+static void test_qualified_export_stream_failure_and_source_change(void)
+{
+    irr_wc_api_init();
+    for (unsigned i = 0; i < 150u; ++i) irr_wc_api_append_telemetry(i, (int32_t)i, 3u);
+    size_t count = 0;
+    const irr_http_route_t *routes = irr_wc_api_routes(&count);
+    irr_http_handler_t handler = NULL;
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(routes[i].path, "/api/v1/history/export/qualified") == 0) handler = routes[i].handler;
+    TEST_ASSERT_NOT_NULL(handler);
+    irr_http_request_t req = {0};
+    static qualified_stream_t output;
+    memset(&output, 0, sizeof(output));
+    irr_http_stream_t stream = {&output, NULL, qualified_write};
+    irr_http_response_t resp = {.stream = &stream};
+    handler(&req, &resp);
+    TEST_ASSERT_FALSE(resp.write_failed);
+    TEST_ASSERT_EQUAL_INT(150, count_substr(output.data, "\"seq\":"));
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "\"scan_complete\":true"));
+    unsigned calls = output.calls;
+    for (unsigned fail = 1; fail <= calls; ++fail) {
+        memset(&output, 0, sizeof(output)); output.fail_call = fail;
+        resp = (irr_http_response_t){.stream = &stream};
+        handler(&req, &resp);
+        TEST_ASSERT_TRUE(resp.write_failed);
+        TEST_ASSERT_EQUAL_UINT(fail, output.calls);
+        TEST_ASSERT_FALSE(output.used >= 5u && strcmp(output.data + output.used - 5u, "0\r\n\r\n") == 0);
+    }
+    memset(&output, 0, sizeof(output)); output.mutate = true;
+    resp = (irr_http_response_t){.stream = &stream};
+    handler(&req, &resp);
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "\"source_counters_unchanged\":false,\"scan_complete\":false"));
+    TEST_ASSERT_NULL(strstr(output.data, "\"scan_complete\":true"));
+}
+
+static void history_pages_request(const char *query, uint8_t *out, size_t cap)
+{
+    char text[1024];
+    int n = snprintf(text, sizeof(text),
+        "GET /api/v1/history/pages%s HTTP/1.1\r\nHost: x\r\n\r\n", query);
+    TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(text));
+    (void)request(text, out, cap);
+    char *body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(body);
+    body += 4;
+    irr_json_reader_t reader;
+    irr_json_reader_init(&reader, body, strlen(body));
+    TEST_ASSERT_TRUE(irr_json_begin_object(&reader));
+    char key[64];
+    while (irr_json_next_key(&reader, key, sizeof(key))) irr_json_skip_value(&reader);
+    TEST_ASSERT_TRUE(irr_json_end_object(&reader));
+}
+
+static void history_pages_snapshot(const uint8_t *out, char snapshot[65])
+{
+    const char *p = strstr((const char *)out, "\"snapshot\":\"");
+    TEST_ASSERT_NOT_NULL(p);
+    p += strlen("\"snapshot\":\"");
+    for (unsigned i = 0; i < 64u; ++i)
+        TEST_ASSERT_TRUE((p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f'));
+    TEST_ASSERT_EQUAL_CHAR('"', p[64]);
+    memcpy(snapshot, p, 64u);
+    snapshot[64] = '\0';
+}
+
+static void test_history_pages_strict_queries(void)
+{
+    const char *invalid[] = {
+        "?limit=0", "?limit=33", "?limit=4294967297", "?limit=01", "?limit=-1",
+        "?limit=+1", "?limit=1.0", "?limit=%31", "?limit=1x", "?limit=",
+        "?cursor=0", "?cursor=4294967296", "?source=other", "?channel=other",
+        "?start=9223372036854775808", "?end=-9223372036854775809", "?start=-0",
+        "?start=00", "?end=+1", "?start=-", "?start=1&end=1", "?start=2&end=1",
+        "?start=0&&end=3", "?start=0&", "?start=0;end=3", "?start", "?=0",
+        "?unknown=1", "?limit=1&limit=2", "?source=sd&source=sd",
+        "?channel=any&channel=telemetry", "?start=0&start=0", "?end=1&end=1",
+        "?snapshot=abc&cursor=0", "?snapshot=abc", "?%73tart=0"
+    };
+    uint8_t out[16384];
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        history_pages_request(invalid[i], out, sizeof(out));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr((char *)out, "400 Bad Request"), invalid[i]);
+        TEST_ASSERT_NULL(strstr((char *)out, "\"entries\":"));
+    }
+    char pin[65], query[256];
+    history_pages_request("", out, sizeof(out));
+    history_pages_snapshot(out, pin);
+    const char *tails[] = {"&cursor=00", "&cursor=-1", "&cursor=4294967296",
+        "&cursor=0&cursor=1", "&cursor=0&snapshot=abc", "", "&cursor=0&unknown=1"};
+    for (size_t i = 0; i < sizeof(tails) / sizeof(tails[0]); ++i) {
+        snprintf(query, sizeof(query), "?snapshot=%s%s", pin, tails[i]);
+        history_pages_request(query, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "400 Bad Request"));
+    }
+    memset(pin, 'A', 64u);
+    snprintf(query, sizeof(query), "?snapshot=%s&cursor=0", pin);
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "400 Bad Request"));
+}
+
+static void test_history_pages_exact_filtered_set(void)
+{
+    irr_wc_api_init();
+    for (unsigned i = 0; i < 40u; ++i) {
+        irr_wc_api_append_watering(i, -(int32_t)i, 3u);
+        irr_wc_api_append_telemetry(i, (int32_t)i, 3u);
+    }
+    uint8_t out[16384];
+    char pin[65], query[256], row[96];
+    for (unsigned page = 0; page < 2u; ++page) {
+        snprintf(query, sizeof(query), "?source=sd&channel=telemetry&start=4&end=36&limit=16%s%s",
+            page == 0u ? "" : "&snapshot=", page == 0u ? "" : pin);
+        if (page != 0u) strcat(query, "&cursor=16");
+        history_pages_request(query, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+        if (page == 0u) history_pages_snapshot(out, pin);
+        TEST_ASSERT_EQUAL_INT(16, count_substr((char *)out, "\"seq\":"));
+        for (unsigned i = 4u + page * 16u; i < 20u + page * 16u; ++i) {
+            snprintf(row, sizeof(row), "\"seq\":%u,\"channel\":\"telemetry\"", 2u * i + 2u);
+            TEST_ASSERT_NOT_NULL(strstr((char *)out, row));
+        }
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"matching_count\":32,\"returned_count\":16"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, page == 0u ?
+            "\"next_cursor\":\"16\"" : "\"next_cursor\":null"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, page == 0u ?
+            "\"page_complete\":false" : "\"page_complete\":true"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false,\"qualification\":\"retained_only\""));
+    }
+    snprintf(query, sizeof(query), "?source=sd&channel=telemetry&start=4&end=36&snapshot=%s&cursor=32", pin);
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":[]"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"page_complete\":true"));
+    /* A well-formed but out-of-range cursor is not an empty completed page. */
+    query[strlen(query) - 1u] = '3';
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"error\":\"invalid_cursor\""));
+}
+
+static void test_history_pages_content_pin_conflicts(void)
+{
+    irr_wc_api_init();
+    irr_wc_api_append_telemetry(10, 10, 3u);
+    uint8_t out[16384];
+    char pin[65], query[256];
+    history_pages_request("?source=sd", out, sizeof(out));
+    history_pages_snapshot(out, pin);
+    const char *filters[] = {"source=hot", "source=sd&channel=watering", "source=sd&start=0"};
+    for (size_t i = 0; i < sizeof(filters) / sizeof(filters[0]); ++i) {
+        snprintf(query, sizeof(query), "?%s&snapshot=%s&cursor=0", filters[i], pin);
+        history_pages_request(query, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "snapshot_changed"));
+    }
+    snprintf(query, sizeof(query), "?source=sd&snapshot=%s&cursor=1", pin);
+    irr_wc_api_append_telemetry(20, 20, 3u);
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+
+    char path[] = "/tmp/irr-pages-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    irr_wc_api_init();
+    irr_wc_api_append_telemetry(10, 99, 3u);
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_sd_save(path));
+    /* Original counters and sequence/head, different scalar content after reload. */
+    irr_wc_api_init();
+    irr_wc_api_append_telemetry(10, 10, 3u);
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_sd_load(path));
+    TEST_ASSERT_EQUAL_INT(0, unlink(path));
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+
+    history_pages_request("?source=hot", out, sizeof(out));
+    history_pages_snapshot(out, pin);
+    for (unsigned i = 0; i < IRR_WC_API_HISTORY_SLOTS; ++i)
+        irr_wc_api_append_telemetry(i, (int32_t)i, 3u);
+    snprintf(query, sizeof(query), "?source=hot&snapshot=%s&cursor=1", pin);
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+}
+
+static void test_history_pages_holes_and_unknown_evidence(void)
+{
+    irr_wc_api_init();
+    uint8_t out[16384];
+    history_pages_request("?limit=32", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":[]"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"page_complete\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"complete\":false"));
+    irr_wc_api_append_telemetry(INT64_MIN, INT32_MIN, 3u);
+    irr_wc_api_append_telemetry(0, 55, 3u);
+    irr_wc_api_append_telemetry(INT64_MAX, INT32_MAX, 1u);
+    irr_wc_api_append_telemetry(0, 77, 2u);
+    char path[] = "/tmp/irr-pages-hole-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_sd_save(path));
+    FILE *f = fopen(path, "r+b");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_INT(0, fseek(f, IRR_HISTORY_ENTRY_SIZE + 14u, SEEK_SET));
+    TEST_ASSERT_TRUE(fputc(0, f) != EOF);
+    TEST_ASSERT_EQUAL_INT(0, fclose(f));
+    TEST_ASSERT_EQUAL_INT(0, irr_wc_api_sd_load(path));
+    TEST_ASSERT_EQUAL_INT(0, unlink(path));
+    history_pages_request("?limit=32", out, sizeof(out));
+    TEST_ASSERT_EQUAL_INT(3, count_substr((char *)out, "\"seq\":"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"value\":77,\"flags\":2,\"time_valid\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unreadable_count\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_count\":1,\"invalid_sample_count\":1"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unit\":null"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"source_policy\":\"selected_source_not_merged\""));
+    history_pages_request("?start=-9223372036854775808", out, sizeof(out));
+    TEST_ASSERT_EQUAL_INT(2, count_substr((char *)out, "\"seq\":"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ts_epoch\":\"9223372036854775807\""));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_policy\":\"excluded\""));
+    history_pages_request("?end=9223372036854775807", out, sizeof(out));
+    TEST_ASSERT_EQUAL_INT(1, count_substr((char *)out, "\"seq\":"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"ts_epoch\":\"-9223372036854775808\""));
+}
+
+static void test_history_pages_wrapped_max_pages(void)
+{
+    irr_wc_api_init();
+    for (unsigned i = 0; i < IRR_WC_API_HISTORY_SLOTS + 7u; ++i)
+        irr_wc_api_append_telemetry(i, (int32_t)i, 3u);
+    uint8_t out[16384];
+    char pin[65], query[256], row[96];
+    for (unsigned page = 0; page < 2u; ++page) {
+        if (page == 0u) strcpy(query, "?source=hot&limit=32");
+        else snprintf(query, sizeof(query), "?source=hot&limit=32&snapshot=%s&cursor=32", pin);
+        history_pages_request(query, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+        TEST_ASSERT_EQUAL_INT(32, count_substr((char *)out, "\"seq\":"));
+        if (page == 0u) history_pages_snapshot(out, pin);
+        const char *previous = (char *)out;
+        for (unsigned i = 7u + page * 32u; i < 39u + page * 32u; ++i) {
+            snprintf(row, sizeof(row), "\"seq\":%u,\"channel\":\"telemetry\"", i + 1u);
+            const char *found = strstr(previous, row);
+            TEST_ASSERT_NOT_NULL(found);
+            previous = found + strlen(row);
+        }
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"evictions\":7"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, page == 0u ?
+            "\"next_cursor\":\"32\"" : "\"next_cursor\":null"));
+    }
+}
+
+static void test_history_pages_output_is_already_pinned(void)
+{
+    irr_wc_api_init();
+    irr_wc_api_append_telemetry(10, 10, 3u);
+    size_t count = 0;
+    const irr_http_route_t *routes = irr_wc_api_routes(&count);
+    irr_http_handler_t handler = NULL;
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(routes[i].path, "/api/v1/history/pages") == 0) handler = routes[i].handler;
+    TEST_ASSERT_NOT_NULL(handler);
+    irr_http_request_t req = {0};
+    static qualified_stream_t output;
+    memset(&output, 0, sizeof(output));
+    output.mutate = true;
+    irr_http_stream_t stream = {&output, NULL, qualified_write};
+    irr_http_response_t resp = {.stream = &stream};
+    handler(&req, &resp);
+    TEST_ASSERT_FALSE(resp.write_failed);
+    TEST_ASSERT_FALSE(output.mutate);
+    TEST_ASSERT_EQUAL_INT(1, count_substr(output.data, "\"seq\":"));
+    TEST_ASSERT_NULL(strstr(output.data, "\"value\":99"));
+    char pin[65], query[256];
+    history_pages_snapshot((const uint8_t *)output.data, pin);
+    snprintf(query, sizeof(query), "?snapshot=%s&cursor=1", pin);
+    uint8_t out[16384];
+    history_pages_request(query, out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "409 Conflict"));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"entries\":"));
+}
+
 static void test_maintenance_lifecycle(void)
 {
     uint8_t out[1024];
@@ -1074,6 +1511,16 @@ int main(void)
     RUN_TEST(test_usage_range_and_unknown_evidence);
     RUN_TEST(test_usage_empty_and_large_scalar_totals);
     RUN_TEST(test_usage_hot_only_wrap_and_recovered_gap);
+    RUN_TEST(test_qualified_export_strict_range);
+    RUN_TEST(test_qualified_export_evidence_and_boundaries);
+    RUN_TEST(test_qualified_export_wrap_and_recovered_hole);
+    RUN_TEST(test_qualified_export_stream_failure_and_source_change);
+    RUN_TEST(test_history_pages_strict_queries);
+    RUN_TEST(test_history_pages_exact_filtered_set);
+    RUN_TEST(test_history_pages_content_pin_conflicts);
+    RUN_TEST(test_history_pages_holes_and_unknown_evidence);
+    RUN_TEST(test_history_pages_wrapped_max_pages);
+    RUN_TEST(test_history_pages_output_is_already_pinned);
 
     atomic_store(&server_stop, true);
     (void)shutdown(test_listener, SHUT_RDWR);

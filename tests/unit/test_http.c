@@ -436,6 +436,23 @@ static void test_serve_reports_transport_failures_at_every_byte(void)
     }
 }
 
+static void test_service_unavailable_reason_and_status_line(void)
+{
+    TEST_ASSERT_EQUAL_STRING("Service Unavailable", irr_http_reason(503));
+    TEST_ASSERT_EQUAL_STRING("Unknown", irr_http_reason(599));
+    uint8_t out[512];
+    script_t s = {NULL, 0, 0, out, sizeof(out) - 1u, 0};
+    irr_http_stream_t stream = {&s, script_read, script_write};
+    irr_http_response_t resp = {.stream = &stream};
+    irr_http_respond_json(&resp, 503, "{\"error\":\"owner_unavailable\"}",
+        sizeof("{\"error\":\"owner_unavailable\"}") - 1u);
+    out[s.out_len] = '\0';
+    TEST_ASSERT_FALSE(resp.write_failed);
+    TEST_ASSERT_EQUAL_MEMORY("HTTP/1.1 503 Service Unavailable\r\n", out,
+        sizeof("HTTP/1.1 503 Service Unavailable\r\n") - 1u);
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\r\n\r\n{\"error\":\"owner_unavailable\"}"));
+}
+
 static void test_get_status(void)
 {
     const char *req_text =
@@ -577,6 +594,7 @@ static void test_options_preflight(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_service_unavailable_reason_and_status_line);
     RUN_TEST(test_get_status);
     RUN_TEST(test_post_body);
     RUN_TEST(test_unknown_route_404);

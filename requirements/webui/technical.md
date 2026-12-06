@@ -10,10 +10,28 @@ simulator projections are context, not proof of target firmware capabilities.
 
 Query and export cursors shall not drop or duplicate records at page boundaries, nor silently mix units or channels. They shall define snapshot/eviction behavior, ordering, range filtering and truncation/coverage indicators while keeping RAM and I/O time bounded.
 
+Qualified scalar export shall remain a separate schema-1 JSON endpoint, not a
+replacement for shipped legacy CSV/JSON. It shall disclose SD-else-hot/not-merged
+selection, null unit, physical-slot scan coverage, invalid scalar flags and excluded
+unknown-time counts. Only canonical signed-int64 optional half-open UTC bounds
+are accepted. Metadata-guarded scan completion shall never claim complete history
+or a byte-pinned snapshot; changed sources and truncated transport remain explicit
+non-success evidence. Owner recent-operation export retains its distinct pinned,
+bounded projection contract.
+
+The separate `/api/v1/history/pages` schema-1 contract shall require paired
+snapshot/cursor continuations, canonical selectors, selected-source physical-ring
+ordering and explicit end/coverage metadata. Its SHA-256 logical pin shall include
+all physical-slot read statuses/contents, metadata and source/channel/range filters;
+pre-output verification shall reject changed pins without publishing mixed pages.
+Unknown time shall be included only without bounds; invalid samples shall retain
+flags. Page exhaustion shall not mean complete history. Two capacity scans per
+page shall not be claimed as low-latency target or byte-media-authenticity evidence.
+
 - **Origin:** GR-35
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** GR-35 · F18
-- **Verify:** GS-34/GS-35
+- **Verify:** GS-34/GS-35 (complete history qualification planned); test_wc_api (qualified scalar export and six history-pages strict-query/set/pin/hole/wrap/pre-output cases); test_browser_history (bounded owner export)
 - **Task:** GP-28
 - **Evidence:** —
 - **Deprecated by:** —

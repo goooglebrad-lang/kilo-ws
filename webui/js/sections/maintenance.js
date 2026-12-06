@@ -39,7 +39,10 @@ function renderOwnerMaintenance(el, maintenance) {
   notice.textContent = t("maintenance_owner_notice");
   card.appendChild(notice);
   if (maintenance.source !== "owner" || maintenance.read_only !== true || maintenance.readable !== true || !maintenance.budget) {
-    card.appendChild(errorText(new Error(t("maintenance_owner_missing"))));
+    const unavailable = document.createElement("p");
+    unavailable.className = "error";
+    unavailable.textContent = t("maintenance_owner_missing");
+    card.appendChild(unavailable);
     return;
   }
   const budget = maintenance.budget;

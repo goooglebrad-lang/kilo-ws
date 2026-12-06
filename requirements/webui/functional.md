@@ -118,7 +118,7 @@ shall render unknown, not fabricated zero or stale green. The detailed target is
 - **Evidence:** —
 - **Deprecated by:** —
 
-### UI-F-006 — Control (mode, pump, valves, run state)  [priority: M · status: implemented] {NEW}
+### UI-F-006 — Control (mode, pump, valves, run state)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
 The Control section shall select `AUTO`/`SLAVE`/`TEST` via `control/mode`, run/stop the pump via `control/pump` (showing `running`/`available`), open/close per-line valves via `control/valves` (showing `open`/`available`), and show the live watering run state (active, accounted volume, released doses) from `watering/status`.
 
@@ -133,14 +133,14 @@ The Control section shall select `AUTO`/`SLAVE`/`TEST` via `control/mode`, run/s
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-05
 - **Trace:** S37 · F16 · F22
-- **Verify:** test_wc_api
+- **Verify:** test_wc_api (legacy component reference); owner-mode and bounded control acceptance planned
 - **Task:** —
-- **Evidence:** test_wc_api
+- **Evidence:** —
 - **Deprecated by:** —
 
-### UI-F-007 — Watering configuration (modes, schedule, lane/VC cards)  [priority: M · status: implemented] {CHANGED:2026-12-01}
+### UI-F-007 — Watering configuration (modes, schedule, lane/VC cards)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
 The Watering section shall select a mutually exclusive watering mode — humidity-maintenance (editable `humidity_target_pct` 0–100) or portion (editable `portion_ml`, plant count) — via `config/watering`; configure schedule period/time/frequency via `config/schedule`; and show per-line cards with one sub-card per VC valve (quantity, scheduled time, plant count) backed by `config/lanes` and the discovered `config/zones` tree. Contextual help popovers shall explain each mode and field.
 
@@ -168,11 +168,11 @@ explicit/omitted/inherited presence shall remain unsupported when not recorded.
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** 2026-12-01
+- **Added:** 2026-11-07 · **Changed:** 2026-12-05
 - **Trace:** S37 · F15 · F33
 - **Verify:** test_wc_api · test_configuration_api · test_host_control_owner · test_browser_watering · test_host_owner_http (pure draft/effective inspection milestone; native-browser acceptance remains gated)
 - **Task:** —
-- **Evidence:** test_wc_api
+- **Evidence:** —
 - **Deprecated by:** —
 
 ### UI-F-008 — Diagnostics (inventory, RS-485, sensors, faults, logs)  [priority: M · status: planned] {CHANGED:2026-12-01}
@@ -194,6 +194,14 @@ inspection shall submit reads only, never arm/clear/recover/resume automatically
 Acquisition shall not start new follow-up requests or publish newly healthy
 evidence after the document becomes hidden.
 
+Diagnostics shall offer an explicit retained-operation-ID lookup using GET
+authority, GET record, GET authority and History's shared strict validator and
+renderer. It shall require matching nonzero typed authority even for a typed
+404 absence; 503/failed/malformed evidence shall remain unknown. Reads shall be
+deadline-bounded and invalidated by edits, superseding requests, owner/zone refresh,
+hiding, reload or disposal. Lookup shall neither auto-query an ID on load/reconnect
+nor change readiness, mutate control or imply live isolation/recovery permission.
+
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │ DIAGNOSTICS                                                          │
@@ -207,9 +215,9 @@ evidence after the document becomes hidden.
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** 2026-12-01
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** S37 · F22 · UI-F-021 · UI-T-006
-- **Verify:** test_browser_diagnostics (scoped owner inspection milestone) · test_control_run_api · test_ccu_runtime (existing pure readiness contract); complete UI-AC-10 · UI-AC-12 native-browser/physical qualification planned
+- **Verify:** test_browser_diagnostics (scoped owner inspection and explicit retained-ID lookup, typed absence/unknown, authority/generation/hidden/deadline guards and shared History rendering) · test_control_run_api · test_ccu_runtime (existing pure readiness contract); complete UI-AC-10 · UI-AC-12 native-browser/physical qualification planned
 - **Task:** —
 - **Evidence:** —
 - **Deprecated by:** —
@@ -243,7 +251,7 @@ planned product behavior; the old read-only-only scope is no longer the target.
 - **Evidence:** —
 - **Deprecated by:** —
 
-### UI-F-010 — Maintenance (tank card, fill/blow-out/load)  [priority: M · status: implemented] {NEW}
+### UI-F-010 — Maintenance (tank card, fill/blow-out/load)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
 Maintenance shall show tank status from `maintenance` (`capacity_ul`, `available_ul`, `commissioned_ul`, current op, `ready_for_power_off`, `empty_tank_fault`) and drive the exclusive bounded operations fill (`maintenance/fill`), blow-out (`maintenance/blowout`) and load (`maintenance/load`), returning `409` when busy.
 
@@ -257,14 +265,14 @@ Maintenance shall show tank status from `maintenance` (`capacity_ul`, `available
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-05
 - **Trace:** S37 · F36 · F37
-- **Verify:** test_wc_api
+- **Verify:** test_wc_api (legacy component reference); owner maintenance acceptance planned
 - **Task:** —
-- **Evidence:** test_wc_api
+- **Evidence:** —
 - **Deprecated by:** —
 
-### UI-F-011 — History (irrigation, usage, export)  [priority: M · status: implemented] {CHANGED:2026-12-01}
+### UI-F-011 — History (irrigation, usage, export)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
 History shall show irrigation records from `history/logs?channel=watering` (per-operation requested vs measured volume and outcome), water usage statistics from `history/usage` (`total_ml`, `count`, `min/max/mean_ml`), event logs, the telemetry history chart, and CSV/JSON export from `history/export` bounded to the retained ring.
 
@@ -299,14 +307,14 @@ state, lifetime completeness or admission/recovery permission.
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** 2026-12-01
+- **Added:** 2026-11-07 · **Changed:** 2026-12-05
 - **Trace:** S37 · F20 · F39
 - **Verify:** test_wc_api · test_operation_api · test_ccu_runtime · test_browser_history (atomic recent export, typed retained-ID lookup, range/source/quality/coverage and stale-response guards); native-browser downloads/layout remain qualification gates
 - **Task:** —
-- **Evidence:** test_wc_api
+- **Evidence:** —
 - **Deprecated by:** —
 
-### UI-F-012 — System Checks (self-test)  [priority: M · status: implemented] {NEW}
+### UI-F-012 — System Checks (self-test)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
 System Checks shall run the self-test scenarios (`check-runs` with a chosen check list, minimal/medium/maximum presets), show per-check status (`run_id`, `status`, `planned`, results with `pass/skipped/supported`) from `check-runs`, and cancel an in-flight run via `check-runs/cancel`, mapping each stage to a check id and a result matrix (electronics/power, electronics/sensors, communication, hydraulics).
 
@@ -320,11 +328,11 @@ System Checks shall run the self-test scenarios (`check-runs` with a chosen chec
 ```
 
 - **Origin:** S37
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-05
 - **Trace:** S37 · F12
-- **Verify:** test_wc_api
+- **Verify:** test_wc_api (legacy component reference); owner checks and reviewed hydraulic authorization planned
 - **Task:** —
-- **Evidence:** test_wc_api
+- **Evidence:** —
 - **Deprecated by:** —
 
 ### UI-F-013 — Updates (firmware role picker, upload, activate)  [priority: M · status: planned] {CHANGED:2026-11-14}
@@ -452,10 +460,21 @@ nor an actuator command echo shall be labeled physically stopped, closed or isol
 Re-enable shall be a separate deliberate readiness-gated action, not a side effect of
 acknowledging a fault or dismissing a dialog.
 
+Live queue rows shall show current FIFO order separately from active work, original
+deadline/window bounds and authority/run/boot/observation provenance. Remaining time
+shall be labeled at observation, not animated into a countdown or permission claim;
+unavailable/stale/reset-domain evidence shall not imply an empty or healthy queue.
+A separate queued-only cancel review shall bind an initially unchecked checkbox to
+the exact fresh waiting row and authority; changed provenance/row, hidden view or
+expiry shall invalidate it. If that operation became active, cancellation shall be
+refused, never converted to STOP. Ambiguous outcomes shall block further queued
+mutations in that view and reconcile by reads only, without replay or re-enable.
+The review shall not obstruct immediate STOP or ABORT_ALL.
+
 - **Origin:** new · webui2.md §4.2 · system.md §§4-6
-- **Added:** 2026-11-14 · **Changed:** —
+- **Added:** 2026-11-14 · **Changed:** 2026-12-02
 - **Trace:** SYS-F-001 · SYS-T-003 · SYS-T-006 · WC-T-003 · UI-F-002
-- **Verify:** UI-AC-08 · UI-AC-09 (planned)
+- **Verify:** UI-AC-08 · UI-AC-09 (native-browser/physical qualification planned); webui/tests/queue.node.cjs (30/30, including long-gap freshness recovery and stable-intent confirmation regressions) · test_operation_api · test_ccu_runtime · test_live_queue_http; full Werror218/218, ASan/UBSan214/214 (RTOS excluded), Node320/320 and clean Arm ELF4/4 pass
 - **Task:** GP-18/GP-29
 - **Evidence:** —
 - **Deprecated by:** —
@@ -504,10 +523,22 @@ link health from hydraulic evidence and expose unavailable sensors as unsupporte
 not fabricated measurements. Resettable diagnostic statistics shall be separate
 from lifetime safety and service counters.
 
+Recent and retained-ID operation views and CSV/JSON exports shall preserve and
+strictly validate recorded rejection (integer 0..12), effective revision (canonical
+uint32 decimal string) and isolation quality (integer 0..3). Labels shall separate
+no evidence, electrical, hydraulic and mechanical evidence; electrical evidence shall
+not be presented as hydraulic isolation, mechanical closure or a live safety
+guarantee. Read-only historical evidence grants no control/recovery permission.
+
+Diagnostics retained-ID evidence shall use the same strict rejection/isolation/
+revision validation and rendering as History. Typed absence shall be distinguished
+from unavailable evidence and bound to unchanged authority before and after the
+read; historical evidence shall not promote readiness or authorize actuation.
+
 - **Origin:** new · webui2.md §§4.4,4.7 · wc.md §3 · system.md §5
-- **Added:** 2026-11-14 · **Changed:** —
+- **Added:** 2026-11-14 · **Changed:** 2026-12-03
 - **Trace:** UI-F-008 · UI-F-011 · UI-T-001 · SYS-T-010 · SYS-T-011
-- **Verify:** UI-AC-12 (planned)
+- **Verify:** UI-AC-12 (full acceptance planned); test_browser_history (strict recorded fields in recent/retained/export, shared retained-evidence helpers, non-escalating isolation labels); test_browser_diagnostics (explicit retained-ID evidence and exact shared classification/rendering)
 - **Task:** GP-27/GP-28/GP-29
 - **Evidence:** —
 - **Deprecated by:** —

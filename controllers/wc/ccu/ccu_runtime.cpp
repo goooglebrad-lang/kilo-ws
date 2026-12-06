@@ -375,6 +375,128 @@ bool CcuRuntime::operationView(irr_operation_id_t id, irr_operation_view_t &out)
     return lookupOperation(id, out) == IRR_OPERATION_STORE_OK;
 }
 
+bool CcuRuntime::queueSnapshot(irr_time_us now, irr_ccu_queue_snapshot_t &out) const
+{
+    out = {};
+    if (!operation_store_.ready || !operation_store_.identity_seen ||
+        !operation_store_.identity_required ||
+        !irr_operation_store_identity_valid(&operation_store_.expected_identity)) return false;
+    memcpy(out.authority, operation_store_.expected_identity.bytes, sizeof(out.authority));
+    out.observed_at_us = now;
+    out.monotonic_valid = now >= 0 && now != IRR_TIME_NEVER &&
+        (queue_time_domain_valid_ || (!wc_.active() && !wc_.hasQueuedWork()));
+    out.clock_generation = clock_.generation;
+    out.boot_id = clock_.boot_id;
+    out.fixed_offset_min = clock_.fixed_offset_min;
+    irr_clock_snapshot_t clock{};
+    if (clockSnapshot(now, clock)) {
+        out.clock_valid = clock.valid;
+    }
+    out.run_token = operation_store_.run_guard_id;
+    out.effective_revision = effectiveConfigurationRevision();
+    out.store_ready = operation_store_.ready;
+    out.store_fenced = wc_.storeFenced();
+    out.run_owned = operation_store_.run_guard_owned;
+    out.run_frozen = clean_frozen_;
+    out.run_revoked = run_revoked_ || operation_store_.run_guard_revoked;
+    out.control_suspended = controlSuspended();
+    out.recovery_required = recoveryRequired();
+    out.recovery_commands_pending = recoveryCommandsPending();
+    out.durable_live_count = operation_store_.active_count;
+    const auto copy = [&](const DeliveryRequest &r, irr_ccu_queue_entry_t &e, uint8_t position, uint8_t phase) {
+        e.id = r.operation_id; e.zone_id = r.zone_id;
+        e.requested_ul = r.volume_ul; e.pc_serial = r.pc_serial; e.vc_serial = r.vc_serial;
+        e.effective_revision = r.expected_config_revision;
+        e.outlet = r.valve_index; e.trigger = static_cast<uint8_t>(r.trigger);
+        e.position = position; e.phase = phase;
+        e.deadline_us = r.deadline; e.not_before_us = r.window_start_us;
+        e.window_close_us = r.window_close_us;
+        e.civil_open_epoch_s = r.civil_open_epoch_s; e.civil_close_epoch_s = r.civil_close_epoch_s;
+        e.deadline_observation_valid = out.monotonic_valid && r.deadline >= 0 && r.deadline != IRR_TIME_NEVER;
+        if (e.deadline_observation_valid) {
+            e.deadline_reached = now >= r.deadline;
+            e.remaining_at_observation_us = e.deadline_reached ? 0 : r.deadline - now;
+        }
+    };
+    out.waiting_count = static_cast<uint32_t>(wc_.pendingCount());
+    for (uint32_t i = 0; i < out.waiting_count; ++i)
+        copy(*wc_.waitingAt(i), out.waiting[i], static_cast<uint8_t>(i + 1), 0);
+    out.active_present = wc_.active() && wc_.phase() != DeliveryPhase::Done;
+    if (out.active_present) copy(wc_.current(), out.active, 0, static_cast<uint8_t>(wc_.phase()));
+    return true;
+}
+
+irr_ccu_cancel_queued_result_t CcuRuntime::cancelQueuedOperation(
+    const uint8_t authority[16], uint64_t id, irr_time_us now)
+{
+    if (!authority || !irr_operation_id_valid(id) || now < 0 || now == IRR_TIME_NEVER ||
+        !operation_store_.ready || wc_.storeFenced() || !operation_store_.identity_seen)
+        return IRR_CCU_CANCEL_QUEUED_UNAVAILABLE;
+    if (memcmp(authority, operation_store_.expected_identity.bytes, 16))
+        return IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED;
+
+    /* Independently recover using the existing bounded replay workspace, never
+     * the live ledger or policy state. Validate the physical tail as well as
+     * the retained prefix before appending at the owner's cached head. */
+    irr_operation_store_t verified = operation_store_;
+    verified.budget = operation_store_.budget ? &budget_workspace_.replay : nullptr;
+    (void)irr_operation_store_recover(&verified);
+    if (!verified.ready) return verified.status == IRR_OPERATION_STORE_ERR_IDENTITY ?
+        IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED : IRR_CCU_CANCEL_QUEUED_UNAVAILABLE;
+    if (verified.journal.head != operation_store_.journal.head ||
+        verified.journal.next_seq != operation_store_.journal.next_seq ||
+        verified.run_guard_id != operation_store_.run_guard_id ||
+        verified.next_id != operation_store_.next_id)
+        return IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED;
+    if (verified.budget) {
+        const auto &a = *verified.budget;
+        const auto &b = *operation_store_.budget;
+        if (a.configured != b.configured || a.inventory_seen != b.inventory_seen ||
+            a.legacy_seen != b.legacy_seen || a.profile.id != b.profile.id ||
+            a.profile.capacity_ul != b.profile.capacity_ul || a.profile.reserve_ul != b.profile.reserve_ul ||
+            a.profile.count != b.profile.count || a.ledger.capacity_ul != b.ledger.capacity_ul ||
+            a.ledger.reserve_ul != b.ledger.reserve_ul || a.ledger.available_ul != b.ledger.available_ul ||
+            a.ledger.lifetime_consumed_ul != b.ledger.lifetime_consumed_ul ||
+            a.ledger.high_water_id != b.ledger.high_water_id || a.ledger.now_us != b.ledger.now_us ||
+            a.ledger.tank_known != b.ledger.tank_known || a.ledger.uncertain != b.ledger.uncertain)
+            return IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED;
+        for (uint8_t i = 0; i < a.profile.count; ++i)
+            if (a.profile.zones[i].zone_id != b.profile.zones[i].zone_id ||
+                a.profile.zones[i].rolling_cap_ul != b.profile.zones[i].rolling_cap_ul ||
+                a.profile.zones[i].minimum_interval_us != b.profile.zones[i].minimum_interval_us)
+                return IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED;
+        for (size_t i = 0; i < IRR_BUDGET_SLOTS; ++i) {
+            const auto &x = a.ledger.entries[i]; const auto &y = b.ledger.entries[i];
+            if (x.id != y.id || x.zone_id != y.zone_id || x.reserved_ul != y.reserved_ul ||
+                x.charged_ul != y.charged_ul || x.finished_us != y.finished_us ||
+                x.dispatched != y.dispatched || x.terminal != y.terminal)
+                return IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED;
+        }
+    }
+    const DeliveryRequest *waiting = nullptr;
+    for (size_t i = 0; i < wc_.pendingCount(); ++i)
+        if (wc_.waitingAt(i)->operation_id == id) waiting = wc_.waitingAt(i);
+    if (!waiting) return IRR_CCU_CANCEL_QUEUED_NOT_QUEUED;
+    irr_operation_store_entry_t entry{}, live{};
+    if (!irr_operation_store_get(&verified, id, &entry) || entry.terminal_committed || entry.dispatch_intent ||
+        !irr_operation_store_get(&operation_store_, id, &live) ||
+        !irr_operation_request_same_intent(&entry.request, &live.request) ||
+        entry.request.expiry_us != live.request.expiry_us ||
+        entry.request.window_start_us != live.request.window_start_us ||
+        entry.request.window_close_us != live.request.window_close_us ||
+        entry.binding.pc_serial != live.binding.pc_serial ||
+        entry.binding.vc_serial != live.binding.vc_serial ||
+        entry.binding.physical_outlet != live.binding.physical_outlet ||
+        entry.view.zone_id != waiting->zone_id || entry.view.requested_ul != waiting->volume_ul)
+        return IRR_CCU_CANCEL_QUEUED_UNAVAILABLE;
+    if (!wc_.cancelQueuedOperation(id, now)) {
+        /* Existing storage-failure fence may require an active safety stop on
+         * the next tick. This is not a successful queued cancellation. */
+        return IRR_CCU_CANCEL_QUEUED_COMMIT_UNKNOWN;
+    }
+    return IRR_CCU_CANCEL_QUEUED_COMMITTED;
+}
+
 irr_operation_store_status_t CcuRuntime::lookupOperation(irr_operation_id_t id,
     irr_operation_view_t &out)
 {
@@ -1343,6 +1465,7 @@ bool CcuRuntime::readinessSnapshot(irr_time_us now, uint64_t zone_id,
  */
 void CcuRuntime::noteReset(uint32_t boot_id, irr_clock_reset_reason_t reason)
 {
+    if (wc_.active() || wc_.hasQueuedWork()) queue_time_domain_valid_ = false;
     wc_.invalidateQuiescence();
     for (auto &certificate : wc_.quiescence_) certificate.session.qualified = false;
     /* An initial platform report on an unclaimed factory asset is not an
@@ -1669,6 +1792,20 @@ bool irr_ccu_runtime_readiness_snapshot(uint64_t now_us, uint64_t zone_id,
 {
     return out != nullptr && ccu_bridge_time_valid(now_us) &&
         g_ccu_runtime.readinessSnapshot(static_cast<irr_time_us>(now_us), zone_id, *out);
+}
+
+bool irr_ccu_runtime_queue_snapshot(uint64_t now_us, irr_ccu_queue_snapshot_t *out)
+{
+    if (!out) return false;
+    return g_ccu_runtime.queueSnapshot(now_us >= static_cast<uint64_t>(IRR_TIME_NEVER) ?
+        IRR_TIME_NEVER : static_cast<irr_time_us>(now_us), *out);
+}
+
+irr_ccu_cancel_queued_result_t irr_ccu_runtime_cancel_queued(
+    const uint8_t authority[16], uint64_t id, uint64_t now_us)
+{
+    if (now_us >= static_cast<uint64_t>(IRR_TIME_NEVER)) return IRR_CCU_CANCEL_QUEUED_UNAVAILABLE;
+    return g_ccu_runtime.cancelQueuedOperation(authority, id, static_cast<irr_time_us>(now_us));
 }
 
 /**

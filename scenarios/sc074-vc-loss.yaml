@@ -1,16 +1,18 @@
 # SC074 - VC loss
 #
 # Summary: Active-VC-only loss while PC is reachable: WC aborts and stops
-# the PC ...
-# Setup: fixture `default`, seed 24, duration 15000 ms.
+# the reachable PC. Disconnected VC commands/feedback are suppressed; its local
+# lease expires before reconnect. No new START or OPEN follows reconnect.
+# Setup: fixture `default`, seed 24, duration 17000 ms.
 #
 # Stimulus:
 #   at 0 ms: wc.enqueue (destination=0, vc=vc1, pc=pc, valve=0,
-#     volume_ul=5000, deadline_us=60000000, permit_us=10000000)
+#     volume_ul=1000000, deadline_us=60000000, permit_us=10000000)
 #   at 1000 ms: wc.link (device=vc1, up=0)
+#   at 14000 ms: wc.link (device=vc1, up=1), after the 12.5-second local lease
 #
 # Expectation:
-#   eventually_within: wc.aborted eq 1 (within 5000 ms)
+#   eventually_within: active/pump-on evidence before 900 ms; abort within 15000 ms
 #   eventually_within: pc.terminal_stopped eq 1 (within 5000 ms)
 #   finally: vc.vc1.valve_energized eq 0
 #
@@ -21,7 +23,7 @@ schema: 1
 id: SC074
 config: default
 seed: 24
-duration_ms: 15000
+duration_ms: 17000
 actions:
   - at_ms: 0
     type: wc.enqueue
@@ -29,19 +31,25 @@ actions:
     vc: vc1
     pc: pc
     valve: 0
-    volume_ul: 5000
+    volume_ul: 1000000
     deadline_us: 60000000
     permit_us: 10000000
   - at_ms: 1000
     type: wc.link
     device: vc1
     up: 0
+  - at_ms: 14000
+    type: wc.link
+    device: vc1
+    up: 1
 assertions:
+  - {kind: eventually_within, observation: wc.active, op: eq, value: 1, within_ms: 900}
+  - {kind: eventually_within, observation: pc.pump_on, op: eq, value: 1, within_ms: 900}
   - kind: eventually_within
     observation: wc.aborted
     op: eq
     value: 1
-    within_ms: 5000
+    within_ms: 15000
   - kind: eventually_within
     observation: pc.terminal_stopped
     op: eq
@@ -51,3 +59,11 @@ assertions:
     observation: vc.vc1.valve_energized
     op: eq
     value: 0
+  - {kind: finally, observation: wc.pc_start_commands, op: eq, value: 1}
+  - {kind: finally, observation: wc.pc_stop_commands, op: ge, value: 1}
+  - {kind: finally, observation: wc.vc_renew_commands, op: eq, value: 0}
+  - {kind: finally, observation: wc.active, op: eq, value: 0}
+  - {kind: finally, observation: wc.done, op: eq, value: 0}
+  - {kind: finally, observation: pc.pump_on, op: eq, value: 0}
+  - {kind: finally, observation: pc.terminal_stopped, op: eq, value: 1}
+  - {kind: finally, observation: wc.vc_open_commands, op: eq, value: 1}

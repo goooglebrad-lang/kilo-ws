@@ -7,6 +7,182 @@ qualification there. Historical entries below describe the state at their date.
 Each step below lists the requirement IDs it implements from `requirements/`
 (see `requirements/README.md`).
 
+## 2026-12-03 Verified Link Loss, Pinned Pages And Diagnostic Lookup
+
+Exactly three bounded software features advance WC-T-007/VC-T-001/SIM-T-010,
+FLS-T-007/UI-T-001 and UI-F-008/UI-F-021/SYS-T-010. Full requirement statuses,
+hardware, persistent formats, limits and unapproved preferences remain unchanged.
+
+1. The deterministic headless adapter now gates both WC command delivery and
+   private-core feedback on each device's `wc.link` state. Local PC/VC steps still
+   run, so loss cannot suppress local permit/lease expiry. SC074 requests 1,000,000
+   uL, proves an active WC and running pump before loss at 1 s, reconnects at 14 s
+   after the roughly 12.5-second VC lease, and finishes at 17 s with one delivered
+   START/OPEN, no renewals, a stopped PC and de-energized VC. Unit cases separately
+   prove unavailable feedback, reachable-PC stopping while the disconnected VC
+   remains energized until its own expiry, PC-only loss/local permit expiry, no
+   reconnect restart and reset of link/counter evidence on runtime reinitialization.
+   Command counts describe harness delivery, not physical actuation. The existing
+   coordinator often avoids emitting commands to known-down links; zero dropped
+   commands is not evidence that the transport failed to model loss.
+2. `GET /api/v1/history/pages` adds strict, bounded scalar-history pages without
+   changing legacy logs/export. Source/channel/optional half-open UTC range bind
+   a stateless SHA-256 pin over ring metadata, all physical-slot read outcomes and
+   decoded record content. Paired snapshot/cursor continuations reject changed
+   source/filter/content with 409 and out-of-set cursors with 400. Same-counter
+   reloads with different content cannot silently continue. A second verification
+   scan precedes all output; rows are copied before response writes. Pages preserve
+   validity/raw flags, unknown-time policy and gaps/evictions. `page_complete`
+   describes only the retained matching set; historical `coverage.complete` is
+   always false. Identical logical projections may reuse a pin across restarts;
+   this is not boot identity, byte-media authentication or merged history.
+3. Diagnostics adds deliberate exact-ID retained lookup through authority/record/
+   authority GETs, sharing History's strict validation and recorded-evidence
+   renderer. Typed 404 absence differs from storage/transport/malformed unknown.
+   Superseded IDs, changed authority, refresh, visibility and disposal invalidate
+   late results. Rejection, revision, outcome and isolation remain recorded facts,
+   not current readiness/permission or electrical-to-physical closure. No mutation,
+   automatic reconnect/reload lookup or new operation admission is introduced.
+
+| Executed gate | Result |
+| --- | --- |
+| Werror native rebuild and full CTest | 219/219: 87 unit, 26 integration, 102 scenario, four RTOS |
+| ASan/UBSan rebuild and full CTest, RTOS excluded | 215/215; leak detection and halt-on-error enabled |
+| Registered Node suites in both full matrices | 335/335: 154 watering, 30 queue, 54 history, 27 control, 33 diagnostics, 20 live status, 12 scenario, five network; zero skipped |
+| Clean Arm build and ELF/resource verification | 4/4; input hash and all image totals unchanged |
+
+JUnit: `/tmp/kilo/paging-final-host.xml` and
+`/tmp/kilo/paging-final-sanitize.xml`. Native regressions cover strict paging
+queries, exact multi-page filtered sets, source/filter/content conflicts, same
+counter reloads, append/eviction, recovered CRC holes, signed-int64 boundaries,
+32-row wrapped pages and output-time mutation isolation. SC073/SC074 and all other
+registered scenarios pass. All 87 focused Diagnostics/History Node tests also pass
+in independent review; no actionable defects were found in the scoped static
+review of all three features. A prior test incorrectly expected an unsensed VC
+cycle counter to prove an OPEN; it now verifies delivered OPEN commands instead.
+
+Input hash remains
+`b057c6fa1305c8a1426e8f07b591fab15f6da27a0efc313db6a978770ef930b5`.
+PC flash/RAM 16156/3788 B, VC 14256/3428 B, PSU 10108/2828 B,
+CCU 345100/315644 B. VC flash headroom is **80 B**. Paging stages a 12288-byte
+response and two bounded 32-entry scans, and performs two O(capacity) traversals;
+this host-only endpoint is not attached to the target HTTP stack or qualified for
+low-latency target media/stack use. Headless link gates do not implement UART loss,
+timing or physical isolation. Native-browser/mobile/offline, full shared-wire
+fidelity, archive reconciliation and target qualification remain open.
+
+## 2026-12-03 Verified Pressure And History Evidence
+
+Exactly three bounded software features advance SIM-F-010/SIM-T-012,
+FLS-T-007/UI-T-001 and SYS-T-010/UI-F-021. Full requirement statuses remain
+unchanged; these are not full product or physical-qualification closures.
+
+1. Both product VC topology projections report pressure unavailable, clear its
+   validity and unsupported pressure-sensor fault, and exclude model VC pressure
+   from product scalar sensor history. Supported PC pressure and VC moisture remain
+   available. Nonzero hydraulic model pressure and injected model faults remain in
+   the workbench, explicitly labelled model-only. The VC wire payload remains
+   moisture-only; no pressure sensor or hardware capability was added.
+2. `GET /api/v1/history/export/qualified` adds a separate schema-1 scalar JSON
+   export, preserving shipped legacy CSV/JSON. Canonical optional signed-int64 UTC
+   bounds are half-open. All physical slots are scanned, including surviving
+   records after recovered holes. Coverage distinguishes readable/unreadable/empty,
+   unknown-time exclusions, invalid samples, outside-range and returned counts,
+   retained metadata, gaps and evictions. Values are legacy signed scalars with
+   explicit validity and null universal unit, not owner-ledger or per-zone receipts.
+   SD-else-hot selection is not merging. Counter changes invalidate scan completion;
+   counters are not a byte-pinned media snapshot. `complete` is always false.
+   Every transport-write failure stops output without successful chunk termination.
+3. Recent operation rows, retained-ID details and CSV/JSON exports validate and
+   preserve all 13 rejection classes, all four isolation classes and exact uint32
+   effective-revision strings. Electrical evidence never becomes hydraulic or
+   mechanical closure or a live safety guarantee. Missing/malformed owner fields
+   are unavailable rather than defaulted; unknown volume remains distinct from zero.
+
+| Executed gate | Result |
+| --- | --- |
+| Werror native rebuild and full CTest | 219/219: 87 unit, 26 integration, 102 scenario, four RTOS |
+| ASan/UBSan rebuild and full CTest, RTOS excluded | 215/215; leak detection and halt-on-error enabled |
+| Registered Node suites in both full matrices | 324/324: 154 watering, 30 queue, 53 history, 27 control, 23 diagnostics, 20 live status, 12 scenario, five network; zero skipped |
+| Clean Arm build and ELF/resource verification | 4/4; input hash and all image totals unchanged |
+
+JUnit reports: `/tmp/kilo/evidence-final-host.xml` and
+`/tmp/kilo/evidence-final-sanitize.xml`. Regressions cover both product VC views,
+model-only nonzero pressure/fault retention, supported sensor history, all 52
+rejection/isolation combinations, malformed fields, exact revision bounds and
+recent/retained/CSV/JSON parity. Qualified export tests dechunk and parse JSON;
+cover strict/reversed/empty/signed ranges, unknown time, invalid samples, ring
+wrap/evictions, a CRC hole with a later surviving slot, multi-chunk output,
+reentrant source changes and every transport write boundary. Two old tests
+expecting a valid synthetic VC pressure measurement were corrected to require
+invalid/null product pressure instead. Independent review found no actionable
+defects in this slice. Dedicated regressions do not exercise hot fallback or
+pre-initialization unavailability; normal host startup attaches SD.
+
+Target input hash remains
+`b057c6fa1305c8a1426e8f07b591fab15f6da27a0efc313db6a978770ef930b5`:
+this slice changes host/simulator/API/browser paths, not target-linked inputs.
+PC flash/RAM 16156/3788 B, VC 14256/3428 B, PSU 10108/2828 B,
+CCU 345100/315644 B. VC flash headroom remains **80 B**. Qualified scalar export
+stages 4096-byte chunks and 256-byte rows, not a full export; it is not attached
+to the target HTTP stack. Full merged history, physical sensors/isolation/timing,
+target HTTP/media, stack peaks and native-browser/mobile qualification remain open.
+No hardware, persistent formats, resource limits or PREF-01..03 were changed.
+
+## 2026-12-02 Verified Live FIFO And Queued Cancellation
+
+Exactly three bounded software features advance SYS-T-002, UI-F-018 and
+FLS-T-014 under GP-18/25/29 without hardware, persistent-format or preference changes:
+
+1. Pure live delivery snapshots project the coordinator's logical FIFO, with
+   active work separate, up to four waiting slots and four durable-live slots
+   total. Reading never expires, dispatches, reserves, flushes or rewrites history.
+2. Original deadline/window bounds retain explicit live-run monotonic and original
+   local-calendar domains. Remaining time is fixed at observation, not an ETA or
+   countdown. Invalid/reset-domain observations suppress derived comparisons.
+3. Authority-bound queued-only cancellation revalidates retained media, run/target
+   evidence and ledger before one terminal commit/reservation release. Active,
+   terminal, missing or promoted IDs refuse without generic STOP fallback.
+   Ambiguous writes fence admission and retain the existing active safety-stop
+   behavior. A committed cancellation does not confirm physical isolation.
+
+The watering page mounts and disposes the queue card. All 18 English keys are
+present. Streamed reads have a 6144-byte limit and three-second whole-body bound;
+source/browser freshness, visibility, run identity and disposal invalidate unsafe
+review state. Inline confirmation starts unchecked and never blocks emergency
+controls. Lost/invalid replies disable further queued mutations while reads
+continue, without automatic replay or new START/arm/resume.
+
+Independent review found two UI issues, both fixed with regressions: owner-time
+advances now restore freshness after long visibility/connection gaps without
+renewing repeated observations, and observation-only remaining-time changes no
+longer discard unchanged intent confirmation/acknowledgement. Identity, binding,
+intent, position, authority and freshness changes still invalidate review.
+
+| Executed gate | Result |
+| --- | --- |
+| Werror native rebuild and complete CTest | 218/218: 86 unit, 26 integration, 102 scenario, four RTOS |
+| ASan/UBSan rebuild and complete CTest, RTOS excluded | 214/214; leak detection and halt-on-error enabled |
+| Registered Node suites in both full matrices | 320/320: 154 watering, 30 queue, 49 history, 27 control, 23 diagnostics, 20 live status, 12 scenario, five network; zero skipped |
+| Clean Arm cross-build and ELF/resource verification | 4/4; CCU flash +8 B, other totals and all limits unchanged |
+
+JUnit: `/tmp/kilo/queue-final-host.xml` and
+`/tmp/kilo/queue-final-sanitize.xml`. Real HTTP verifies FIFO order, original
+deadlines, exact cancellation receipts, middle/tail removal, single reservation
+release, stale authority, repeated cancellation and queued-to-active refusal while
+the promoted delivery continues. The actual component is also loaded by the
+HTTP-backed watering harness; DOM/platform freshness doubles do not qualify a
+native browser or SSE integration. The initial HTTP fixture used an unsupported
+budget key; it now uses the existing explicit synthetic flow/session qualification.
+
+Firmware input hash:
+`b057c6fa1305c8a1426e8f07b591fab15f6da27a0efc313db6a978770ef930b5`.
+PC flash/RAM 16156/3788 B, VC 14256/3428 B, PSU 10108/2828 B,
+CCU 345100/315644 B. VC flash headroom remains **80 B**. These are software/model
+and static-fit results, not physical isolation, metering, target HTTP/media,
+measured stack/timing, native-browser/mobile/offline or authenticated persistent
+authority qualification. Full requirement statuses and PREF-01..03 are unchanged.
+
 ## 2026-12-01 Verified Policy Inspection And Retained Lookup
 
 Exactly three new software features follow Manual FIFO And Replay Safety:

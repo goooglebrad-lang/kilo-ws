@@ -4,18 +4,37 @@ As-built buffer, stack and firmware budget for the communication paths. Historic
 S39 and per-increment snapshots remain below; they are not current target-fit or
 attachment claims. Compile-time bounds are identified separately.
 
-## Latest Firmware Fit (2026-12-01)
+## Latest Firmware Fit (2026-12-03)
 
 Reconfigured and clean-built `/tmp/kilo/config-control-target`; all four resource
 reports were verified against their ELFs with unchanged limits. Input hash:
-`a7209c1a8824de67d283e6c6102c6e2fe638aebba2e186216541f2c9748aa2f6`.
+`b057c6fa1305c8a1426e8f07b591fab15f6da27a0efc313db6a978770ef930b5`.
 
 | Target | Flash used / limit | RAM used / limit |
 | --- | --- | --- |
 | `pc` | 16156 / 47104 B | 3788 / 8192 B |
 | `vc` | 14256 / 14336 B | 3428 / 8192 B |
 | `wc_psu` | 10108 / 14336 B | 2828 / 8192 B |
-| `wc_ccu` | 345092 / 4194304 B | 315644 / 524288 B |
+| `wc_ccu` | 345100 / 4194304 B | 315644 / 524288 B |
+
+The link-loss/pinned-pages/diagnostic-lookup slice reverified these same totals and
+input hash. Scalar paging has a 12288-byte response buffer and two bounded
+32-entry scan structures, with two O(capacity) physical traversals per request.
+This is host-only staging, not target HTTP attachment, low-latency I/O or target
+stack qualification. Headless per-device link maps and browser lookup state do
+not add target-linked allocations or change fixed device capacities.
+
+The pressure/history-evidence slice reverified the same input hash and all four
+image totals: only host/simulator/API/browser paths changed. Qualified scalar
+export uses a fixed 4096-byte chunk buffer and 256-byte row buffer, scanning the
+selected retained ring rather than staging a whole export. This does not qualify
+target HTTP attachment, elapsed I/O bounds or target stack peaks. No resource
+limit, persistent format, sensor capability or ring capacity changed.
+
+The live-FIFO/deadline/queued-only-cancellation slice adds 8 B CCU flash with no
+static RAM or PC/VC/PSU image growth. The host API uses a bounded 6144-byte JSON
+staging buffer; it is not attached to the target HTTP stack. Queue views neither
+increase the four waiting/four total-live capacities nor change persistent formats.
 
 Manual FIFO/expiry and volatile PC replay add 572 B PC flash / 328 B RAM and
 448 B CCU flash. The accepted-command cache has eight fixed 40-byte entries
@@ -30,7 +49,8 @@ fit does not qualify hardware stack peaks, isolation, source age or UART/DE timi
 ### Prior Checkpoints
 
 The policy-inspection/retained-ID-lookup batch reconfigured and clean-cross-built
-at the latest input hash above with all four image totals unchanged from Manual
+at input hash `a7209c1a8824de67d283e6c6102c6e2fe638aebba2e186216541f2c9748aa2f6`
+with all four image totals unchanged from Manual
 FIFO And Replay Safety (input hash
 `5ba62697be85c7c2c61f9d7bb1f5f5efc9085417b2218848ca4253e20ea19c66`).
 Pure host/API/browser inspection does not wire target HTTP/media or supply measured

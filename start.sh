@@ -17,6 +17,9 @@ SIM_PORT="${SIM_PORT:-8081}"
 BIND="${BIND:-127.0.0.1}"
 NAME="sim_wc_server"
 
+#BIND="${BIND:-0.0.0.0}"
+#ALLOW_LAN="${ALLOW_LAN:-1}"
+
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--dry-run" ]; }; then
     echo "usage: $0 [--dry-run] (BIND, ALLOW_LAN=0|1, TRUSTED_HOSTS=name,ip, SCENARIO_JOBS=0|1)" >&2
     exit 1

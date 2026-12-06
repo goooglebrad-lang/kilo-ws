@@ -50,6 +50,7 @@ contracts, state transitions and engineering qualification gates.
 - [analogues/comparison-and-applicability.md](analogues/comparison-and-applicability.md): comparisons, project-gap answers and candidate tests; exact URLs in [sources.md](analogues/sources.md).
 - Subsystem `design-context.md` documents: further decomposition, source conflicts, interfaces and acceptance detail alongside stable-ID requirements.
 - [webui/screen-specification.md](webui/screen-specification.md): product windows W00-W23, local display views L00-L08, element contracts, interaction scenarios and planned browser/local-UI acceptance.
+- [webui/ui_drafts.md](webui/ui_drafts.md): main-dashboard draft-screenshot analysis, callout mapping, gauge/log/action requirements and open decisions; document-local `D0-*` labels only.
 - [sim/test-ui.md](sim/test-ui.md): separate simulator workbench sketches, element behavior and interaction scenarios.
 
 The 2026-11-14 expansion is requirements/design work only. `planned` means

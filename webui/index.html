@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TIS Web FrontEnd</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232d6747'/%3E%3Cpath d='M16 5C12 11 8 15 8 20a8 8 0 0 0 16 0c0-5-4-9-8-15z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,6 +16,7 @@
     <span id="header-date" class="header-box"></span>
     <span id="header-time" class="header-box"></span>
   </div>
+  <aside id="safety-controls" class="safety-controls" aria-label="Global safety controls"></aside>
 </header>
 
 <nav class="app-nav" aria-label="Sections">
@@ -98,6 +100,8 @@
 <script src="js/components/zone-config.js"></script>
 <script src="js/components/help-popover.js"></script>
 <script src="js/components/chart.js"></script>
+<script src="js/components/owner-queue.js"></script>
+<script src="js/components/safety-controls.js"></script>
 <script src="js/sections/dashboard.js"></script>
 <script src="js/sections/control.js"></script>
 <script src="js/sections/watering.js"></script>

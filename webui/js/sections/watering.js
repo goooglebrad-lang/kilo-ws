@@ -14,11 +14,13 @@ async function loadWatering() {
   const el = document.getElementById("watering-content");
   el.innerHTML = "";
   try {
-    let owner;
+    let owner, legacy = false;
     try { owner = await getJson("/config/owner"); }
-    catch (e) { if (e.status !== 404) throw e; }
+    catch (e) { if (e.status !== 404) throw e; legacy = true; }
     if (generation !== wateringLoad) return;
-    if (owner && (owner.available || owner.durable)) {
+    // An unavailable attached owner is not a legacy configuration source.
+    if (owner && owner.attached === false) legacy = true;
+    if (!legacy) {
       renderOwnerWatering(el, owner);
       return;
     }
@@ -190,6 +192,7 @@ function renderOwnerWatering(el, initialOwner) {
   let readiness = null, readinessSequence = 0, readinessAt = -Infinity;
   let sourceSample = null, sourceAt = -Infinity, readinessTimer, readinessExpiry, readinessRequest;
   const inspectionRequests = new Map();
+  let disposeQueue = () => {};
   const cancelInspection = kind => {
     const request = inspectionRequests.get(kind);
     if (request) request.abort();
@@ -235,6 +238,7 @@ function renderOwnerWatering(el, initialOwner) {
     }
   };
   wateringDispose = () => {
+    disposeQueue();
     disposed = true; clearTimeout(timer); clearTimeout(readinessTimer); clearTimeout(readinessExpiry);
     if (readinessRequest) readinessRequest.abort();
     for (const kind of inspectionRequests.keys()) cancelInspection(kind);
@@ -284,7 +288,7 @@ function renderOwnerWatering(el, initialOwner) {
     (readiness.selected_zone ? readiness.selected_zone.zone_id : "") === zonesInput.value &&
     performance.now() >= readinessAt && performance.now() - readinessAt < WATERING_READINESS_TTL;
   const manualReady = () => {
-    if (!readinessFresh()) return false;
+    if (!owner || owner.available !== true || owner.ready !== true || !readinessFresh()) return false;
     const queue = queueState();
     if (readiness.queue !== undefined && (!queue || !queue.has_capacity)) return false;
     const reasons = readiness.reasons.concat(readiness.selected_zone ? readiness.selected_zone.reasons : []);
@@ -514,17 +518,20 @@ function renderOwnerWatering(el, initialOwner) {
   });
   button("watering_refresh_operation", poll);
   operationInput.addEventListener("input", () => { ++sequence; clearTimeout(timer); status.textContent = ""; });
-  const refresh = async () => {
+  const refresh = async (nextOwner = null) => {
     const seq = ++configSequence;
-    const nextOwner = await getJson("/config/owner");
+    nextOwner ||= await getJson("/config/owner");
+    if (disposed || seq !== configSequence) return;
     const nextZones = [];
     let offset = 0;
-    do {
+    while (nextOwner.available === true && nextOwner.ready === true) {
       const page = await getJson("/config/owner/zones?offset=" + offset + "&expected_revision=" + nextOwner.revision);
+      if (disposed || seq !== configSequence) return;
       if (page.revision !== nextOwner.revision) throw new Error(t("watering_stale"));
       nextZones.push(...page.zones);
       offset = page.next_offset;
-    } while (offset !== null);
+      if (offset === null) break;
+    }
     if (disposed || seq !== configSequence) return;
     owner = nextOwner; zones = nextZones;
     const selected = zonesInput.value;
@@ -810,10 +817,13 @@ function renderOwnerWatering(el, initialOwner) {
       if (!disposed && seq === previewGeneration) preview.textContent = t("watering_policy_preview_unavailable") + ": " + e.message;
     }
   });
+  const liveQueue = document.createElement("div"); el.appendChild(liveQueue);
+  try { disposeQueue = renderOwnerQueue(liveQueue); }
+  catch (e) { liveQueue.textContent = t("status_unavailable"); }
   visibility(); invalidatePreview(); invalidateValidation(); invalidateExplanation();
   update();
   refreshReadiness();
-  refresh().catch(fail);
+  refresh(initialOwner).catch(fail);
   if (intent && intent.id) poll().catch(fail);
 }
 

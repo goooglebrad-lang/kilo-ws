@@ -8,10 +8,13 @@ const { webcrypto } = require("node:crypto");
 // Small DOM test double: exercise the shipped classic scripts without a browser dependency.
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.value = ""; this.style = {}; }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); }
   setAttribute(name, value) { this[name] = value; }
   removeAttribute(name) { delete this[name]; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
+  set textContent(value) { this.ownText = value; this.children = []; }
+  get textContent() { return this.ownText || ""; }
   set innerHTML(value) { this.children = []; }
   get innerHTML() { return ""; }
 }
@@ -35,11 +38,18 @@ const flush = async () => { for (let i = 0; i < 30; ++i) await Promise.resolve()
 
 async function harness({ storage = new Map(), handler, blockedStorage = false, liveBase } = {}) {
   const root = new Element("div"), calls = [], responses = [], timers = [];
+  const queueMounts = { mounted: 0, disposed: 0 };
   let now = 1000, readinessSample = 1000000;
   const context = vm.createContext({
     console, Uint8Array, crypto: webcrypto, AbortController, Blob, URL, TextDecoder, TextEncoder,
     performance: liveBase ? performance : { now: () => now },
-    document: { createElement: tag => new Element(tag), getElementById: () => root },
+    document: { createElement: tag => new Element(tag), getElementById: () => root, hidden: false,
+      addEventListener: () => {}, removeEventListener: () => {} },
+    renderOwnerQueue: () => { ++queueMounts.mounted; return () => { ++queueMounts.disposed; }; },
+    state: { snapshot: { source: "owner" } }, snapshotFresh: () => true,
+    setState: () => {}, renderWateringMode: () => {}, renderSchedule: () => {},
+    renderZoneConfig: () => {}, renderLaneControl: () => {},
+    subscribe: () => () => {},
     localStorage: {
       getItem: k => storage.get(k) || null,
       setItem: (k, value) => { if (blockedStorage) throw new Error("storage blocked"); storage.set(k, value); },
@@ -54,7 +64,9 @@ async function harness({ storage = new Map(), handler, blockedStorage = false, l
       const call = { path: url.replace("/api/v1", ""), body: options.body && JSON.parse(options.body) };
       calls.push(call);
       if (liveBase) {
-        const response = await fetch(liveBase + url, { ...options, signal: AbortSignal.timeout(5000) });
+        const timeout = AbortSignal.timeout(5000);
+        const response = await fetch(liveBase + url, { ...options,
+          signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
         responses.push({ ...call, status: response.status, result: await response.clone().json() });
         return response;
       }
@@ -76,7 +88,7 @@ async function harness({ storage = new Map(), handler, blockedStorage = false, l
     },
     report: e => { throw e; },
   });
-  for (const file of ["i18n.js", "api.js", "sections/watering.js"]) {
+  for (const file of ["i18n.js", "api.js", ...(liveBase ? ["components/owner-queue.js"] : []), "sections/watering.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", file), "utf8"), context, { filename: file });
   }
   await vm.runInContext("loadWatering()", context);
@@ -95,7 +107,7 @@ async function harness({ storage = new Map(), handler, blockedStorage = false, l
     for (const timer of [...timers]) if (timer.active && timer.at <= now) { timer.active = false; timer.fn(); }
     await flush();
   };
-  return { context, root, calls, responses, storage, all, button, input, click, select, timers, advance,
+  return { context, root, calls, responses, storage, all, button, input, click, select, timers, advance, queueMounts,
     text: () => all().map(node => node.textContent).join("\n") };
 }
 
@@ -122,6 +134,14 @@ test("persists exact START before send and retries it after lost response and re
   await reload.click("Retry retained START");
   assert.deepEqual(storedBefore, original);
   assert.equal(reload.input("Selected operation ID").value, "19");
+});
+
+test("owner watering mounts the live queue and disposes it on route exit", async () => {
+  const h = await harness();
+  assert.equal(h.queueMounts.mounted, 1);
+  assert.equal(h.queueMounts.disposed, 0);
+  vm.runInContext("leaveWatering()", h.context);
+  assert.equal(h.queueMounts.disposed, 1);
 });
 
 test("explicit arm and STOP/ABORT are independent of invalid zone/editor values", async () => {
@@ -276,6 +296,67 @@ test("owner read failure does not expose legacy mutations or remove emergency co
   await h.click("Abort");
   assert.ok(h.calls.some(c => c.path === "/operations/abort"));
   assert.equal(h.calls.some(c => c.path === "/config/watering"), false);
+});
+
+for (const flags of [
+  { available: false, ready: false, durable: false },
+  { available: false, ready: false, durable: true },
+  { available: true, ready: false, durable: true },
+  { available: false, ready: true, durable: false },
+]) {
+  test("owner endpoint presence prevents legacy fallback and zone reads: " + JSON.stringify(flags), async () => {
+    const h = await harness({ handler: call => call.path === "/config/owner" ? { ...flags, revision: "7" } : null });
+    assert.ok(h.input("Commissioned zone"));
+    assert.equal(h.button("Start now").disabled, true);
+    assert.equal(h.calls.filter(c => c.path === "/config/owner").length, 1);
+    assert.equal(h.calls.some(c => /^\/config\/(watering|schedule|lanes|zones)$/.test(c.path)), false);
+    assert.equal(h.calls.some(c => c.path.startsWith("/config/owner/zones?")), false);
+    h.input("Selected operation ID").value = "19";
+    await h.click("Read operation"); await h.click("Stop"); await h.click("Abort");
+    assert.ok(h.calls.some(c => c.path === "/operations/stop"));
+    assert.ok(h.calls.some(c => c.path === "/operations/abort"));
+    assert.equal(h.calls.some(c => c.path.startsWith("/watering/")), false);
+  });
+}
+
+test("an explicitly missing owner endpoint enables legacy watering", async () => {
+  const h = await harness({ handler: call => call.path === "/config/owner" ? { httpStatus: 404, error: "not_found" } : null });
+  for (const path of ["/config/watering", "/config/schedule", "/config/lanes", "/config/zones"]) {
+    assert.ok(h.calls.some(c => c.path === path), path);
+  }
+  assert.equal(h.input("Commissioned zone"), undefined);
+  await h.click("Start now");
+  assert.ok(h.calls.some(c => c.path === "/watering/start"));
+});
+
+test("an explicitly detached owner enables legacy watering", async () => {
+  const h = await harness({ handler: call => call.path === "/config/owner" ?
+    { attached: false, available: false, ready: false, durable: false } : null });
+  for (const path of ["/config/watering", "/config/schedule", "/config/lanes", "/config/zones"]) {
+    assert.ok(h.calls.some(c => c.path === path), path);
+  }
+  assert.equal(h.input("Commissioned zone"), undefined);
+});
+
+test("owner refresh skips unavailable zones, clears selection and recovers only after readiness", async () => {
+  let ready = false;
+  const h = await harness({ handler: call => call.path === "/config/owner" ?
+    { available: ready, ready, durable: true, revision: "7" } : null });
+  assert.equal(h.calls.some(c => c.path.startsWith("/config/owner/zones?")), false);
+  ready = true; await h.click("Refresh owner configuration");
+  h.select(); await flush();
+  assert.equal(h.button("Start now").disabled, false);
+  const reads = h.calls.filter(c => c.path.startsWith("/config/owner/zones?")).length;
+  ready = false; await h.click("Refresh owner configuration");
+  assert.equal(h.calls.filter(c => c.path.startsWith("/config/owner/zones?")).length, reads);
+  assert.equal(h.input("Commissioned zone").value, "");
+  assert.equal(h.button("Start now").disabled, true);
+  h.input("Commissioned zone").value = "1";
+  h.input("Commissioned zone").listeners.change(); await flush();
+  h.button("Start now").listeners.click(); await flush();
+  assert.equal(h.calls.some(c => c.path === "/operations/start"), false);
+  await h.click("Abort");
+  assert.ok(h.calls.some(c => c.path === "/operations/abort"));
 });
 
 for (const lateStatus of [200, 400, 409]) {
@@ -1300,6 +1381,8 @@ test("real server: explicit arm, retained retry/reload, selected STOP, global AB
       }
     };
     await settled(() => h.input("Commissioned zone").children.length === 2);
+    await settled(() => h.responses.some(response => response.path === "/operations/queue" && response.status === 200));
+    assert.ok(h.text().includes("Live Delivery Queue"), "real queue component must mount, not fall back silently");
     h.select(); await h.click("Load selected zone for editing"); await h.click("Save zone at loaded revision");
     await settled(() => h.all().some(n => n.role === "alert" && /Zone commit acknowledged/.test(n.textContent || "")));
     const runBeforePreview = (await request("/control/run")).run;

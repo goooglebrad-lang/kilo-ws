@@ -97,6 +97,41 @@ typedef struct {
     bool queue_has_capacity;
 } irr_ccu_readiness_t;
 
+#define IRR_CCU_QUEUE_CAPACITY 4u
+typedef struct {
+    uint64_t id, zone_id, requested_ul;
+    uint32_t pc_serial, vc_serial, effective_revision;
+    uint8_t outlet, trigger, phase, position;
+    irr_time_us deadline_us, not_before_us, window_close_us;
+    int64_t civil_open_epoch_s, civil_close_epoch_s;
+    bool deadline_observation_valid, deadline_reached;
+    irr_time_us remaining_at_observation_us;
+} irr_ccu_queue_entry_t;
+
+/* Fixed owner-thread copy. Monotonic values belong to this live owner's run,
+ * not retained history. Civil epoch values encode LOCAL calendar components
+ * with the configured fixed offset, not UTC timestamps. Civil 0/0 = absent;
+ * a present pair can open at epoch zero. */
+typedef struct {
+    uint8_t authority[16];
+    uint64_t run_token, effective_revision, clock_generation;
+    uint32_t boot_id, waiting_count, durable_live_count;
+    irr_time_us observed_at_us;
+    int16_t fixed_offset_min;
+    bool monotonic_valid, clock_valid, store_ready, store_fenced;
+    bool run_owned, run_frozen, run_revoked, control_suspended;
+    bool recovery_required, recovery_commands_pending, active_present;
+    irr_ccu_queue_entry_t active, waiting[IRR_CCU_QUEUE_CAPACITY];
+} irr_ccu_queue_snapshot_t;
+
+typedef enum {
+    IRR_CCU_CANCEL_QUEUED_COMMITTED = 0,
+    IRR_CCU_CANCEL_QUEUED_NOT_QUEUED,
+    IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED,
+    IRR_CCU_CANCEL_QUEUED_UNAVAILABLE,
+    IRR_CCU_CANCEL_QUEUED_COMMIT_UNKNOWN
+} irr_ccu_cancel_queued_result_t;
+
 typedef enum {
     IRR_CCU_PREVIEW_OCCURRENCE = 0,
     IRR_CCU_PREVIEW_INVALID_CLOCK,
@@ -358,7 +393,10 @@ public:
     /* Pure owner-thread diagnostics. No admission/policy dry-run is implied;
      * every mutation must independently recheck its own actual predicates. */
     bool readinessSnapshot(irr_time_us now_us, uint64_t zone_id,
-                           irr_ccu_readiness_t &out) const;
+                            irr_ccu_readiness_t &out) const;
+    bool queueSnapshot(irr_time_us now_us, irr_ccu_queue_snapshot_t &out) const;
+    irr_ccu_cancel_queued_result_t cancelQueuedOperation(const uint8_t authority[16],
+        uint64_t id, irr_time_us now_us);
 
     /*
      * Attach the durable operation journal and reconcile interrupted work.
@@ -610,6 +648,7 @@ private:
     irr_operation_store_identity_t storage_identity_{}; /**< provisioned identity */
     bool storage_identity_configured_ = false; /**< identity publication flag */
     bool run_revoked_ = false; /**< run guard revoked */
+    bool queue_time_domain_valid_ = true; /**< Reset cannot relabel live request times. */
     bool clean_frozen_ = false;
     bool clean_qualification_configured_ = false;
     uint8_t clean_qualification_digest_[32]{};
@@ -790,7 +829,10 @@ void irr_ccu_runtime_note_reset(uint32_t boot_id, int reason);
  */
 bool irr_ccu_runtime_clock_snapshot(uint64_t now_us, irr_clock_snapshot_t *out);
 bool irr_ccu_runtime_readiness_snapshot(uint64_t now_us, uint64_t zone_id,
-                                       irr_ccu_readiness_t *out);
+                                        irr_ccu_readiness_t *out);
+bool irr_ccu_runtime_queue_snapshot(uint64_t now_us, irr_ccu_queue_snapshot_t *out);
+irr_ccu_cancel_queued_result_t irr_ccu_runtime_cancel_queued(
+    const uint8_t authority[16], uint64_t id, uint64_t now_us);
 /**
  * @brief Attach the optional clock checkpoint region.
  * @param media        Media object.

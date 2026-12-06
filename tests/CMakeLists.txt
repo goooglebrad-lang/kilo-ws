@@ -18,6 +18,13 @@ add_test(NAME test_host_owner_http
         "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
         "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
 set_tests_properties(test_host_owner_http PROPERTIES LABELS "integration" TIMEOUT 90)
+add_test(NAME test_live_queue_http
+    COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_live_queue_http.py"
+        "$<TARGET_FILE:sim_wc_server>"
+        "${CMAKE_SOURCE_DIR}/configs/simui_topology.json"
+        "${CMAKE_SOURCE_DIR}/configs/host-control.example.json")
+set_tests_properties(test_live_queue_http PROPERTIES LABELS "integration" TIMEOUT 90)
 add_test(NAME test_control_compaction
     COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_control_compaction.py"
@@ -58,6 +65,18 @@ add_test(NAME test_scenario_jobs_http
 set_tests_properties(test_scenario_jobs_http PROPERTIES LABELS "integration" TIMEOUT 45)
 find_program(IRR_NODE_EXECUTABLE node)
 if(IRR_NODE_EXECUTABLE)
+    foreach(ui_suite IN ITEMS updates system_checks safety_controls evidence history.telemetry)
+        string(REPLACE "." "_" ui_test_name "${ui_suite}")
+        add_test(NAME test_browser_${ui_test_name}
+            COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/${ui_suite}.node.cjs")
+        set_tests_properties(test_browser_${ui_test_name} PROPERTIES LABELS "integration" TIMEOUT 30)
+    endforeach()
+    add_test(NAME test_browser_api
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/api.node.cjs")
+    set_tests_properties(test_browser_api PROPERTIES LABELS "integration" TIMEOUT 30)
+    add_test(NAME test_browser_queue
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/queue.node.cjs")
+    set_tests_properties(test_browser_queue PROPERTIES LABELS "integration" TIMEOUT 30)
     add_test(NAME test_browser_diagnostics
         COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/diagnostics.node.cjs")
     set_tests_properties(test_browser_diagnostics PROPERTIES LABELS "integration" TIMEOUT 30)
@@ -404,6 +423,12 @@ function(irr_add_sim_api_integration_test name source)
 endfunction()
 
 irr_add_sim_api_integration_test(test_sim_api integration/test_sim_api.c)
+add_executable(test_sim_api_provenance unit/test_sim_api.cpp)
+target_link_libraries(test_sim_api_provenance PRIVATE irr_sim_api unity)
+irr_set_project_warnings(test_sim_api_provenance)
+irr_maybe_warnings_as_errors(test_sim_api_provenance)
+add_test(NAME test_sim_api_provenance COMMAND test_sim_api_provenance)
+set_tests_properties(test_sim_api_provenance PROPERTIES LABELS "unit" TIMEOUT 30)
 irr_add_sim_api_integration_test(test_simui_api integration/test_simui_api.c)
 irr_add_sim_api_integration_test(test_dose_cycle integration/test_dose_cycle.c)
 irr_add_sim_api_integration_test(test_moisture_dose integration/test_moisture_dose.c)

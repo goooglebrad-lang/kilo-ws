@@ -199,6 +199,14 @@ quantities are exact decimal strings; records are not admission acknowledgements
 Operation-local monotonic timestamps are not civil dates or comparable calendar
 times across cold boots. Common-meter readings are not per-plant receipts.
 
+Recent rows, typed retained-ID views and browser CSV/JSON exports preserve
+`rejection` (integer 0..12), `isolation_quality` (integer 0..3) and
+`effective_revision` (canonical uint32 decimal string, including `"0"`). The browser
+rejects missing, malformed or out-of-range evidence instead of supplying defaults.
+Isolation values mean no evidence, electrical, hydraulic and mechanical respectively;
+they describe recorded evidence, not current permission or a live safety guarantee.
+Electrical evidence does not establish hydraulic isolation or mechanical closure.
+
 `/budget` also publishes available owner `authority`, or null. The history screen
 requires matching provenance before showing the separate current ledger. It never
 sums recent rows into lifetime usage, calls conservative charge measured
@@ -222,6 +230,8 @@ then the operation-column header and records; unknown cells are empty. Metadata
 always identifies owner authority/generation/high-water, recent/incomplete coverage,
 projected/exported counts, uL units, per-operation monotonic (not UTC) time, and
 shared-meter (not destination receipt) scope. Known zero is distinct from unknown.
+Metadata also declares `isolation_scope:"recorded_evidence_not_live_safety_guarantee"`
+and `electrical_evidence_scope:"not_hydraulic_isolation_or_mechanical_closure"`.
 Import wide CSV integers as text; JSON is preferable for preserving string types.
 The separately observed current ledger is not embedded as a snapshot total. Its
 in-flight read cannot be left permanently loading by preparing an export.
@@ -259,6 +269,118 @@ Verified absence means only not found in this validated retained image at that
 observation, not that an operation never existed. Readable historical outcomes can
 still be inspected while new admission is inhibited. This is not a full archive
 browse index, unlimited retention, physical-source proof or reboot authority.
+
+Diagnostics now offers the same retained-ID evidence through an explicit form
+submission only. It performs GET authority, GET record, GET authority, requiring
+typed lookup capability and the same nonzero identity even for absence. It shares
+History's strict validator and renderer, including rejection, isolation quality
+and effective revision. Only a typed 404 `not_retained` with boolean `ready` and
+`durable` metadata is absence; 503, malformed errors and failed reads are unknown.
+Each full-body read has a three-second deadline. Input edits, superseding lookup,
+owner/zone refresh, hiding, reload and disposal invalidate old results and prevent
+follow-up reads. Available owner discovery is required, not admission readiness.
+Loading, refreshing or reconnecting never automatically queries an operation ID;
+historical results neither alter readiness nor submit mutations or recovery.
+
+### Content-Pinned Scalar History Pages
+
+`GET /api/v1/history/pages` is a separate schema-1 read-only JSON contract;
+legacy history routes and qualified export are unchanged. Optional selectors are
+`source=hot|sd` (default SD when ready, otherwise hot),
+`channel=any|telemetry|event|checkrun|watering` (default any), canonical signed-int64
+`start`/`end` UTC epoch seconds (half-open, `start < end` when both supplied), and
+canonical `limit=1..32` (default 16). Continuations require both `snapshot` (exactly
+64 lowercase hex characters) and canonical uint32 `cursor`, including zero;
+neither may appear alone. Unknown, duplicate, empty, noncanonical or encoded
+selector spellings are rejected. Keep source/channel/range fixed across pages.
+
+The cursor counts matching readable samples in retained physical ring order,
+not timestamps or physical slot offsets. `cursor == matching_count` is an empty
+terminal page; larger cursors return 400 `invalid_cursor`. Limit is not part of
+the digest and may change between pages. Source/filter/content changes return
+409 `snapshot_changed`; unavailable selected media returns 503
+`history_unavailable`, never fallback to another source.
+
+The stateless SHA-256 token covers canonical source/range/channel selectors, ring
+metadata and the read status and decoded logical contents of every physical slot,
+including nonmatching samples and recovered holes. Two O(capacity) scans per page
+must agree, including with a supplied token, before any response is emitted.
+The first scan's bounded page is then serialized; it is not rescanned during
+output. This is logical continuity, not byte-media authentication, writer locking,
+full history or low-latency target qualification (the SD region is about 3.4 MiB).
+
+Responses expose `snapshot_basis:"sha256_logical_projection_not_media_authentication"`,
+`source_policy:"selected_source_not_merged"`, string `cursor`/nullable
+`next_cursor`, numeric `limit`, `page_complete`, channel and nullable string range
+bounds. Entries retain numeric `seq`, `channel_id`, signed scalar `value`, `flags`,
+string `ts_epoch`, channel label and explicit `time_valid`/`sample_valid` flags.
+Invalid samples remain visible; unknown-time samples are included only without
+range bounds. `unit:null`, `owner_ledger:false` and `per_zone:false` prohibit
+relabeling these legacy scalars as typed owner usage or destination receipts.
+Coverage includes reported retained count, capacity, evictions, recorded gaps,
+readable/unreadable/empty slots, unknown-time/invalid counts, matching/returned
+counts and unknown-time policy. Scan counters describe the full selected source;
+`returned_count` describes this page. `scan_complete:true` and terminal
+`page_complete:true` never override
+`coverage.complete:false` or `qualification:"retained_only"`.
+
+### Live Delivery FIFO And Queued-Only Cancellation
+
+`GET /api/v1/operations/queue` accepts no query or body. It returns a pure
+owner-thread copy with `source:"owner"`, `read_only:true`, `permission:false`,
+nullable `active` (position 0) and `waiting` in current logical FIFO order
+(positions 1..N). Reads never tick, expire, dispatch, reserve, write or repair.
+An overdue row can remain visible until the owner advances. This is not recent
+history, a retained queue-position field or an admission/physical-health promise.
+Unavailable identity/store/source returns 503 `queue_unavailable`, never empty success.
+
+Metadata includes authority, run token, boot ID, effective revision, clock generation,
+observation instant, observed fixed offset and separate store/run/recovery flags.
+`waiting_capacity` and `durable_live_capacity` are both 4, but the latter bounds
+active plus waiting durable operations, not four extra waiting slots. Counts remain
+separate. Entries preserve exact string IDs, requested uL, effective revision and
+original `deadline_us`, `not_before_us`, `window_close_us`, `civil_open_epoch_s`
+and `civil_close_epoch_s`; absent bounds are null. Civil epoch zero can be present.
+
+`time_basis:"live_owner_run_monotonic_us_not_utc"` scopes monotonic bounds to
+this live run; `civil_time_basis:"original_local_calendar_epoch_s_not_utc"`
+labels original local-calendar components, not UTC or a conversion using today's
+offset. `clock_valid` is separate from `monotonic_valid`. Qualified
+`deadline_reached` and `remaining_at_observation_us` mean only `now >= deadline`
+and `max(0, deadline-now)` at `observed_at_us`, not a running browser countdown,
+lease or guaranteed start window. Invalid/reset time domains yield null observation
+and comparison evidence while preserving original bounds; reset cannot relabel them.
+
+`POST /api/v1/operations/cancel-queued` accepts exactly
+`{"authority":"<32 lowercase hex characters>","id":"<canonical nonzero uint64>"}`
+with no query. Unknown/duplicate fields, numeric IDs and malformed values are 400.
+On the owner thread it independently replays retained media into bounded workspace,
+checks identity/tail/run/ID/ledger continuity and current undispatched waiting
+membership, then commits the existing terminal/reservation release before removal.
+Survivor FIFO order is preserved and reservation credit occurs once. Authority is
+continuity evidence, not authentication or a client-supplied permission proof.
+
+HTTP200 echoes authority/ID with `queued_cancellation:"committed"` and
+`physical_isolation_confirmed:false`. HTTP409 `not_queued` includes a row that
+became active or already terminal; `owner_changed` means continuity mismatch.
+Neither falls back to active STOP or affects a different operation. HTTP503
+`cancel_unavailable` reports unavailable validation; `cancel_commit_unknown`
+means terminal persistence is ambiguous, not proof of no write. The existing
+storage fence retains conservative accounting and the active safety-stop path.
+This is not hydraulic isolation, recovery-clear, resume or automatic rearm.
+
+The Watering view shows active and FIFO rows with original evidence, not a local
+countdown. Reads have three-second full-body deadlines and a 6144-byte bound;
+observations expire after five seconds and require fresh owner live transport.
+Repeated/regressing source times cannot renew stale evidence. Hidden/disposed views
+cancel acquisition; changed authority/run/boot or stable intent invalidates queued-cancel review.
+Advancing owner observations can restore freshness after long visibility/connection
+gaps; observation-only remaining-time changes preserve unchanged intent review and
+acknowledgement. Cancellation requires explicit acknowledgement via an initially unchecked checkbox for that intent;
+it never delays the separate immediate STOP/ABORT controls. Lost/malformed outcomes
+remain ambiguous, block further queued mutations in that view and trigger reads
+only, never automatic POST replay, START or active-STOP fallback. Native-browser,
+target HTTP/media and physical qualification remain open.
 
 ### Owner Policy And Service Views
 
@@ -634,6 +756,11 @@ the path).
    "pressure_pa":<n|null>,
    "valid":{"light":bool,"temp":bool,"moisture":bool,"pressure":bool}}, ...]}`.
   Without a source the stub `{"devices":[]}` is returned.
+  On the supported simulator host path, both nested and flattened VC snapshot
+  forms suppress model pressure: `pressure_pa` is zero internally with validity
+  false (HTTP telemetry renders null), and VC pressure-sensor fault is false.
+  Fixed VC hardware has no pressure sensor. Supported PC pressure remains a
+  separate observation; this does not qualify target sensing or physical calibration.
 - `GET /api/v1/control` →
   `{"mode":"auto|slave|test","pump":{"running":bool,"available":bool},
    "valves":[{"id":<n>,"open":bool,"available":bool}]}`.
@@ -767,7 +894,7 @@ not target peripheral or hydraulic qualification.
 
 | Method / route | Contract |
 | --- | --- |
-| GET `/api/v1/config/owner` | Availability, ready/durable, current/committed/effective revision and count; not an arming action |
+| GET `/api/v1/config/owner` | `attached` identifies owner mode independently of availability; also reports ready/durable, current/committed/effective revision and count; not an arming action |
 | GET `/api/v1/config/owner/zones?offset=0` | At most four complete typed records; total and next offset plus revision. Follow-up pages require matching revision; no read-time seeding |
 | GET `/api/v1/config/owner/preview?zone_id=1&expected_revision=2` | Pure saved/effective-zone preview at the owner clock; stale revision 409, unknown zone 404; never admission permission |
 | POST `/api/v1/config/owner/validate` | Pure strict upsert-shaped draft inspection, stable first reason and exact normalized/effective values; no state mutation or permission |
@@ -838,6 +965,8 @@ retained request before checking whether a new operation can be admitted.
 | GET `/api/v1/operations/history?offset=0` | At most four recent owner records; continuations require matching generation; explicit incomplete coverage, never admission or complete lifetime history |
 | GET `/api/v1/operations/authority` | Validated nonzero store identity as 32 lowercase hex characters and `retained_lookup` typed capability; no query; unavailable identity 503 |
 | POST `/api/v1/operations/stop` | `{id}`; operation-scoped stop. Accepted response says `completion: pending`; terminal/physical completion comes from later readback |
+| GET `/api/v1/operations/queue` | Pure bounded live active/FIFO snapshot with original deadline/window evidence; no query/body; unavailable is 503 |
+| POST `/api/v1/operations/cancel-queued` | Exact `{authority,id}`; atomic queued-only durable cancellation, never active STOP fallback; classified 409/503 outcomes |
 | POST `/api/v1/operations/abort` | Strict empty object `{}` with no query; global protective abort, suspension and committed-revocation diagnostics; never automatic re-enable |
 
 Successful START returns wide IDs/volumes as strings, enum phase/outcome/rejection,
@@ -1025,10 +1154,38 @@ declared process-crash durable merely because periodic snapshots are enabled.
 - `GET /api/v1/history/export?start=<s>&end=<s>&format=csv|json` — chunked
   streaming serialization from the long-term SD ring (falls back to the hot
   ring); pages are bounded and RAM does not scale with retained samples.
-  of the retained ring (≤ 64 slots) as `text/csv`
-  (`seq,channel,ts,value,valid\n`) or `application/json` (array of entries). An
-  unsupported `format` → `400`. A true streaming exporter is deferred with the real
-  SD-backed history.
+  Shipped `text/csv` (`seq,channel,ts,value,valid\n`) and `application/json`
+  (array of entries) formats and legacy parsing remain unchanged; unsupported
+  `format` → `400`. Use the separate qualified endpoint for coverage evidence.
+- `GET /api/v1/history/export/qualified[?start=<s>&end=<s>]` streams a read-only
+  JSON object with numeric `schema:1`. Only optional, independently supplied
+  canonical signed-int64 UTC epoch-second `start`/`end` fields are accepted;
+  bounds are half-open, equal bounds are empty, and inverted/duplicate/unknown/
+  noncanonical/overflowing fields or any body return 400. There is no `format`
+  option. Missing media returns 503 `history_unavailable` before streaming.
+  Metadata identifies `source:"sd"|"hot"`,
+  `source_policy:"sd_else_hot_not_merged"`,
+  `value_kind:"legacy_signed_scalar"`, `unit:null`, `owner_ledger:false`,
+  `per_zone:false`, `ordering:"retained_physical_ring_order"` and a `range`
+  with exact string-or-null bounds, `basis:"utc_epoch_s"`, `end_exclusive:true`.
+  No universal scalar unit or channel-independent water total is implied.
+  `entries` carry `seq`, `channel`, `channel_id`, exact-string `ts_epoch`, signed
+  numeric `value`, `time_valid:true` and explicit `sample_valid`. Invalid scalar
+  values remain present when time/range qualifies; unknown-time rows are always
+  excluded, including without bounds, and counted instead.
+  The exporter scans the selected source's full physical capacity from the oldest
+  slot, preserving survivors after recovered holes; it never merges hot and SD.
+  The final `coverage` object reports retained count/capacity, evictions, recorded
+  gaps, readable/unreadable/empty slots, unknown-time/invalid/outside-range/returned
+  counts, `unknown_time_policy:"excluded"`, `source_counters_unchanged` and
+  `scan_complete`. Counters describe the scanned source, not just returned rows.
+  Source identity/geometry/counter changes make both guards false.
+  `scan_complete:true` means traversal finished with unchanged metadata, not that
+  media bytes were pinned or every slot was readable. `complete` is always false,
+  with `qualification:"retained_only_not_media_snapshot"`. Normal writers are
+  owner-serialized, but this is not an immutable snapshot. Transport failure can
+  leave missing JSON coverage/footer or HTTP chunk terminator; discard truncated
+  output rather than treating partial rows as a successful export.
 - `GET /api/v1/history/usage[?start=<s>&end=<s>]` aggregates valid signed legacy
   `watering` scalars from the hot ring only, never the owner ledger or a per-zone
   delivery total. Optional independently supplied bounds are canonical signed
@@ -1079,9 +1236,12 @@ declared process-crash durable merely because periodic snapshots are enabled.
   uncertain-time samples are reported separately and never bucketed.
 - `GET /api/v1/history/telemetry?device=<serial>&sensor=<name>&start=<s>&end=<s>&bucket=<s>`
   → a per-device/sensor series bucketed from the simulator's rolling per-VC sensor
-  ring (`light`|`temp`|`moisture`|`pressure` for a `VC-%04d`, `pressure`|`flow`
+  ring (`light`|`temp`|`moisture` for a `VC-%04d`, `pressure`|`flow`
   for a `PC-%04d`): `{"device","sensor","bucket_sec","buckets":[…]}`. Without a
-  source the request falls back to the scalar channel.
+  source the request falls back to the scalar channel. The supported host recorder
+  never samples VC model pressure into product history; requesting it yields no
+  measured VC pressure series, not proof of zero pressure. Simulator topology and
+  test-UI pressure/validity/fault controls remain explicitly model-only truth.
 
 ### Updates (SYS-T-012)
 

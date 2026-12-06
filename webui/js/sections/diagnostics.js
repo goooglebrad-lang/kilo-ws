@@ -31,16 +31,23 @@ async function loadDiagnostics() {
   const requests = new Set();
   const current = () => !disposed && generation === diagnosticsGeneration;
   // Race the entire JSON read as well as aborting fetch: even a stalled body is bounded.
-  const read = async path => {
+  const read = async (path, signal) => {
     if (!current() || document.hidden) throw new Error(t("status_unavailable"));
     const request = new AbortController();
     let deadline, rejectRead;
     const cancelled = new Promise((resolve, reject) => { rejectRead = reject; });
     const cancel = () => { request.abort(); rejectRead(new Error(t("status_unavailable"))); };
     requests.add(cancel);
+    if (signal) {
+      if (signal.aborted) cancel();
+      else signal.addEventListener("abort", cancel, { once: true });
+    }
     deadline = setTimeout(cancel, 3000);
     try { return await Promise.race([getJson(path, { signal: request.signal }), cancelled]); }
-    finally { clearTimeout(deadline); requests.delete(cancel); }
+    finally {
+      clearTimeout(deadline); requests.delete(cancel);
+      if (signal) signal.removeEventListener("abort", cancel);
+    }
   };
   const add = (parent, tag, text, className) => {
     const node = document.createElement(tag);
@@ -65,9 +72,74 @@ async function loadDiagnostics() {
   const refresh = add(ownerPanel, "button", t("diagnostics_refresh"));
   refresh.type = "button";
   const detail = add(ownerPanel, "div", "");
+  const lookupPanel = add(el, "div", "", "panel");
+  add(lookupPanel, "h3", t("diagnostics_lookup_title"));
+  add(lookupPanel, "p", t("diagnostics_lookup_note"));
+  add(lookupPanel, "p", t("history_lookup_note"));
+  add(lookupPanel, "p", t("history_isolation_note"));
+  const lookupForm = add(lookupPanel, "form", "", "inline-form");
+  const lookupLabel = add(lookupForm, "label", t("history_lookup_id"));
+  const lookupInput = add(lookupLabel, "input", "");
+  lookupInput.type = "text"; lookupInput.inputMode = "numeric"; lookupInput.maxLength = 20;
+  lookupInput.id = "diagnostics-lookup-id";
+  const lookupButton = add(lookupForm, "button", t("history_lookup_read")); lookupButton.type = "submit";
+  const lookupNotice = add(lookupPanel, "p", ""); lookupNotice.setAttribute("role", "status");
+  const lookupResult = add(lookupPanel, "div", ""); lookupResult.id = "diagnostics-lookup-result";
+  let lookupSequence = 0, lookupController = null, lookupOwnerAvailable = false;
+  const lookupAvailable = () => current() && !document.hidden && !busy && lookupOwnerAvailable;
+  const clearLookup = () => {
+    ++lookupSequence;
+    if (lookupController) lookupController.abort();
+    lookupController = null;
+    lookupResult.innerHTML = ""; lookupNotice.textContent = "";
+    lookupButton.disabled = !lookupAvailable();
+  };
+  const lookupOperation = async event => {
+    event.preventDefault();
+    if (!current() || document.hidden) return;
+    clearLookup();
+    if (!lookupAvailable()) { lookupNotice.textContent = t("history_lookup_unavailable"); return; }
+    const id = lookupInput.value;
+    if (!historyUint(id, false)) { lookupNotice.textContent = t("history_lookup_invalid_id"); return; }
+    const token = lookupSequence, controller = new AbortController(); lookupController = controller;
+    const live = () => current() && !document.hidden && token === lookupSequence &&
+      lookupInput.value === id && !controller.signal.aborted;
+    lookupButton.disabled = true; lookupNotice.textContent = t("history_lookup_loading");
+    const identify = async () => {
+      const observed = await read("/operations/authority", controller.signal);
+      if (!historyAuthorityValid(observed)) throw new Error(t("history_lookup_unavailable"));
+      return observed.identity;
+    };
+    try {
+      const pin = await identify();
+      if (!live()) return;
+      let data, missing = false;
+      try { data = await read("/operations?id=" + id, controller.signal); }
+      catch (error) { if (historyRetainedMissing(error)) missing = true; else throw error; }
+      if (!live()) return;
+      const after = await identify();
+      if (!live()) return;
+      if (pin !== after) throw new Error(t("history_lookup_changed"));
+      if (missing) { lookupNotice.textContent = t("history_lookup_absent"); return; }
+      if (!historyRetainedValid(data, id, pin)) throw new Error(t("history_lookup_invalid_evidence"));
+      lookupResult.appendChild(renderHistoryRetained(data)); lookupNotice.textContent = t("history_lookup_found");
+    } catch (error) {
+      if (live()) lookupNotice.textContent = t("history_lookup_unavailable") + ": " + error.message;
+    } finally {
+      if (current() && token === lookupSequence) {
+        lookupController = null; lookupButton.disabled = !lookupAvailable();
+        if (document.hidden) clearLookup();
+      }
+    }
+  };
+  const lookupVisibility = () => { if (document.hidden) clearLookup(); else lookupButton.disabled = !lookupAvailable(); };
+  lookupForm.addEventListener("submit", lookupOperation);
+  lookupInput.addEventListener("input", clearLookup); lookupInput.addEventListener("change", clearLookup);
+  document.addEventListener("visibilitychange", lookupVisibility);
   const fresh = () => readiness && performance.now() >= receivedAt && performance.now() - receivedAt < DIAGNOSTICS_TTL;
   const update = () => {
     if (!current()) return;
+    lookupButton.disabled = !!lookupController || !lookupAvailable();
     const reasons = readiness ? readiness.reasons.concat(readiness.selected_zone ? readiness.selected_zone.reasons : []) : [];
     const inhibited = readiness && (reasons.length || !readiness.global_ready || !readiness.run_owned ||
       readiness.run_frozen || readiness.run_revoked || readiness.control_suspended ||
@@ -99,6 +171,8 @@ async function loadDiagnostics() {
   const refreshOwner = async () => {
     if (!current() || document.hidden) return;
     const seq = ++sequence, selected = selection.value, acquiredAt = performance.now();
+    lookupOwnerAvailable = false;
+    clearLookup();
     busy = true; receivedAt = -Infinity; readiness = null; clearTimeout(expiry); update();
     try {
       const nextOwner = await read("/config/owner");
@@ -109,6 +183,7 @@ async function loadDiagnostics() {
       if (typeof nextOwner.ready !== "boolean" || !diagnosticsDecimal(nextOwner.revision) ||
           !diagnosticsDecimal(nextOwner.effective_revision)) throw new Error("revision");
       owner = nextOwner;
+      lookupOwnerAvailable = owner.available;
       const zones = [];
       let offset = 0, total = null;
       do {
@@ -172,15 +247,19 @@ async function loadDiagnostics() {
     }
   });
   diagnosticsDispose = () => {
+    clearLookup();
     disposed = true; ++sequence; clearTimeout(expiry); unsubscribe();
     requests.forEach(cancel => cancel());
     selection.removeEventListener("change", refreshOwner);
     refresh.removeEventListener("click", refreshOwner);
+    lookupForm.removeEventListener("submit", lookupOperation);
+    lookupInput.removeEventListener("input", clearLookup); lookupInput.removeEventListener("change", clearLookup);
+    document.removeEventListener("visibilitychange", lookupVisibility);
   };
   update();
   const ownerRead = refreshOwner();
   const paths = ["/status", "/devices", "/network", "/history/logs?channel=event&limit=20", "/telemetry/devices"];
-  const results = await Promise.allSettled(paths.map(read));
+  const results = await Promise.allSettled(paths.map(path => read(path)));
   if (!current()) return;
   const data = {};
   ["status", "devices", "network", "events", "telemetryDevices"].forEach((key, index) => {
@@ -242,7 +321,6 @@ function renderDiagnostics(el, data) {
       t("sensor_light") + ": " + (vc.valid && vc.valid.light ? vc.light_lux + " lx" : t("status_unavailable")),
       t("sensor_temp") + ": " + (vc.valid && vc.valid.temp ? (vc.temp_mc / 1000).toFixed(2) + " \u00b0C" : t("status_unavailable")),
       t("sensor_moisture") + ": " + (vc.valid && vc.valid.moisture ? vc.moisture_pct + "%" : t("status_unavailable")),
-      t("sensor_pressure") + ": " + (vc.valid && vc.valid.pressure ? vc.pressure_pa + " Pa" : t("status_unavailable")),
     ];
     li.textContent = parts.join(" \u2014 ");
     sensorList.appendChild(li);

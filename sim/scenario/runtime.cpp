@@ -77,14 +77,16 @@ const std::vector<std::string> &vcObservations()
 {
     static const std::vector<std::string> v = {
         "state", "fault", "valve_energized", "valve_open", "lease_active",
-        "mechanical_open", "mechanical_mismatch", "cycles_this_boot"};
+        "mechanical_open", "mechanical_mismatch", "cycles_this_boot", "lease_expiry_us"};
     return v;
 }
 
 const std::vector<std::string> &wcObservations()
 {
     static const std::vector<std::string> v = {
-        "phase", "active", "done", "aborted", "volume"};
+        "phase", "active", "done", "aborted", "volume", "commands_dropped",
+        "pc_start_commands", "pc_stop_commands", "vc_open_commands", "vc_renew_commands",
+        "vc_feedback_available", "pc_feedback_available"};
     return v;
 }
 
@@ -302,6 +304,11 @@ bool ScenarioRuntime::init(const Config &cfg)
     obs_.clear();
     vcs_.clear();
     has_pc_ = false;
+    has_wc_ = false;
+    has_loop_ = false;
+    loop_.reset(); watering_.reset(); supervisor_.reset(); commission_.reset();
+    serial_by_id_.clear(); id_by_serial_.clear(); outlet_by_dest_.clear(); wc_links_.clear();
+    wc_aborted_ = false; wc_done_ = false;
 
     /* Read a named numeric profile, falling back to a default. */
     auto prof = [&](const char *key, double dflt) -> double {
@@ -381,6 +388,7 @@ bool ScenarioRuntime::init(const Config &cfg)
             commission_->addDevice(serial, role, serial);
             commission_->arm(serial);
             supervisor_->noteLink(serial, true, 0);
+            wc_links_[serial] = true;
             ++serial;
         }
     }
@@ -501,6 +509,7 @@ bool ScenarioRuntime::apply(const Action &a)
             return false;
         }
         supervisor_->noteLink(serial, a.up != 0, now_us_);
+        wc_links_[serial] = a.up != 0;
         return true;
     }
     case ActionType::WcAbort:
@@ -1285,16 +1294,26 @@ uint32_t ScenarioRuntime::serialOf(const std::string &id, bool *found) const
 }
 
 /**
- * @brief Collect delivery feedback from the active VC and PC.
+ * @brief Check headless transport connectivity independently of actuator state.
  */
+bool ScenarioRuntime::wcLinkUp(uint32_t serial) const
+{
+    auto it = wc_links_.find(serial);
+    return it != wc_links_.end() && it->second;
+}
+
+/** @brief Collect only reachable VC/PC core feedback for the WC sequencer. */
 irr::wc::WateringCoordinator::Feedback ScenarioRuntime::buildWcFeedback()
 {
     irr::wc::WateringCoordinator::Feedback fb;
+    obs_["wc.vc_feedback_available"] = 0;
+    obs_["wc.pc_feedback_available"] = 0;
     const irr::wc::DeliveryRequest &r = watering_->current();
     auto it = id_by_serial_.find(r.vc_serial);
-    if (it != id_by_serial_.end()) {
+    if (it != id_by_serial_.end() && wcLinkUp(r.vc_serial)) {
         VcInstance *v = findVc(it->second);
         if (v != nullptr) {
+            obs_["wc.vc_feedback_available"] = 1;
             fb.vc_open_ack = (v->vc.state == IRR_VC_STATE_OPEN);
             fb.vc_closed_ack = (v->vc.state == IRR_VC_STATE_IDLE);
         }
@@ -1302,8 +1321,9 @@ irr::wc::WateringCoordinator::Feedback ScenarioRuntime::buildWcFeedback()
     /* Only report PC feedback for the operation it belongs to. The core keeps
      * its operation ID through terminal states, so this still exposes a real
      * completion while rejecting a previous or unidentified order's state. */
-    if (has_pc_ && irr_operation_id_valid(r.operation_id) &&
+    if (has_pc_ && wcLinkUp(r.pc_serial) && irr_operation_id_valid(r.operation_id) &&
         pc_.active_operation_id == r.operation_id) {
+        obs_["wc.pc_feedback_available"] = 1;
         fb.pc_terminal = (pc_out_.state == IRR_PC_STATE_STOPPED ||
                           pc_out_.state == IRR_PC_STATE_FAULT);
         fb.pc_fault = (pc_out_.state == IRR_PC_STATE_FAULT ||
@@ -1319,16 +1339,22 @@ irr::wc::WateringCoordinator::Feedback ScenarioRuntime::buildWcFeedback()
  */
 void ScenarioRuntime::applyWcCommand(const irr::wc::WcCommand &cmd)
 {
+    if (cmd.kind == irr::wc::WcCmdKind::None) return;
     auto it = id_by_serial_.find(cmd.serial);
     if (it == id_by_serial_.end()) {
         return;
     }
     const std::string &id = it->second;
+    if (!wcLinkUp(cmd.serial)) {
+        ++obs_["wc.commands_dropped"];
+        return;
+    }
 
     switch (cmd.kind) {
     case irr::wc::WcCmdKind::VcOpen: {
         VcInstance *v = findVc(id);
         if (v != nullptr) {
+            ++obs_["wc.vc_open_commands"];
             irr_vc_command(&v->vc, v->vc.address, IRR_VC_CMD_OPEN, cmd.lease_us, now_us_);
         }
         break;
@@ -1343,6 +1369,7 @@ void ScenarioRuntime::applyWcCommand(const irr::wc::WcCommand &cmd)
     case irr::wc::WcCmdKind::VcRenew: {
         VcInstance *v = findVc(id);
         if (v != nullptr) {
+            ++obs_["wc.vc_renew_commands"];
             irr_vc_command(&v->vc, v->vc.address, IRR_VC_CMD_RENEW, cmd.lease_us, now_us_);
         }
         break;
@@ -1360,11 +1387,13 @@ void ScenarioRuntime::applyWcCommand(const irr::wc::WcCommand &cmd)
         o.volume_ul = r.volume_ul;
         o.deadline = r.deadline;
         o.permit_expiry = now_us_ + r.pc_permit_us;
+        ++obs_["wc.pc_start_commands"];
         irr_pc_start_op(&pc_, &o, r.operation_id, now_us_);
         break;
     }
     case irr::wc::WcCmdKind::PcStop:
         if (has_pc_) {
+            ++obs_["wc.pc_stop_commands"];
             irr_pc_stop_op(&pc_, cmd.operation_id, now_us_);
         }
         break;
@@ -1567,6 +1596,7 @@ void ScenarioRuntime::recordObservations()
         obs_[p + "state"] = v.out.state;
         obs_[p + "fault"] = v.out.fault;
         obs_[p + "valve_energized"] = v.out.valve_energized ? 1 : 0;
+        obs_[p + "lease_expiry_us"] = v.vc.lease_expiry_us;
         obs_[p + "valve_open"] = v.out.valve_open ? 1 : 0;
         obs_[p + "lease_active"] = v.out.lease_active ? 1 : 0;
         obs_[p + "mechanical_open"] = v.out.mechanical_open ? 1 : 0;
@@ -1764,6 +1794,8 @@ void ScenarioRuntime::recordObservations()
     }
 
     if (has_wc_) {
+        for (const char *name : {"wc.commands_dropped", "wc.pc_start_commands",
+                 "wc.pc_stop_commands", "wc.vc_open_commands", "wc.vc_renew_commands"}) obs_.emplace(name, 0);
         obs_["wc.phase"] = static_cast<int64_t>(watering_->phase());
         obs_["wc.active"] = watering_->active() ? 1 : 0;
         obs_["wc.done"] = wc_done_ ? 1 : 0;

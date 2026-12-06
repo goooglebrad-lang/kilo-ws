@@ -21,6 +21,20 @@ static unsigned identities;
 static irr_operation_page_t history_page;
 static irr_operation_store_status_t history_status;
 static unsigned history_reads;
+static irr_ccu_queue_snapshot_t queue_snapshot;
+static bool queue_available;
+static unsigned queue_reads, queue_cancels;
+static irr_ccu_cancel_queued_result_t cancel_result;
+
+static bool owner_queue(void *ctx, irr_ccu_queue_snapshot_t *out)
+{ (void)ctx; ++queue_reads; *out = queue_snapshot; return queue_available; }
+static irr_ccu_cancel_queued_result_t owner_cancel_queued(void *ctx, const uint8_t authority[16], uint64_t id)
+{
+    (void)ctx; ++queue_cancels;
+    TEST_ASSERT_EQUAL_MEMORY(identity.bytes, authority, 16);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_C(18446744073709551615), id);
+    return cancel_result;
+}
 
 static int write_response(void *ctx, const uint8_t *data, size_t length)
 {
@@ -142,6 +156,11 @@ void setUp(void)
     history_status = IRR_OPERATION_STORE_OK;
     history_reads = 0;
     lookup_status = IRR_OPERATION_STORE_OK; lookup_calls = 0;
+    memset(&queue_snapshot, 0, sizeof(queue_snapshot));
+    memcpy(queue_snapshot.authority, identity.bytes, 16);
+    queue_snapshot.store_ready = true;
+    queue_available = true; queue_reads = queue_cancels = 0;
+    cancel_result = IRR_CCU_CANCEL_QUEUED_COMMITTED;
 }
 void tearDown(void) { (void)irr_wc_operation_set_source(NULL); }
 
@@ -152,6 +171,7 @@ static void attach(void)
     source.get = owner_get; source.stop = owner_stop; source.durable = true;
     source.history = owner_history;
     source.get_status = owner_get_status;
+    source.queue = owner_queue; source.cancel_queued = owner_cancel_queued;
     TEST_ASSERT_TRUE(irr_wc_operation_set_source(&source));
 }
 
@@ -159,7 +179,9 @@ static void call(irr_http_handler_t handler, const char *body, const char *query
 {
     irr_http_request_t req;
     memset(&req, 0, sizeof(req));
-    if (handler == irr_wc_operation_history || handler == irr_wc_operation_get) memcpy(req.method, "GET", 4);
+    if (handler == irr_wc_operation_history || handler == irr_wc_operation_get || handler == irr_wc_operation_queue)
+        memcpy(req.method, "GET", 4);
+    if (handler == irr_wc_operation_cancel_queued) memcpy(req.method, "POST", 5);
     if (body) { req.body_len = strlen(body); memcpy(req.body, body, req.body_len); }
     if (query) snprintf(req.query, sizeof(req.query), "%s", query);
     irr_http_stream_t stream = {NULL, NULL, write_response};
@@ -570,6 +592,43 @@ static void test_history_strict_queries_never_call_owner(void)
     TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
     TEST_ASSERT_EQUAL_UINT(0, history_reads);
 }
+static void test_history_and_retained_lookup_preserve_all_recorded_classifications(void)
+{
+    attach(); ready = false;
+    for (unsigned rejection = IRR_OP_REJECT_NONE; rejection <= IRR_OP_REJECT_SUSPENDED; ++rejection) {
+        for (unsigned isolation = IRR_ISOLATION_NONE; isolation <= IRR_ISOLATION_MECHANICAL; ++isolation) {
+            view.rejection = (irr_operation_rejection_t)rejection;
+            view.isolation_quality = (uint8_t)isolation;
+            view.effective_revision = rejection % 2u ? UINT32_MAX : 0;
+            view.phase = IRR_OP_PHASE_TERMINAL;
+            view.outcome = IRR_OP_OUTCOME_UNCERTAIN;
+            view.reserved_ul = UINT64_MAX;
+            view.uncertain_ul = 0;
+            view.started_us = IRR_TIME_NEVER;
+            history_page.entries[0] = view;
+            char fields[128];
+            snprintf(fields, sizeof(fields), "\"rejection\":%u,\"effective_revision\":\"%s\"",
+                     rejection, rejection % 2u ? "4294967295" : "0");
+            char isolation_field[32];
+            snprintf(isolation_field, sizeof(isolation_field), "\"isolation_quality\":%u,", isolation);
+            for (unsigned retained = 0; retained < 2; ++retained) {
+                call(retained ? irr_wc_operation_get : irr_wc_operation_history, NULL,
+                     retained ? "id=9007199254740993" : "offset=0");
+                TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+                TEST_ASSERT_NOT_NULL(strstr(response, fields));
+                TEST_ASSERT_NOT_NULL(strstr(response, isolation_field));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"phase\":10,\"outcome\":4"));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"requested_ul\":\"9007199254740995\""));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"reserved_ul\":\"18446744073709551615\""));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"common_meter_ul\":null"));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"estimated_destination_ul\":null"));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"uncertain_ul\":\"0\""));
+                TEST_ASSERT_NOT_NULL(strstr(response, "\"started_us\":null"));
+            }
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, starts + stops + aborts);
+}
 static void test_history_stale_unavailable_and_invalid_projection(void)
 {
     attach();
@@ -605,11 +664,16 @@ static void test_history_maximum_width_full_page_fits(void)
         history_page.entries[i].accepted_us = INT64_MAX - 1;
         history_page.entries[i].started_us = INT64_MAX - 1;
         history_page.entries[i].finished_us = INT64_MAX - 1;
+        history_page.entries[i].effective_revision = UINT32_MAX;
+        history_page.entries[i].rejection = IRR_OP_REJECT_SUSPENDED;
+        history_page.entries[i].isolation_quality = IRR_ISOLATION_MECHANICAL;
     }
     call(irr_wc_operation_history, NULL, NULL);
     TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
     TEST_ASSERT_NOT_NULL(strstr(response, "18446744073709551612"));
     TEST_ASSERT_NOT_NULL(strstr(response, "\"finished_us\":\"9223372036854775806\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"rejection\":12,\"effective_revision\":\"4294967295\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"isolation_quality\":3"));
 }
 
 static void test_typed_lookup_distinguishes_absence_from_unavailable_evidence(void)
@@ -702,9 +766,153 @@ static void test_maximum_width_lookup_metadata_fits_without_precision_loss(void)
     TEST_ASSERT_NOT_NULL(strstr(response, "\"finished_us\":\"9223372036854775806\""));
 }
 
+static void test_queue_fixed_snapshot_lossless_order_and_nullable_evidence(void)
+{
+    attach();
+    queue_snapshot.monotonic_valid = true;
+    queue_snapshot.observed_at_us = INT64_MAX - 1;
+    queue_snapshot.waiting_count = 4; queue_snapshot.durable_live_count = 4;
+    queue_snapshot.run_token = UINT64_MAX;
+    queue_snapshot.fixed_offset_min = -120;
+    for (unsigned i = 0; i < 4; ++i) {
+        irr_ccu_queue_entry_t *e = &queue_snapshot.waiting[i];
+        e->id = UINT64_MAX - i; e->zone_id = UINT64_MAX;
+        e->pc_serial = e->vc_serial = UINT32_MAX;
+        e->requested_ul = UINT64_MAX - 1; e->effective_revision = UINT32_MAX;
+        e->position = (uint8_t)(i + 1);
+        e->deadline_us = e->not_before_us = e->window_close_us = INT64_MAX - 1;
+        e->civil_open_epoch_s = e->civil_close_epoch_s = INT64_MAX - 1;
+        e->deadline_observation_valid = true; e->deadline_reached = true;
+    }
+    call(irr_wc_operation_queue, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"read_only\":true,\"permission\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"active\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"observed_at_us\":\"9223372036854775806\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"18446744073709551615\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"remaining_at_observation_us\":\"0\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "original_local_calendar_epoch_s_not_utc"));
+    TEST_ASSERT_TRUE(strstr(response, "18446744073709551615") < strstr(response, "18446744073709551614"));
+    TEST_ASSERT_NULL(strstr(response, "pc_permit"));
+    TEST_ASSERT_NULL(strstr(response, "isolation_quality"));
+    queue_snapshot.active_present = true; queue_snapshot.active = queue_snapshot.waiting[0];
+    queue_snapshot.waiting_count = 0;
+    queue_snapshot.active.not_before_us = queue_snapshot.active.window_close_us = IRR_TIME_NEVER;
+    queue_snapshot.active.civil_open_epoch_s = queue_snapshot.active.civil_close_epoch_s = 0;
+    queue_snapshot.active.deadline_observation_valid = false;
+    call(irr_wc_operation_queue, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"not_before_us\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"civil_open_epoch_s\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"deadline_reached\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"remaining_at_observation_us\":null"));
+    queue_snapshot.active.civil_open_epoch_s = 0;
+    queue_snapshot.active.civil_close_epoch_s = 1;
+    call(irr_wc_operation_queue, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"civil_open_epoch_s\":\"0\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"civil_close_epoch_s\":\"1\""));
+    queue_snapshot.active.civil_open_epoch_s = -1;
+    queue_snapshot.active.civil_close_epoch_s = 0;
+    call(irr_wc_operation_queue, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"civil_close_epoch_s\":\"0\""));
+    TEST_ASSERT_EQUAL_UINT32(0, stops); TEST_ASSERT_EQUAL_UINT32(0, starts);
+}
+
+static void test_queue_strict_read_and_unavailable_never_mean_empty(void)
+{
+    attach();
+    call(irr_wc_operation_queue, "{}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    call(irr_wc_operation_queue, NULL, "id=1");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    TEST_ASSERT_EQUAL_UINT32(0, queue_reads);
+    queue_available = false;
+    call(irr_wc_operation_queue, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NULL(strstr(response, "\"waiting\":[]"));
+    irr_wc_operation_set_source(NULL);
+    call(irr_wc_operation_queue, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "queue_unavailable"));
+}
+
+static const char *valid_cancel = "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":\"18446744073709551615\"}";
+static void test_cancel_queued_classified_results_and_no_stop_fallback(void)
+{
+    attach(); ready = false; /* Do not replace owner atomic predicate with admission readiness. */
+    const irr_ccu_cancel_queued_result_t results[] = {IRR_CCU_CANCEL_QUEUED_COMMITTED,
+        IRR_CCU_CANCEL_QUEUED_NOT_QUEUED, IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED,
+        IRR_CCU_CANCEL_QUEUED_UNAVAILABLE, IRR_CCU_CANCEL_QUEUED_COMMIT_UNKNOWN};
+    const char *tokens[] = {"\"queued_cancellation\":\"committed\"", "not_queued", "owner_changed", "cancel_unavailable", "cancel_commit_unknown"};
+    for (unsigned i = 0; i < 5; ++i) {
+        cancel_result = results[i]; call(irr_wc_operation_cancel_queued, valid_cancel, NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, i == 0 ? "200 OK" : i < 3 ? "409" : "503"));
+        TEST_ASSERT_NOT_NULL(strstr(response, tokens[i]));
+        TEST_ASSERT_NULL(strstr(response, "stop_requested"));
+        if (i == 0) TEST_ASSERT_NOT_NULL(strstr(response, "\"physical_isolation_confirmed\":false"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(5, queue_cancels);
+    memset(&identity, 0, sizeof(identity));
+    cancel_result = IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED;
+    call(irr_wc_operation_cancel_queued,
+        "{\"authority\":\"00000000000000000000000000000000\",\"id\":\"18446744073709551615\"}", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "409"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "owner_changed"));
+    TEST_ASSERT_EQUAL_UINT32(0, stops); TEST_ASSERT_EQUAL_UINT32(0, starts);
+    TEST_ASSERT_EQUAL_UINT32(0, lookup_calls); TEST_ASSERT_EQUAL_UINT32(0, identities);
+    irr_wc_operation_source_t legacy = {0};
+    legacy.ready = owner_ready; legacy.start = owner_start; legacy.get = owner_get;
+    legacy.stop = owner_stop;
+    TEST_ASSERT_TRUE(irr_wc_operation_set_source(&legacy));
+    call(irr_wc_operation_cancel_queued, valid_cancel, NULL);
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "cancel_unavailable"));
+    TEST_ASSERT_EQUAL_UINT32(0, stops);
+}
+
+static void test_cancel_queued_exact_schema_rejects_before_owner(void)
+{
+    attach();
+    const char *bad[] = {"{}", "{\"id\":\"1\"}", "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":1}",
+        "{\"authority\":\"01ab00000000000000000000000000FF\",\"id\":\"1\"}",
+        "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":\"01\"}",
+        "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":\"0\"}",
+        "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":\"18446744073709551616\"}",
+        "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":\"1\",\"id\":\"2\"}",
+        "{\"authority\":\"01ab00000000000000000000000000ff\",\"id\":\"1\",\"stop\":true}"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        call(irr_wc_operation_cancel_queued, bad[i], NULL);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    }
+    call(irr_wc_operation_cancel_queued, valid_cancel, "x=1");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    TEST_ASSERT_EQUAL_UINT32(0, queue_cancels); TEST_ASSERT_EQUAL_UINT32(0, stops);
+}
+
+static void test_queue_and_cancel_reject_oversized_transport_body(void)
+{
+    attach();
+    irr_http_request_t req = {0};
+    irr_http_stream_t stream = {NULL, NULL, write_response};
+    irr_http_response_t resp = {.stream = &stream};
+    memcpy(req.method, "GET", 4); req.body_too_large = true;
+    response_size = 0;
+    irr_wc_operation_queue(&req, &resp);
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    memcpy(req.method, "POST", 5);
+    memcpy(req.body, valid_cancel, strlen(valid_cancel)); req.body_len = strlen(valid_cancel);
+    response_size = 0;
+    irr_wc_operation_cancel_queued(&req, &resp);
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    TEST_ASSERT_EQUAL_UINT32(0, queue_reads); TEST_ASSERT_EQUAL_UINT32(0, queue_cancels);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_queue_fixed_snapshot_lossless_order_and_nullable_evidence);
+    RUN_TEST(test_queue_strict_read_and_unavailable_never_mean_empty);
+    RUN_TEST(test_cancel_queued_classified_results_and_no_stop_fallback);
+    RUN_TEST(test_cancel_queued_exact_schema_rejects_before_owner);
+    RUN_TEST(test_queue_and_cancel_reject_oversized_transport_body);
     RUN_TEST(test_typed_lookup_distinguishes_absence_from_unavailable_evidence);
     RUN_TEST(test_typed_lookup_is_readable_while_new_admission_is_inhibited);
     RUN_TEST(test_legacy_boolean_failure_cannot_claim_verified_absence);
@@ -712,6 +920,7 @@ int main(void)
     RUN_TEST(test_lookup_strict_query_and_body_do_not_call_owner);
     RUN_TEST(test_maximum_width_lookup_metadata_fits_without_precision_loss);
     RUN_TEST(test_history_exact_values_unknowns_and_read_only_scope);
+    RUN_TEST(test_history_and_retained_lookup_preserve_all_recorded_classifications);
     RUN_TEST(test_history_strict_queries_never_call_owner);
     RUN_TEST(test_history_stale_unavailable_and_invalid_projection);
     RUN_TEST(test_history_maximum_width_full_page_fits);

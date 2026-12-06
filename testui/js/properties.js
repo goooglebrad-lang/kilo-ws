@@ -198,7 +198,7 @@ function renderLine(main, pcId, line) {
 
   const note = document.createElement("p");
   note.className = "note";
-  note.textContent = "A broken line means its VCs register no pressure.";
+  note.textContent = "A broken line removes model hydraulic pressure downstream. Fixed VCs have no pressure sensor; this is model truth, not a product measurement.";
   main.appendChild(note);
 }
 
@@ -230,13 +230,13 @@ function renderVc(main, pcId, lineId, vc) {
     pc: pcId, line: lineId, vc: vc.id, moisture_pct: +moist.value,
   }));
 
-  readonlyField(main, "Measured pressure (Pa)", vc.pressure_pa);
-  readonlyField(main, "Pressure valid", vc.pressure_valid ? "yes" : "no");
+  readonlyField(main, "Model-only hydraulic pressure (Pa)", vc.pressure_pa);
+  readonlyField(main, "Model-only pressure validity", vc.pressure_valid ? "yes" : "no");
 
   heading(main, "Faults");
   faultGroup(main, "/topology/vc", { pc: pcId, line: lineId, vc: vc.id }, vc.faults, {
     valve: "Valve",
-    pressure_sensor: "Pressure sensor",
+    pressure_sensor: "Model-only pressure fault (no installed VC sensor)",
     temp: "Temperature",
     light: "Light",
   });

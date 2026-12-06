@@ -154,6 +154,7 @@ test("returning from browser suspension discards old freshness and requests a co
   h.context.leaveHistory = () => {};
   h.context.leaveDiagnostics = () => {};
   h.context.leaveWatering = () => {};
+  h.context.renderSafetyControls = () => {};
   for (const id of ["dashboard", "control", "watering", "diagnostics", "configuration", "maintenance", "history", "system-checks", "updates", "footer-ts"]) h.elements[id] = {};
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", "app.js"), "utf8"), h.context);
   h.emit(legacy()); assert.equal(h.health(), "ok");
@@ -178,6 +179,7 @@ test("new transport snapshots cannot freshen old telemetry or ignore invalid sou
   h.emit(legacy());
   h.run("setState({telemetry: {battery_pct: 77, flow_ml_min: 1234, capacity_pct: 88, capacity_ml: 9876, valid: {battery:true, flow:true, capacity:true}}, telemetryReceivedAt: performance.now()})");
   h.run("renderStatusCard(card, state.telemetry, null, null)"); assert.match(text(card), /1234 ml\/min/);
+  assert.doesNotMatch(text(card), /\[object HTMLDivElement\]|reserve/i);
   h.run("state.telemetry.valid.flow = false; renderStatusCard(card, state.telemetry, null, null)");
   assert.doesNotMatch(text(card), /1234/);
   h.advance(8000); h.emit(legacy());

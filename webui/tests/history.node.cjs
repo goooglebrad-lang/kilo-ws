@@ -15,6 +15,7 @@ class Element {
 const authority = "a".repeat(32), generation = "1".repeat(64);
 function record(id, patch = {}) {
   return { id: String(id), zone_id: "9007199254740993", phase: 10, outcome: 4, trigger: 2,
+    rejection: 0, effective_revision: "4", isolation_quality: 0,
     requested_ul: "9007199254740995", reserved_ul: "9007199254740995", common_meter_ul: null,
     estimated_destination_ul: "1", uncertain_ul: "0", accepted_us: "10", started_us: null, finished_us: "20", ...patch };
 }
@@ -477,4 +478,120 @@ test("hidden lookup acquisition cannot follow up or publish after a visible requ
   assert.match(h.text(), /Retained lookup unavailable/);
   h.context.document.hidden = false;
   assert.equal(h.button("Read retained operation").disabled, false);
+});
+
+const rejectionLabels = ["None recorded", "Invalid target", "Configuration revision mismatch", "Not ready",
+  "Missing capability", "Outside eligible window", "Budget unavailable", "Scope conflict", "Duplicate request",
+  "Storage failure", "Queue or ledger full", "Expired", "Suspended"];
+const isolationLabels = ["No isolation evidence", "Electrical evidence only (not hydraulic isolation or mechanical closure)",
+  "Hydraulic isolation evidence", "Mechanical isolation evidence"];
+const singlePage = entry => page(0, { total_projected: 1, retained_highwater_id: entry.id,
+  entries: [entry], next_offset: null });
+
+test("every recorded rejection and isolation class has recent/retained parity without inferring closure", async () => {
+  for (let rejection = 0; rejection <= 12; ++rejection) {
+    for (let isolation_quality = 0; isolation_quality <= 3; ++isolation_quality) {
+      const effective_revision = rejection % 2 ? "4294967295" : "0";
+      const entry = record("18446744073709551615", { rejection, isolation_quality, effective_revision });
+      const h = await harness(c => c.path.startsWith("/operations/history") ? singlePage(entry) :
+        c.path.startsWith("/operations?id=") ? retained(entry.id, entry) : undefined);
+      const cells = h.all().find(n => n.tag === "tbody").children[0].children.map(n => n.textContent);
+      assert.deepEqual(cells.slice(4, 7), [rejectionLabels[rejection], effective_revision, isolationLabels[isolation_quality]]);
+      await h.lookup(entry.id);
+      const detail = h.lookupResult().children[0].children;
+      const value = label => detail[detail.findIndex(n => n.tag === "dt" && n.textContent === label) + 1].textContent;
+      assert.equal(value("Recorded rejection"), cells[4]);
+      assert.equal(value("Effective revision"), cells[5]);
+      assert.equal(value("Recorded isolation evidence"), cells[6]);
+      assert.match(h.text(), /Electrical evidence does not prove hydraulic isolation or mechanical closure/);
+      assert.match(h.text(), /Terminal \/ Uncertain/);
+      assert.equal(h.calls.some(c => c.options.method), false);
+    }
+  }
+});
+
+const malformedEvidence = [
+  ...[undefined, null, "0", false, -1, 13, 1.5].map(rejection => ({ rejection })),
+  ...[undefined, null, "0", false, -1, 4, 1.5, 255].map(isolation_quality => ({ isolation_quality })),
+  ...[undefined, null, 0, 4294967295, false, "", "00", "01", "-1", "+1", "1.0", "1e2", " 1",
+    "4294967296", "9007199254740993", "18446744073709551615"].map(effective_revision => ({ effective_revision }))
+];
+
+test("missing, unsupported or malformed historical fields never acquire reassuring defaults", async () => {
+  for (const patch of malformedEvidence) {
+    const h = await harness(c => c.path.startsWith("/operations/history") ? singlePage(record(20, patch)) :
+      c.path.startsWith("/operations?id=") ? retained(1, patch) : undefined);
+    assert.match(h.text(), /Invalid owner operation record/);
+    assert.equal(h.all().find(n => n.tag === "tbody").children.length, 0);
+    assert.equal(h.button("Prepare recent JSON").disabled, true);
+    assert.equal(h.button("Prepare recent CSV").disabled, true);
+    await h.lookup("1");
+    assert.match(h.text(), /Invalid or mismatched retained-operation evidence/);
+    assert.equal(h.lookupResult().children.length, 0);
+    assert.doesNotMatch(h.text(), /None recorded|Electrical evidence only|Hydraulic isolation evidence|Mechanical isolation evidence/);
+  }
+});
+
+test("CSV and JSON preserve identical classifications, exact revision strings and distinct unknown volumes", async () => {
+  for (let rejection = 0; rejection <= 12; ++rejection) {
+    const entry = record("18446744073709551615", { rejection, isolation_quality: rejection % 4,
+      effective_revision: rejection % 2 ? "4294967295" : "0", reserved_ul: "18446744073709551615",
+      estimated_destination_ul: null, uncertain_ul: "0" });
+    const h = await harness(c => c.path.startsWith("/operations/history") ? singlePage(entry) : undefined);
+    await h.click("Prepare recent JSON");
+    const json = JSON.parse(await h.blobs.get(h.download().href).text());
+    assert.equal(json.isolation_scope, "recorded_evidence_not_live_safety_guarantee");
+    assert.equal(json.electrical_evidence_scope, "not_hydraulic_isolation_or_mechanical_closure");
+    assert.equal(json.entries[0].rejection, entry.rejection);
+    assert.equal(json.entries[0].isolation_quality, entry.isolation_quality);
+    assert.equal(json.entries[0].effective_revision, entry.effective_revision);
+    assert.equal(json.entries[0].requested_ul, "9007199254740995");
+    assert.equal(json.entries[0].reserved_ul, "18446744073709551615");
+    assert.equal(json.entries[0].common_meter_ul, null);
+    assert.equal(json.entries[0].estimated_destination_ul, null);
+    assert.equal(json.entries[0].uncertain_ul, "0");
+    await h.click("Prepare recent CSV");
+    const csv = await h.blobs.get(h.download().href).text();
+    const [header, row] = csv.split("\r\n\r\n")[1].trim().split("\r\n");
+    const cells = line => line.split(",").map(cell => cell === "" ? null : JSON.parse(cell));
+    const keys = cells(header), values = cells(row);
+    assert.deepEqual(Object.fromEntries(keys.map((key, i) => [key, values[i]])),
+      Object.fromEntries(Object.entries(json.entries[0]).map(([key, value]) => [key, value === null ? null : String(value)])));
+    for (const [key, value] of Object.entries(json).filter(([key]) => key !== "entries"))
+      assert.ok(csv.includes('"# ' + key + '","' + value + '"'), key);
+  }
+});
+
+test("export revalidates the new historical fields instead of reusing trusted displayed rows", async () => {
+  for (const patch of malformedEvidence) {
+    for (const format of ["CSV", "JSON"]) {
+      const h = await harness(c => c.path.startsWith("/operations/history") ?
+        singlePage(record(20, c.path.includes("generation=") ? patch : {})) : undefined);
+      await h.click("Prepare recent " + format);
+      assert.equal(h.blobs.size, 0); assert.equal(h.download(), undefined);
+      assert.match(h.text(), /Invalid owner operation record/);
+      assert.equal(h.all().find(n => n.tag === "tbody").children.length, 0);
+    }
+  }
+});
+
+test("shared retained evidence helpers preserve History's strict contract and exact renderer", async () => {
+  const data = retained("18446744073709551615", { rejection: 12, effective_revision: "4294967295", isolation_quality: 1 });
+  const h = await harness(c => c.path.startsWith("/operations?id=") ? data : undefined);
+  await h.lookup(data.id);
+  h.context.evidence = data;
+  const run = script => vm.runInContext(script, h.context);
+  assert.equal(run("historyAuthorityValid({ identity: evidence.authority, retained_lookup: true })"), true);
+  assert.equal(run("historyAuthorityValid({ identity: evidence.authority })"), false);
+  assert.equal(run("historyRetainedValid(evidence, evidence.id, evidence.authority)"), true);
+  for (const patch of [{ permission: true }, { rejection: undefined }, { effective_revision: "4294967296" },
+    { isolation_quality: 4 }, { id: 18446744073709551615 }, { time_basis: "utc" }]) {
+    h.context.badEvidence = { ...data, ...patch };
+    assert.equal(run("historyRetainedValid(badEvidence, evidence.id, evidence.authority)"), false);
+  }
+  const rendered = run("renderHistoryRetained(evidence)");
+  assert.deepEqual(rendered.children.map(n => n.textContent), h.lookupResult().children[0].children.map(n => n.textContent));
+  assert.ok(rendered.children.some(n => n.textContent === "Electrical evidence only (not hydraulic isolation or mechanical closure)"));
+  assert.equal(run('historyRetainedMissing({ status: 404, body: { error: "not_retained", ready: false, durable: true } })'), true);
+  assert.equal(run('historyRetainedMissing({ status: 503, body: { error: "not_retained", ready: false, durable: true } })'), false);
 });

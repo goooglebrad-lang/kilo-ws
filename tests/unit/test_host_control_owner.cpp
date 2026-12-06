@@ -581,9 +581,49 @@ static void test_configured_dose_must_fit_maximum_usable_tank()
     assert_configured_dose_budget_boundary();
 }
 
+static void test_owner_queue_pure_expired_snapshot_and_atomic_cancel()
+{
+    CcuRuntime runtime; ControlOwner owner(runtime);
+    irr_ccu_queue_snapshot_t q{};
+    TEST_ASSERT_FALSE(owner.queueSnapshot(0, q));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_UNAVAILABLE,
+        owner.cancelQueuedOperation(q.authority, 1, 0));
+    open(owner); boot_evidence(runtime);
+    auto z = zone(); z.dose_ul = 5000; z.volume_limit_ul = 100000;
+    z.max_runtime_us = 30000000;
+    z.policy = IRR_CONFIG_SCHEDULE; z.recurrence.kind = IRR_RECUR_DAILY;
+    z.recurrence.window_minutes = 1;
+    uint64_t id = 0, revision = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 0, id, revision, 0));
+    std::string error; TEST_ASSERT_TRUE_MESSAGE(owner.enableFirstRun(error), error.c_str());
+    runtime.supervisor().noteLink(100, true, 0); runtime.supervisor().noteLink(1, true, 0);
+    irr_operation_key_t key{}; key.bytes[0] = 1;
+    irr_operation_view_t view{}; bool duplicate = false;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        runtime.startClientOperation(id, revision, key, 0, view, duplicate));
+    const auto config = load(directory + "/" + files[0]);
+    const auto operations = load(directory + "/" + files[1]);
+    unsigned char before[sizeof(runtime)]; std::memcpy(before, &runtime, sizeof(runtime));
+    TEST_ASSERT_TRUE(owner.queueSnapshot(30000000, q));
+    TEST_ASSERT_EQUAL_UINT32(1, q.waiting_count); TEST_ASSERT_TRUE(q.waiting[0].deadline_reached);
+    TEST_ASSERT_EQUAL_UINT64(view.id, q.waiting[0].id);
+    TEST_ASSERT_EQUAL_MEMORY(before, &runtime, sizeof(runtime));
+    TEST_ASSERT_TRUE(config == load(directory + "/" + files[0]));
+    TEST_ASSERT_TRUE(operations == load(directory + "/" + files[1]));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_COMMITTED,
+        owner.cancelQueuedOperation(q.authority, view.id, 30000000));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_NOT_QUEUED,
+        owner.cancelQueuedOperation(q.authority, view.id, 30000001));
+    TEST_ASSERT_TRUE(owner.queueSnapshot(30000001, q));
+    TEST_ASSERT_EQUAL_UINT32(0, q.waiting_count); TEST_ASSERT_FALSE(q.active_present);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, owner.lookupOperation(view.id, view));
+    TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_CANCELLED, view.outcome);
+}
+
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(test_owner_queue_pure_expired_snapshot_and_atomic_cancel);
     RUN_TEST(test_configured_dose_must_fit_commissioned_rolling_cap);
     RUN_TEST(test_configured_dose_must_fit_maximum_usable_tank);
     RUN_TEST(test_qualification_digest_is_canonical_not_raw_profile_text);

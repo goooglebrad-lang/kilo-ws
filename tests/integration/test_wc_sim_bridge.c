@@ -364,8 +364,9 @@ static void test_telemetry_devices_real(void)
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"light_lux\":0"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"temp_mc\":22000"));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"moisture_pct\":30"));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pressure_pa\":0"));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pressure\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pressure_pa\":null"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pressure\":false"));
+    TEST_ASSERT_NULL(strstr((char *)out, "\"pressure\":true"));
 }
 
 static void test_config_vc_unknown_404(void)

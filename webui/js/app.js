@@ -95,6 +95,7 @@ window.addEventListener("pageshow", event => {
 window.addEventListener("hashchange", activate);
 
 function boot() {
+  renderSafetyControls(document.getElementById("safety-controls"));
   renderHeader();
   activate();
   connectSSE();

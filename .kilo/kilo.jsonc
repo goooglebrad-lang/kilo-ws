@@ -1,4 +1,31 @@
 {
   "$schema": "https://app.kilo.ai/config.json",
-  "snapshot": false
+  "snapshot": false,
+  "mcp": {
+    "playwright": {
+      "type": "local",
+      "command": [
+        "/home/dmitry/.local/node/bin/node",
+        "/home/dmitry/.local/share/kilo-playwright/node_modules/@playwright/mcp/cli.js",
+        "--headless",
+        "--no-sandbox",
+        "--browser",
+        "chromium",
+        "--isolated",
+        "--viewport-size",
+        "1280,800",
+        "--console-level",
+        "warning",
+        "--output-dir",
+        "/home/dmitry/.local/share/kilo-playwright/output"
+      ],
+      "environment": {
+        "HOME": "/home/dmitry",
+        "PLAYWRIGHT_BROWSERS_PATH": "/home/dmitry/.cache/ms-playwright",
+        "LD_LIBRARY_PATH": "/home/dmitry/.local/pw-deps/usr/lib/x86_64-linux-gnu:/home/dmitry/.local/pw-deps/usr/lib"
+      },
+      "enabled": true,
+      "timeout": 30000
+    }
+  }
 }

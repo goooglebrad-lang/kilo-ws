@@ -113,8 +113,13 @@ static void test_source_lifecycle(void)
 {
     status(request("GET","/api/v1/config/owner"),200);
     contains(request("GET","/api/v1/config/owner"),"\"available\":false");
+    contains(request("GET","/api/v1/config/owner"),"\"attached\":false");
     status(request("GET","/api/v1/config/owner/zones"),503);
-    CcuRuntime rt; attach(rt);
+    CcuRuntime rt;
+    auto unavailable=port(rt); TEST_ASSERT_TRUE(irr_wc_configuration_set_source(&unavailable));
+    auto unready=request("GET","/api/v1/config/owner");
+    contains(unready,"\"attached\":true"); contains(unready,"\"available\":false");
+    attach(rt);
     auto source=port(rt); source.remove=nullptr;
     TEST_ASSERT_FALSE(irr_wc_configuration_set_source(&source));
     source=port(rt); source.snapshot=nullptr;
@@ -125,6 +130,7 @@ static void test_source_lifecycle(void)
     status(post(zone()),200);
     TEST_ASSERT_TRUE(irr_wc_configuration_set_source(nullptr));
     TEST_ASSERT_FALSE(irr_wc_configuration_attached());
+    contains(request("GET","/api/v1/config/owner"),"\"attached\":false");
     status(post(zone()),503);
 }
 static void test_real_owner_cas_noop_delete(void)

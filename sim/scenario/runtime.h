@@ -155,6 +155,7 @@ private:
     irr::wc::WateringCoordinator::Feedback buildWcFeedback(); /**< Collect delivery feedback. */
     VcInstance *findVc(const std::string &id); /**< Find a VC instance by id. */
     uint32_t serialOf(const std::string &id, bool *found = nullptr) const; /**< Map a device id to its serial. */
+    bool wcLinkUp(uint32_t serial) const; /**< Whether the harness can deliver commands or feedback. */
     void recordObservations();               /**< Record controller/world outputs as observations. */
     bool setSignal(const std::string &name, int64_t value); /**< Apply an input-signal override. */
     void ensureSupervisor();                 /**< Lazily create the commissioning supervisor. */
@@ -178,6 +179,7 @@ private:
     std::unique_ptr<irr::wc::WateringLoop> loop_;
     bool has_loop_ = false;
     std::map<std::string, uint32_t> serial_by_id_;
+    std::map<uint32_t, bool> wc_links_;
     std::map<uint32_t, std::string> id_by_serial_;
     std::map<int, int> outlet_by_dest_;
     bool wc_done_ = false;

@@ -4,6 +4,8 @@ let historyChannel = "any";
 let historyCursor = null;
 let historyLogs = [];
 let historyCanvas = null;
+let historyChartStatus = null, historyBucketEl = null;
+let historyChartGeneration = 0, historyChartController = null;
 let historyLogEl = null;
 let historyUsageEl = null;
 let historyJournalEl = null;
@@ -17,8 +19,15 @@ function cancelHistoryUsage() {
   historyUsageController = null;
 }
 
+function cancelHistoryChart() {
+  ++historyChartGeneration;
+  if (historyChartController) historyChartController.abort();
+  historyChartController = null;
+}
+
 function leaveHistory() {
   ++historyLoadGeneration;
+  cancelHistoryChart();
   cancelHistoryUsage();
   stopHistory();
   stopHistory = () => {};
@@ -26,6 +35,7 @@ function leaveHistory() {
 
 async function loadHistory() {
   const generation = ++historyLoadGeneration;
+  cancelHistoryChart();
   cancelHistoryUsage();
   stopHistory();
   stopHistory = () => {};
@@ -75,16 +85,61 @@ function historyRecordValid(entry) {
     Number.isInteger(entry.phase) && entry.phase >= 0 && entry.phase <= 10 &&
     Number.isInteger(entry.outcome) && entry.outcome >= 0 && entry.outcome <= 4 &&
     Number.isInteger(entry.trigger) && entry.trigger >= 0 && entry.trigger <= 5 &&
+    Number.isInteger(entry.rejection) && entry.rejection >= 0 && entry.rejection <= 12 &&
+    Number.isInteger(entry.isolation_quality) && entry.isolation_quality >= 0 && entry.isolation_quality <= 3 &&
+    historyUint(entry.effective_revision) && !historyIdLess("4294967295", entry.effective_revision) &&
     historyUint(entry.requested_ul) && historyUint(entry.reserved_ul) &&
     [entry.common_meter_ul, entry.estimated_destination_ul, entry.uncertain_ul].every(v => v === null || historyUint(v)) &&
     [entry.accepted_us, entry.started_us, entry.finished_us].every(v => v === null ||
       (historyUint(v) && !historyIdLess("9223372036854775806", v)));
 }
 
+function historyAuthorityValid(observed) {
+  return observed && observed.retained_lookup === true && /^[0-9a-f]{32}$/.test(observed.identity || "") &&
+    observed.identity !== "0".repeat(32);
+}
+
+function historyRetainedMissing(error) {
+  return error.status === 404 && error.body && error.body.error === "not_retained" &&
+    typeof error.body.ready === "boolean" && typeof error.body.durable === "boolean";
+}
+
+function historyRetainedValid(data, id, authority) {
+  return data && data.authority === authority && data.id === id && data.read_only === true && data.permission === false &&
+    data.complete_history === false && data.lookup_scope === "retained_journal" &&
+    data.time_basis === "per_operation_monotonic_us_not_utc" && typeof data.ready === "boolean" &&
+    typeof data.durable === "boolean" && data.duplicate === false && data.new_admission === false && historyRecordValid(data);
+}
+
+function renderHistoryRetained(data) {
+  const quantity = value => value === null ? t("history_owner_unknown") : value + " uL";
+  const phases = ["Validating", "Persisting", "Queued", "Preparing", "Opening", "Starting", "Delivering",
+    "Stopping", "Isolating", "Finalizing", "Terminal"];
+  const outcomes = ["Pending", "Success (recorded)", "Cancelled", "Failed", "Uncertain"];
+  const triggers = ["Schedule", "Moisture", "Manual", "Maintenance", "Self-test", "Update"];
+  const list = document.createElement("dl"); list.className = "debug-dl";
+  for (const [label, value] of [["Store authority", data.authority], ["Operation ID", data.id], ["Zone ID", data.zone_id],
+    [t("history_effective_revision"), data.effective_revision], ["Trigger", triggers[data.trigger]],
+    ["Recorded phase / outcome", phases[data.phase] + " / " + outcomes[data.outcome]],
+    [t("history_recorded_rejection"), t("history_rejection_" + data.rejection)],
+    [t("history_isolation_quality"), t("history_isolation_" + data.isolation_quality)],
+    ["Requested", quantity(data.requested_ul)], ["Reserved", quantity(data.reserved_ul)],
+    ["Common meter", quantity(data.common_meter_ul)], ["Estimated destination", quantity(data.estimated_destination_ul)],
+    ["Uncertain", quantity(data.uncertain_ul)], ["Accepted (monotonic us)", data.accepted_us ?? t("history_owner_unknown")],
+    ["Started (monotonic us)", data.started_us ?? t("history_owner_unknown")],
+    ["Finished (monotonic us)", data.finished_us ?? t("history_owner_unknown")],
+    ["Admission diagnostics ready", String(data.ready)], ["Durable backing", String(data.durable)]]) {
+    const key = document.createElement("dt"), val = document.createElement("dd");
+    key.textContent = label; val.textContent = value; list.appendChild(key); list.appendChild(val);
+  }
+  return list;
+}
+
 async function renderOwnerHistory(root, loadGeneration) {
   const panel = document.createElement("div"); panel.className = "panel";
   const title = document.createElement("h3"); title.textContent = t("history_owner_title"); panel.appendChild(title);
   const coverage = document.createElement("p"); coverage.textContent = t("history_owner_coverage"); panel.appendChild(coverage);
+  const isolationNote = document.createElement("p"); isolationNote.textContent = t("history_isolation_note"); panel.appendChild(isolationNote);
   const refresh = document.createElement("button"); refresh.textContent = t("history_owner_refresh"); refresh.type = "button";
   const more = document.createElement("button"); more.textContent = t("history_owner_more"); more.type = "button"; more.disabled = true;
   panel.appendChild(refresh); panel.appendChild(more);
@@ -140,7 +195,8 @@ async function renderOwnerHistory(root, loadGeneration) {
   function renderRows() {
     tableRoot.innerHTML = "";
     const table = document.createElement("table"), head = document.createElement("thead"), header = document.createElement("tr");
-    for (const label of ["Operation ID", "Zone ID", "Trigger", "Recorded phase / outcome", "Requested (uL)",
+    for (const label of ["Operation ID", "Zone ID", "Trigger", "Recorded phase / outcome",
+      t("history_recorded_rejection"), t("history_effective_revision"), t("history_isolation_quality"), "Requested (uL)",
       "Reserved (uL)", "Common meter (uL)", "Estimated destination (uL)", "Uncertain (uL)"]) {
       const th = document.createElement("th"); th.textContent = label; header.appendChild(th);
     }
@@ -151,7 +207,8 @@ async function renderOwnerHistory(root, loadGeneration) {
       tr.setAttribute("title", "Monotonic timestamps only: accepted=" + (entry.accepted_us ?? "unknown") +
         ", started=" + (entry.started_us ?? "unknown") + ", finished=" + (entry.finished_us ?? "unknown"));
       for (const value of [entry.id, entry.zone_id, triggers[entry.trigger],
-        phases[entry.phase] + " / " + outcomes[entry.outcome], quantity(entry.requested_ul), quantity(entry.reserved_ul),
+        phases[entry.phase] + " / " + outcomes[entry.outcome], t("history_rejection_" + entry.rejection),
+        entry.effective_revision, t("history_isolation_" + entry.isolation_quality), quantity(entry.requested_ul), quantity(entry.reserved_ul),
         quantity(entry.common_meter_ul), quantity(entry.estimated_destination_ul), quantity(entry.uncertain_ul)]) {
         const td = document.createElement("td"); td.textContent = value; tr.appendChild(td);
       }
@@ -192,8 +249,7 @@ async function renderOwnerHistory(root, loadGeneration) {
     lookupButton.disabled = true; lookupNotice.textContent = t("history_lookup_loading");
     const identify = async () => {
       const observed = await ownerHistoryRequest("/operations/authority", controller.signal);
-      if (!observed || observed.retained_lookup !== true || !/^[0-9a-f]{32}$/.test(observed.identity || "") ||
-          observed.identity === "0".repeat(32)) throw new Error(t("history_lookup_unavailable"));
+      if (!historyAuthorityValid(observed)) throw new Error(t("history_lookup_unavailable"));
       return observed.identity;
     };
     try {
@@ -203,8 +259,7 @@ async function renderOwnerHistory(root, loadGeneration) {
       let data, missing = false;
       try { data = await ownerHistoryRequest("/operations?id=" + id, controller.signal); }
       catch (e) {
-        if (e.status === 404 && e.body && e.body.error === "not_retained" &&
-            typeof e.body.ready === "boolean" && typeof e.body.durable === "boolean") missing = true;
+        if (historyRetainedMissing(e)) missing = true;
         else throw e;
       }
       if (!live() || controller.signal.aborted || document.hidden) return;
@@ -212,26 +267,9 @@ async function renderOwnerHistory(root, loadGeneration) {
       if (!live() || controller.signal.aborted || document.hidden) return;
       if (pin !== after || (authority && authority !== pin)) throw new Error(t("history_lookup_changed"));
       if (missing) { lookupNotice.textContent = t("history_lookup_absent"); return; }
-      if (!data || data.authority !== pin || data.id !== id || data.read_only !== true || data.permission !== false ||
-          data.complete_history !== false || data.lookup_scope !== "retained_journal" ||
-          data.time_basis !== "per_operation_monotonic_us_not_utc" || typeof data.ready !== "boolean" ||
-          typeof data.durable !== "boolean" || data.duplicate !== false || data.new_admission !== false ||
-          !historyUint(data.effective_revision) || historyIdLess("4294967295", data.effective_revision) || !historyRecordValid(data))
+      if (!historyRetainedValid(data, id, pin))
         throw new Error(t("history_lookup_invalid_evidence"));
-      const list = document.createElement("dl"); list.className = "debug-dl";
-      for (const [label, value] of [["Store authority", pin], ["Operation ID", data.id], ["Zone ID", data.zone_id],
-        ["Effective revision", data.effective_revision], ["Trigger", triggers[data.trigger]],
-        ["Recorded phase / outcome", phases[data.phase] + " / " + outcomes[data.outcome]],
-        ["Requested", quantity(data.requested_ul)], ["Reserved", quantity(data.reserved_ul)],
-        ["Common meter", quantity(data.common_meter_ul)], ["Estimated destination", quantity(data.estimated_destination_ul)],
-        ["Uncertain", quantity(data.uncertain_ul)], ["Accepted (monotonic us)", data.accepted_us ?? t("history_owner_unknown")],
-        ["Started (monotonic us)", data.started_us ?? t("history_owner_unknown")],
-        ["Finished (monotonic us)", data.finished_us ?? t("history_owner_unknown")],
-        ["Admission diagnostics ready", String(data.ready)], ["Durable backing", String(data.durable)]]) {
-        const key = document.createElement("dt"), val = document.createElement("dd");
-        key.textContent = label; val.textContent = value; list.appendChild(key); list.appendChild(val);
-      }
-      lookupResult.appendChild(list); lookupNotice.textContent = t("history_lookup_found");
+      lookupResult.appendChild(renderHistoryRetained(data)); lookupNotice.textContent = t("history_lookup_found");
     } catch (e) {
       if (live() && !controller.signal.aborted) lookupNotice.textContent = t("history_lookup_unavailable") + ": " + e.message;
     } finally {
@@ -307,14 +345,16 @@ async function renderOwnerHistory(root, loadGeneration) {
         exported.push(...page.entries);
         offset = page.next_offset;
       } while (offset !== null);
-      const fields = ["id", "zone_id", "trigger", "phase", "outcome", "requested_ul", "reserved_ul",
+      const fields = ["id", "zone_id", "trigger", "phase", "outcome", "rejection", "effective_revision", "isolation_quality", "requested_ul", "reserved_ul",
         "common_meter_ul", "estimated_destination_ul", "uncertain_ul", "accepted_us", "started_us", "finished_us"];
       const entries = exported.map(entry => Object.fromEntries(fields.map(key => [key, entry[key]])));
       const metadata = { schema: "irr.owner.recent-operations.export.v1", source: "owner",
         coverage: "recent_owner_projection", complete_history: false, authority: pin.authority,
         generation: pin.generation, retained_highwater_id: pin.highwater, total_projected: pin.total,
         exported_count: entries.length, time_basis: "per_operation_monotonic_us_not_utc", volume_unit: "uL",
-        measurement_scope: "common_meter_not_destination_receipt" };
+        measurement_scope: "common_meter_not_destination_receipt",
+        isolation_scope: "recorded_evidence_not_live_safety_guarantee",
+        electrical_evidence_scope: "not_hydraulic_isolation_or_mechanical_closure" };
       const cell = value => value === null ? "" : '"' + String(value).replace(/"/g, '""') + '"';
       const body = format === "json" ? JSON.stringify({ ...metadata, entries }, null, 2) + "\n" :
         Object.entries(metadata).map(([key, value]) => ["# " + key, value].map(cell).join(",")).join("\r\n") +
@@ -402,15 +442,23 @@ function renderHistoryShell(el) {
   canvas.className = "chart-canvas";
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", t("history_chart"));
+  canvas.setAttribute("aria-describedby", "history-chart-status");
   chartPanel.appendChild(canvas);
+  historyChartStatus = document.createElement("p");
+  historyChartStatus.id = "history-chart-status";
+  historyChartStatus.setAttribute("role", "status");
+  chartPanel.appendChild(historyChartStatus);
+  historyBucketEl = document.createElement("div");
+  historyBucketEl.className = "scroll";
+  chartPanel.appendChild(historyBucketEl);
   el.appendChild(chartPanel);
   historyCanvas = canvas;
 
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    loadChart(parseInt(start.input.value, 10),
-      parseInt(end.input.value, 10),
-      parseInt(bucket.input.value, 10),
+    return loadChart(Number(start.input.value),
+      Number(end.input.value),
+      Number(bucket.input.value),
       device.input.value.trim(),
       sensor.input.value.trim());
   });
@@ -477,6 +525,10 @@ function renderHistoryShell(el) {
 }
 
 async function loadChart(start, end, bucket, device, sensor) {
+  cancelHistoryChart();
+  const token = historyChartGeneration, generation = historyLoadGeneration;
+  const canvas = historyCanvas, status = historyChartStatus, tableRoot = historyBucketEl;
+  const current = () => token === historyChartGeneration && generation === historyLoadGeneration;
   if (start == null) start = 0;
   if (end == null) end = 3600;
   if (bucket == null) bucket = 300;
@@ -487,12 +539,68 @@ async function loadChart(start, end, bucket, device, sensor) {
   if (sensor) {
     q += "&sensor=" + encodeURIComponent(sensor);
   }
+  tableRoot.innerHTML = "";
+  canvas.hidden = true;
+  status.textContent = "Loading telemetry buckets...";
   try {
-    const data = await getJson(q);
-    renderChart(historyCanvas, data.buckets || []);
+    if (![start, end, bucket].every(Number.isSafeInteger) || end <= start || bucket <= 0 ||
+        !Number.isSafeInteger(end - start) || Boolean(device) !== Boolean(sensor))
+      throw new Error("Use safe-integer epoch bounds, an end after start, a positive bucket, and both device and sensor or neither.");
+    const controller = new AbortController(); historyChartController = controller;
+    const data = await ownerHistoryRequest(q, controller.signal);
+    if (!current() || controller.signal.aborted) return;
+    const uint = value => Number.isSafeInteger(value) && value >= 0;
+    if (!data || data.bucket_sec !== bucket || !Array.isArray(data.buckets) || data.buckets.length > (device ? 64 : 16) ||
+        (data.uncertain !== undefined && !uint(data.uncertain)) ||
+        (device ? data.device !== device || data.sensor !== sensor : data.device !== undefined || data.sensor !== undefined))
+      throw new Error("Invalid or mismatched telemetry evidence");
+    let previous = null;
+    for (const b of data.buckets) {
+      if (!b || !Number.isSafeInteger(b.t) || b.t < start || b.t >= end || (b.t - start) % bucket !== 0 ||
+          (previous !== null && b.t <= previous) || !uint(b.count) || !uint(b.gaps) ||
+          (b.count > 0 && (![b.min, b.max, b.mean].every(Number.isSafeInteger) || b.min > b.mean || b.mean > b.max)))
+        throw new Error("Invalid or unsafe telemetry bucket");
+      previous = b.t;
+    }
+    renderHistoryBuckets(tableRoot, data);
+    const samples = data.buckets.some(b => b.count > 0);
+    status.textContent = (samples ? "Telemetry query succeeded. " : "No measured samples in the returned buckets. ") +
+      "Returned buckets only; complete range coverage and units are not supplied. " +
+      "Uncertain-time samples: " + (data.uncertain ?? "Unknown") + ". " +
+      (device ? "Series: " + device + " / " + sensor + ". Reported gaps do not establish completeness." :
+        "Scalar channel; values may mix sources and are not a single identified sensor series.");
+    renderChart(canvas, data.buckets, bucket);
+    canvas.hidden = !samples;
   } catch (e) {
-    renderChart(historyCanvas, []);
+    if (current()) {
+      canvas.hidden = true;
+      tableRoot.innerHTML = "";
+      status.textContent = "Telemetry query unavailable; this is not evidence of empty data: " + e.message;
+    }
+  } finally {
+    if (current()) historyChartController = null;
   }
+}
+
+function renderHistoryBuckets(el, data) {
+  const table = document.createElement("table"), caption = document.createElement("caption");
+  caption.textContent = "Telemetry buckets (equivalent chart data; units not supplied)";
+  table.appendChild(caption);
+  const head = document.createElement("thead"), row = document.createElement("tr");
+  for (const label of ["Bucket start (epoch seconds)", "Bucket size (seconds)", "Sample count", "Reported gaps", "Minimum", "Maximum", "Mean"]) {
+    const th = document.createElement("th"); th.setAttribute("scope", "col"); th.textContent = label; row.appendChild(th);
+  }
+  head.appendChild(row); table.appendChild(head);
+  const body = document.createElement("tbody");
+  for (const b of data.buckets) {
+    const tr = document.createElement("tr");
+    for (const value of [b.t, data.bucket_sec, b.count, b.gaps,
+      ...[b.min, b.max, b.mean].map(v => b.count > 0 ? v : "Unknown (no samples)")]) {
+      const td = document.createElement("td"); td.textContent = String(value); tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+  table.appendChild(body); el.appendChild(table);
 }
 
 async function loadUsage(startText = "", endText = "") {

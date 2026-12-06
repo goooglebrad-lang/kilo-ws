@@ -2,32 +2,117 @@
 
 async function loadConfiguration() {
   const el = document.getElementById("configuration-content");
+  el.innerHTML = "";
+  const provisioningCard = document.createElement("div");
+  const networkCard = document.createElement("div");
+  const policyCard = document.createElement("div");
+  el.appendChild(provisioningCard);
+  el.appendChild(networkCard);
+  el.appendChild(policyCard);
+  // Independent cards stay usable even when another service is unavailable.
+  await Promise.all([
+    loadConfigurationCard(provisioningCard, "/config/network", "provisioning", renderProvisioning),
+    loadConfigurationCard(networkCard, "/network", "network", renderNetwork),
+    loadConfigurationPolicy(policyCard),
+  ]);
+}
+
+async function loadConfigurationCard(el, path, key, render) {
   try {
-    const [zones, network, vcConfig, settings, provisioning] = await Promise.all([
+    const value = await getJson(path);
+    setState({ config: Object.assign({}, state.config, { [key]: value }) });
+    render(el, value);
+  } catch (e) {
+    render(el, null);
+    el.appendChild(errorText(e));
+  }
+}
+
+async function loadConfigurationPolicy(el) {
+  try {
+    const owner = await getJson("/config/owner");
+    if (!owner || typeof owner.attached !== "boolean") throw new Error("Owner capability unavailable");
+    if (owner.attached) {
+      await renderOwnerConfiguration(el, owner);
+      return;
+    }
+    const [zones, vcConfig, settings] = await Promise.all([
       getJson("/config/zones"),
-      getJson("/network"),
       getJson("/config/vc"),
       getJson("/config/settings"),
-      getJson("/config/network"),
     ]);
-    setState({ config: Object.assign({}, state.config, { zones, network, vcConfig, settings, provisioning }) });
-    renderConfiguration(el, { zones, network, vcConfig, settings, provisioning });
+    setState({ config: Object.assign({}, state.config, { zones, vcConfig, settings }) });
+    renderConfiguration(el, { zones, vcConfig, settings });
   } catch (e) {
     el.innerHTML = "";
     el.appendChild(errorText(e));
   }
 }
 
+async function renderOwnerConfiguration(el, owner) {
+  el.className = "config-card";
+  const title = document.createElement("h3");
+  title.textContent = t("config_zones");
+  el.appendChild(title);
+  const notice = document.createElement("p");
+  notice.textContent = "Owner configuration is read-only here. Edit commissioned zone policies on the Watering page; legacy VC and controller settings are unsupported.";
+  el.appendChild(notice);
+  if (owner.available !== true) {
+    const unavailable = document.createElement("p");
+    unavailable.textContent = t("status_unavailable");
+    el.appendChild(unavailable);
+    return;
+  }
+  const decimal = value => typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value)
+    && BigInt(value) <= 18446744073709551615n;
+  if (!decimal(owner.revision)) throw new Error("Invalid owner revision");
+  const zones = [], ids = new Set();
+  let offset = 0, total;
+  do {
+    const page = await getJson("/config/owner/zones?offset=" + offset + "&expected_revision=" + owner.revision);
+    if (!page || page.available !== true || page.revision !== owner.revision || page.offset !== offset
+        || !Number.isInteger(page.total) || page.total < 0 || page.total > 36
+        || (total !== undefined && page.total !== total) || !Array.isArray(page.zones)
+        || page.zones.length > 4 || offset + page.zones.length > page.total) {
+      throw new Error("Invalid owner configuration page");
+    }
+    total = page.total;
+    for (const zone of page.zones) {
+      if (!zone || !decimal(zone.id) || zone.id === "0" || ids.has(zone.id)
+          || !Number.isInteger(zone.pc_serial) || zone.pc_serial < 1 || zone.pc_serial > 0xffffffff
+          || !Number.isInteger(zone.vc_serial) || zone.vc_serial < 0 || zone.vc_serial > 0xffffffff
+          || !Number.isInteger(zone.outlet) || zone.outlet < 0 || zone.outlet > 3
+          || ![0, 1, 2].includes(zone.policy)) throw new Error("Invalid owner zone");
+      ids.add(zone.id);
+      zones.push(zone);
+    }
+    const end = offset + page.zones.length;
+    if (page.next_offset !== (end === total ? null : end) || (end < total && end <= offset)) {
+      throw new Error("Invalid owner configuration continuation");
+    }
+    offset = page.next_offset;
+  } while (offset !== null);
+  const revision = document.createElement("p");
+  revision.textContent = "Revision: " + owner.revision;
+  el.appendChild(revision);
+  const list = document.createElement("ul");
+  for (const zone of zones) {
+    const item = document.createElement("li");
+    item.textContent = "Zone " + zone.id + ": PC " + zone.pc_serial + " / VC " + zone.vc_serial
+      + " / Outlet " + zone.outlet + " / " + ["OFF", "Schedule", "Moisture"][zone.policy];
+    list.appendChild(item);
+  }
+  el.appendChild(list);
+  if (!zones.length) {
+    const empty = document.createElement("p");
+    empty.textContent = t("config_unconfigured");
+    el.appendChild(empty);
+  }
+  setState({ config: Object.assign({}, state.config, { owner, ownerZones: zones }) });
+}
+
 function renderConfiguration(el, cfg) {
   el.innerHTML = "";
-
-  const provisioningCard = document.createElement("div");
-  renderProvisioning(provisioningCard, cfg.provisioning);
-  el.appendChild(provisioningCard);
-
-  const networkCard = document.createElement("div");
-  renderNetwork(networkCard, cfg.network);
-  el.appendChild(networkCard);
 
   const vcConfigCard = document.createElement("div");
   renderVcConfig(vcConfigCard, cfg.zones.zones || [], cfg.vcConfig, saveVcConfig);

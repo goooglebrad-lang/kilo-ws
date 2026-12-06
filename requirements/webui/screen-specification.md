@@ -464,7 +464,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | W10.volume / Requested, meter, estimate, uncertainty | Values | Ledger/operation evidence, basis and units | Common meter not exact per-plant volume; missing values unknown | R; retained reservation uncertainty explicit |
 | W10.evidence / Pump, valve, electrical/hydraulic state | Matrix | Intent/ACK/reported state/sensor quality/isolation | No mechanical verification without capability/evidence | R; mismatch/unknown links W13 |
 | W10.stop-abort / Stop #ID, Abort All | Buttons | Operation-specific STOP, global ABORT_ALL -> W11 | STOP cancels remaining campaign/subdoses, no automatic resume | S; pending display then observed terminal/isolation |
-| W10.queue / Queue rows, Open, Cancel #ID | List/links/buttons | Ordered admitted queue, scope/reason/expiry | Cancel identifies exact queued operation | R/N/S; wrong-target rejected, does not cancel next run |
+| W10.queue / Queue rows, Open, Cancel #ID | List/links/buttons | Pure live FIFO, separate active row/capacity, original deadline/window and observation provenance; no countdown | Explicit queued-only review binds unchecked acknowledgement to exact fresh row/authority/run/boot | R/N/S; stale/hidden/changed row invalidates review; active race refused without STOP fallback; ambiguous commit blocks queued mutations, reads only |
 | W10.fault / Associated fault | Link | W13 exact scope/evidence | Valid reference | N; unavailable record says retention expired |
 | W10.result / Terminal and isolation result | Text/link | End outcome, residual-flow confidence -> W16 evidence | Distinguish stopped command versus verified path safe | R; unknown isolation remains prominent |
 
@@ -853,7 +853,8 @@ Planned web acceptance target is WCAG 2.2 AA, verified rather than claimed compl
 | Action | Before dispatch | After dispatch / failure |
 | --- | --- | --- |
 | Manual start or actuator/hydraulic check | Target/path, amount/runtime, gates and physical-effects review W23 | Accepted/queued distinct from running; request ID retained; never replay START on timeout. |
-| STOP / cancel queued operation | No confirmation, no form or storage prerequisite | Show pending/accepted then terminal and isolation evidence; retry same scope if needed. Wrong target never stops a different current operation. |
+| STOP | No confirmation, no form or storage prerequisite | Dispatch immediate safety intent; show pending/accepted then terminal and isolation evidence. Wrong target never stops a different current operation. |
+| Queued-only cancel | Separate exact fresh-row review and unchecked acknowledgement; never blocks STOP/ABORT_ALL | Durable cancellation is not physical isolation; active race refuses with no STOP fallback. Ambiguous outcome requires readback, not automatic POST replay. |
 | ABORT_ALL | Immediate, no blocking modal | Show W11 suspension latch and observation. Re-enable separate reviewed action. No safety-rated hardware E-stop claim. |
 | Topology retype/replace/reassign/remove | Explicit impact diff, stop/disarm impacted path, revision validation | Keep history/old admitted identity; requalification/re-arm required. Unknown commit is reconciled before retry. |
 | Mode/power/advanced setting change | Explicit authority/supply/affected scopes; hard limits immutable | No casual raw rail switch while running. Unsupported safe-power contract means read-only, not direct raw write. |

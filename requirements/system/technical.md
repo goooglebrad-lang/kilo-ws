@@ -26,10 +26,22 @@ waiting work before removal and release its shared reservation exactly once whil
 preserving survivor order. Terminal persistence failure shall fence new work and
 retain the active safety-stop path. Waiting shall not extend original deadlines.
 
+Live queue inspection shall be a pure bounded owner-thread copy of active work
+and current logical FIFO positions, separate from retained history and total-live
+capacity. It shall not advance expiry/dispatch or mutate policy, storage or budget.
+Original monotonic and local-civil bounds shall retain their declared time bases;
+remaining/reached evidence shall apply only at the stated observation, never imply
+a renewed permit, and be unavailable across invalid/reset monotonic domains.
+Queued-only cancellation shall atomically validate authority, retained-media/ledger
+continuity and current undispatched membership before durable terminal/release and
+removal. A row that became active shall be refused without active-STOP fallback.
+Ambiguous commit shall remain fenced/uncertain, never a successful cancellation or
+double reservation credit; successful cancellation shall not imply physical isolation.
+
 - **Origin:** GR-02
-- **Added:** 2026-11-07 · **Changed:** 2026-12-01
+- **Added:** 2026-11-07 · **Changed:** 2026-12-02
 - **Trace:** GR-02 · F36
-- **Verify:** GS-07/GS-12 (full draw-class/target qualification pending); test_ccu_runtime · test_wc_coordinator · test_operation_api · test_control_run_api · test_host_owner_http · test_browser_watering (durable manual FIFO/expiry milestone; docs/implementing.md)
+- **Verify:** GS-07/GS-12 (full draw-class/target qualification pending); test_ccu_runtime · test_wc_coordinator · test_operation_api · test_control_run_api · test_host_owner_http · test_browser_watering; live FIFO/cancel coverage: test_host_control_owner · test_live_queue_http · webui/tests/queue.node.cjs; full Werror218/218, ASan/UBSan214/214 (RTOS excluded), Node320/320 and clean Arm ELF4/4 pass
 - **Task:** GP-18
 - **Evidence:** —
 - **Deprecated by:** —
@@ -138,10 +150,21 @@ and unavailable evidence shall not become absence or zero delivery. Wide values,
 unknown times and owner provenance shall remain exact, and readback shall not
 claim live execution, full lifetime coverage or admission/recovery permission.
 
+Recent, retained-ID and exported owner evidence shall preserve recorded rejection
+(integer 0..12), isolation quality (integer 0..3) and effective revision (canonical
+uint32 decimal string). Invalid or missing evidence shall not receive healthy
+defaults. Recorded electrical evidence shall not imply hydraulic isolation,
+mechanical closure or a current safety guarantee.
+
+Explicit Diagnostics lookup shall preserve this same typed retained-ID contract
+and strict recorded-field rendering, validate authority before and after the read
+including absence, and never convert historical outcomes into current readiness
+or recovery/actuation permission. Failed reads shall remain unknown, not absence.
+
 - **Origin:** GR-33
-- **Added:** 2026-11-07 · **Changed:** 2026-12-01
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** GR-33 · F11 · F39
-- **Verify:** GS-05/GS-34 (complete typed history/physical attribution pending); test_operation_api · test_ccu_runtime · test_browser_history · test_host_owner_http (typed retained-ID readback milestone; docs/implementing.md)
+- **Verify:** GS-05/GS-34 (complete typed history/physical attribution pending); test_operation_api · test_ccu_runtime · test_browser_history · test_browser_diagnostics · test_host_owner_http (typed retained-ID readback and shared strict Diagnostics evidence; docs/implementing.md)
 - **Task:** GP-27
 - **Evidence:** —
 - **Deprecated by:** —

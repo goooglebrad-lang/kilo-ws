@@ -1025,8 +1025,9 @@ void WateringCoordinator::cancelQueued(irr_time_us now)
  * @brief Cancel one queued operation by id.
  */
 bool WateringCoordinator::cancelQueuedOperation(irr_operation_id_t id,
-                                                irr_time_us now)
+                                                 irr_time_us now)
 {
+    if (!irr_operation_id_valid(id) || now < 0 || now == IRR_TIME_NEVER) return false;
     size_t found = queue_count_;
     for (size_t i = 0; i < queue_count_; i++) {
         size_t idx = (queue_head_ + i) % kMaxQueue;

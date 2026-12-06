@@ -545,6 +545,9 @@ public:
      *                cancellation was committed.
      */
     bool stopOperation(irr_operation_id_t id, irr_time_us now_us);
+    /* Queued-only primitive. No active-operation fallback, including on races.
+     * Success is durable only with an attached store; runtime requires one. */
+    bool cancelQueuedOperation(irr_operation_id_t id, irr_time_us now);
 
     /* Safety-wide abort: cancel every queued operation and abort the active
      * one. This is the explicit STOP_ALL path; the operation never resumes. */
@@ -585,6 +588,11 @@ public:
     bool hasQueuedWork() const { return queue_count_ != 0; }
     /* Waiting work only; the active operation is not a queue slot. */
     size_t pendingCount() const { return queue_count_; }
+    /* Pure logical FIFO access. Never expires or dispatches waiting work. */
+    const DeliveryRequest *waitingAt(size_t position) const {
+        return position < queue_count_ ? &queue_[(queue_head_ + position) % kMaxQueue] : nullptr;
+    }
+    bool storeFenced() const { return store_fenced_; }
     static constexpr size_t queueCapacity() { return kMaxQueue; }
     /**
      * @brief Current delivery phase.
@@ -743,13 +751,6 @@ private:
      * @param now  Current monotonic instant.
      */
     void cancelQueued(irr_time_us now);
-    /**
-     * @brief Cancel one queued operation by id.
-     * @param id   Operation identifier.
-     * @param now  Current monotonic instant.
-     * @return     true when the queued cancellation was committed.
-     */
-    bool cancelQueuedOperation(irr_operation_id_t id, irr_time_us now);
     /**
      * @brief Durably finish a queued cancellation.
      * @param r    Queued request.

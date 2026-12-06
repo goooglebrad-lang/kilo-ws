@@ -1,6 +1,6 @@
 # Remaining Modernization Work
 
-Updated: 2026-12-01. Requirements: `plans/gpt_plan.md`.
+Updated: 2026-12-03. Requirements: `plans/gpt_plan.md`.
 Only open implementation, integration and qualification items are listed here.
 Completed work and verification evidence belong in `docs/implementing.md`.
 Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
@@ -90,14 +90,25 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
 
 - [ ] **GP-18:** Bind actual target storage/configuration and remaining wet triggers;
   extend verified durable manual FIFO admission and proactive waiting expiry to
-  remaining draw classes/target integration. Finish wet recovery/reconciliation and
+  remaining draw classes/target integration. Qualify the current pure live FIFO,
+  original deadline/window-at-observation evidence and atomic authority-bound
+  queued-only cancellation beyond the prior queue slice's verified Werror218/218,
+  ASan/UBSan214/214, Node320/320 and Arm ELF4/4 software gates. Target media/timing,
+  native-browser and physical qualification remain open; those counts are not
+  current pressure/history-slice full-gate evidence. Finish wet recovery/reconciliation and
   audited resume beyond the verified host arbiter/budget/keyed STOP and idle-recovery path.
 - [ ] **GP-19:** Finish remaining configuration domains, telemetry cache, scoped
   faults and asynchronous storage completion ownership beyond the verified WC bus
   adapter and wire-only simulator PC delivery feedback. Keep raw Hall/model-session
   observations explicitly separate; remove other unqualified feedback bypasses.
+  Qualify the headless per-device command/feedback link mask beyond direct-core
+  VC/PC-loss and SC074 no-restart regressions; local permit/lease stepping is not
+  wire-timing or physical-closure evidence.
 - [ ] **GP-22:** Build one coupled tank/meter/pump/manifold/outlet/VC/pipe/soil world
-  with destination receipts and an independent conservation oracle.
+  with destination receipts and an independent conservation oracle. Qualify full
+  hardware observability beyond the supported-host model-only VC pressure
+  separation in both product snapshots/history and test-UI labels; retain supported
+  PC pressure without treating model pressure as installed VC sensing.
 - [ ] **GP-23:** Unify interactive and headless system runtime, event ordering and
   expiry precedence beyond verified monotonic interactive pacing independent of HTTP requests.
 - [ ] **GP-24:** Complete typed effective faults, calibrated noise/distributions,
@@ -122,15 +133,35 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   full-journal/time-series projections and retention budgets beyond the verified
   bounded recent-owner query/browser view, atomic CSV/JSON snapshot export and
   typed retained-ID lookup with truthful storage-error/absence separation.
-  Do not infer per-plant receipts.
+  Recent/retained/browser-export evidence now preserves strict recorded rejection,
+  isolation quality and effective revision; electrical evidence is not hydraulic
+  isolation, mechanical closure or current safety permission. Do not infer per-plant receipts.
 - [ ] **GP-28:** Extend verified identity/content-generation recent-operation pages/
   atomic export and strict-range hot-only scalar usage with coverage evidence to
   complete typed snapshot/eviction reporting, hot/SD merging and uncertainty/
-  coverage reconciliation. Current slot/scalar coverage stays incomplete.
+  coverage reconciliation. The separate schema-1 qualified scalar JSON export
+  scans full physical capacity across recovered holes, selects SD else hot without
+  merging, and reports invalid flags, excluded unknown time, null units and source
+  counter guards. `scan_complete` is not byte-pinned media or complete history;
+  `complete:false` remains mandatory and truncated transport is not success.
+  Shipped legacy CSV/JSON remains unchanged. Current slot/scalar coverage stays
+  incomplete. The three-feature software slice passed Werror219/219,
+  ASan/UBSan215/215 (RTOS excluded), Node324/324 and clean Arm ELF4/4;
+  firmware totals/hash are unchanged. Remaining full-scope qualification stays open.
+  The new schema-1 `/history/pages` contract adds stateless full-physical-slot
+  logical-content SHA-256 pins, paired snapshot/cursor, selected-source coverage
+  and pre-output verification. Its two O(capacity) scans per page do not qualify
+  low-latency target I/O, byte-media authentication, hot/SD merging or full history.
+   This link-loss/paging/diagnostic-lookup slice passed Werror219/219,
+   ASan/UBSan215/215 (RTOS excluded), Node335/335 and clean Arm ELF4/4;
+   firmware hash/totals are unchanged. Full-scope qualification remains open.
 - [ ] **GP-29:** Extend verified owner manual watering/readiness, existing-schema
   structured editing/preview and clean-run/read-only maintenance workflows to
   remaining screens and future approved schema domains; qualify native-browser offline/reconnect
   behavior and audited resume without discarding retained intent or auto-rearming.
+  Qualify the current live FIFO view and exact-row queued-cancel review, freshness/
+  visibility fences and ambiguous-outcome blocking; no browser countdown, automatic
+  mutation replay or active STOP fallback is implied by queue observation.
   Versioned in-flight ambiguity now survives transport failures/reload and later
   refusals; qualified same-key readback can recover a lost operation ID. This is
   not cross-tab locking or permission to clear unknown outcomes without evidence.
@@ -140,6 +171,10 @@ Each GP item maps to a requirement ID via `requirements/TRACEABILITY.md`.
   qualified clean-open. Software owner-health/freshness, resnapshot/read-generation
   fences and independent telemetry-quality guards are verified; complete ordered
   event replay, physical source-age and browser-layout qualification remain open.
+  Qualify explicit Diagnostics retained-ID lookup beyond the shared strict History
+  validator/renderer and GET authority/record/authority software regressions.
+  Typed absence is not failed-read unknown; lookup grants no readiness, recovery
+  or actuation permission and never runs automatically on load/reconnect.
 - [ ] **GP-30:** Implement exclusive bounded refill/reconcile/prime/blow-out jobs,
   confirmation/cancellation/progress, authoritative check results/deadlines and
   durable incomplete-job recovery. The verified owner maintenance view is

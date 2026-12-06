@@ -34,6 +34,9 @@ public:
     /** Explicit opt-in to synthetic model-session observation, never wire proof. */
     bool modelSessionObservation(irr_time_us &quiet_us, irr_time_us &max_age_us) const;
     irr_operation_store_status_t lookupOperation(irr_operation_id_t id, irr_operation_view_t &out);
+    bool queueSnapshot(irr_time_us now_us, irr_ccu_queue_snapshot_t &out) const;
+    irr_ccu_cancel_queued_result_t cancelQueuedOperation(const uint8_t authority[16],
+        uint64_t id, irr_time_us now_us);
 private:
     struct State;
     std::unique_ptr<State> state_;

@@ -4529,9 +4529,247 @@ static void test_client_queue_cannot_replace_moisture_pending_or_escape_failed_a
     }
 }
 
+static void test_queue_snapshot_original_timing_boundaries_and_nonmutation(void)
+{
+    CcuRuntime rt;
+    rt.noteReset(77, IRR_CLOCK_RST_POWER_ON);
+    configure_operation_store(rt); commission_runtime(rt);
+    const auto active = start_delivery(rt);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 7000, 60000000, 30000000, 2000));
+    unsigned char before[sizeof(rt)], media[sizeof(g_op_media)], bytes[OP_REGION];
+    memcpy(before, &rt, sizeof(rt)); memcpy(media, &g_op_media, sizeof(g_op_media));
+    memcpy(bytes, g_op_backing, sizeof(bytes));
+    irr_ccu_queue_snapshot_t q{};
+    TEST_ASSERT_TRUE(rt.queueSnapshot(60000000, q));
+    TEST_ASSERT_EQUAL_UINT64(active, q.active.id);
+    TEST_ASSERT_EQUAL_UINT32(1, q.waiting_count);
+    TEST_ASSERT_EQUAL_UINT32(2, q.durable_live_count);
+    TEST_ASSERT_EQUAL_UINT64(active + 1, q.waiting[0].id);
+    TEST_ASSERT_EQUAL_UINT32(1, q.waiting[0].position);
+    TEST_ASSERT_EQUAL_INT64(60000000, q.waiting[0].deadline_us);
+    TEST_ASSERT_TRUE(q.waiting[0].deadline_reached);
+    TEST_ASSERT_EQUAL_INT64(0, q.waiting[0].remaining_at_observation_us);
+    TEST_ASSERT_EQUAL_INT64(IRR_TIME_NEVER, q.waiting[0].not_before_us);
+    TEST_ASSERT_EQUAL_INT64(0, q.waiting[0].civil_open_epoch_s);
+    TEST_ASSERT_EQUAL_INT64(0, q.waiting[0].civil_close_epoch_s);
+    TEST_ASSERT_FALSE(q.clock_valid); /* No fabricated UTC or civil comparison. */
+    TEST_ASSERT_EQUAL_UINT32(77, q.boot_id);
+    TEST_ASSERT_TRUE(rt.queueSnapshot(0, q));
+    TEST_ASSERT_EQUAL_INT64(60000000, q.waiting[0].remaining_at_observation_us);
+    TEST_ASSERT_TRUE(rt.queueSnapshot(IRR_TIME_NEVER - 1, q));
+    TEST_ASSERT_TRUE(q.waiting[0].deadline_reached);
+    TEST_ASSERT_TRUE(rt.queueSnapshot(-1, q));
+    TEST_ASSERT_FALSE(q.waiting[0].deadline_observation_valid);
+    TEST_ASSERT_TRUE(rt.queueSnapshot(IRR_TIME_NEVER, q));
+    TEST_ASSERT_FALSE(q.monotonic_valid);
+    TEST_ASSERT_EQUAL_UINT32(77, q.boot_id);
+    TEST_ASSERT_EQUAL_UINT64(rt.clock().generation, q.clock_generation);
+    TEST_ASSERT_EQUAL_MEMORY(before, &rt, sizeof(rt));
+    TEST_ASSERT_EQUAL_MEMORY(media, &g_op_media, sizeof(g_op_media));
+    TEST_ASSERT_EQUAL_MEMORY(bytes, g_op_backing, sizeof(bytes));
+}
+
+static void test_queue_cancel_authority_membership_commit_and_single_credit(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); commission_runtime(rt);
+    const auto active = start_delivery(rt);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 7000, 60000000, 30000000, 2000));
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 8000, 60000000, 30000000, 2000));
+    irr_ccu_queue_snapshot_t q{}; TEST_ASSERT_TRUE(rt.queueSnapshot(2000, q));
+    const auto id = q.waiting[0].id;
+    uint8_t wrong[16]; memcpy(wrong, q.authority, 16); wrong[0] ^= 1;
+    unsigned char before[sizeof(rt)]; memcpy(before, &rt, sizeof(rt));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED, rt.cancelQueuedOperation(wrong, id, 3000));
+    TEST_ASSERT_EQUAL_MEMORY(before, &rt, sizeof(rt));
+    const auto store_before = rt.operationStore();
+    const auto ledger_before = rt.operationStore().budget->ledger;
+    unsigned char watering_before[sizeof(rt.watering())];
+    memcpy(watering_before, &rt.watering(), sizeof(rt.watering()));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_NOT_QUEUED, rt.cancelQueuedOperation(q.authority, active, 3000));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_NOT_QUEUED, rt.cancelQueuedOperation(q.authority, 900, 3000));
+    TEST_ASSERT_EQUAL_MEMORY(&store_before, &rt.operationStore(), sizeof(store_before));
+    TEST_ASSERT_EQUAL_MEMORY(&ledger_before, &rt.operationStore().budget->ledger, sizeof(ledger_before));
+    TEST_ASSERT_EQUAL_MEMORY(watering_before, &rt.watering(), sizeof(rt.watering()));
+    irr_budget_t budget{}; TEST_ASSERT_TRUE(rt.budgetSnapshot(budget));
+    const auto spendable = irr_budget_spendable(&budget);
+    irr_operation_store_entry_t old{};
+    TEST_ASSERT_TRUE(irr_operation_store_get(&rt.operationStore(), id + 1, &old));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_COMMITTED, rt.cancelQueuedOperation(q.authority, id, 3000));
+    TEST_ASSERT_TRUE(rt.budgetSnapshot(budget));
+    TEST_ASSERT_EQUAL_UINT64(spendable + 7000, irr_budget_spendable(&budget));
+    TEST_ASSERT_EQUAL_UINT64(0, budget.lifetime_consumed_ul);
+    TEST_ASSERT_TRUE(rt.queueSnapshot(3000, q));
+    TEST_ASSERT_EQUAL_UINT64(id + 1, q.waiting[0].id);
+    TEST_ASSERT_EQUAL_UINT32(1, q.waiting[0].position);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Delivering, (int)rt.watering().phase());
+    irr_operation_store_entry_t after{};
+    TEST_ASSERT_TRUE(irr_operation_store_get(&rt.operationStore(), id + 1, &after));
+    TEST_ASSERT_EQUAL_UINT32(old.view.queue_position, after.view.queue_position);
+    const auto count = rt.operationStore().journal.count;
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_NOT_QUEUED, rt.cancelQueuedOperation(q.authority, id, 4000));
+    TEST_ASSERT_TRUE(rt.budgetSnapshot(budget));
+    TEST_ASSERT_EQUAL_UINT64(spendable + 7000, irr_budget_spendable(&budget));
+    TEST_ASSERT_EQUAL_UINT32(count, rt.operationStore().journal.count);
+}
+
+static void test_queue_cancel_queued_to_active_race_never_stops(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); commission_runtime(rt);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+    irr_ccu_queue_snapshot_t q{}; TEST_ASSERT_TRUE(rt.queueSnapshot(0, q));
+    const auto id = q.waiting[0].id;
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)rt.step(0, {}, nullptr, nullptr).kind);
+    const auto count = rt.operationStore().journal.count;
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_NOT_QUEUED, rt.cancelQueuedOperation(q.authority, id, 1));
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::AwaitVcAck, (int)rt.watering().phase());
+    TEST_ASSERT_EQUAL_UINT32(count, rt.operationStore().journal.count);
+}
+
+static void test_queue_original_civil_bounds_and_safe_large_remaining(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); commission_runtime(rt);
+    TEST_ASSERT_TRUE(rt.configureClock(100000000, 1000000, 120));
+    DeliveryRequest r{};
+    r.destination = 0; r.pc_serial = 2; r.vc_serial = 1; r.volume_ul = 5000;
+    r.pc_permit_us = 3000000; r.deadline = IRR_TIME_NEVER - 10000000;
+    r.window_start_us = 0; r.window_close_us = IRR_TIME_NEVER - 1;
+    r.civil_open_epoch_s = 123456; r.civil_close_epoch_s = 234567;
+    TEST_ASSERT_TRUE(rt.watering().enqueue(r, 0));
+    irr_ccu_queue_snapshot_t q{};
+    TEST_ASSERT_TRUE(rt.queueSnapshot(0, q));
+    TEST_ASSERT_EQUAL_INT64(IRR_TIME_NEVER - 10000000, q.waiting[0].remaining_at_observation_us);
+    TEST_ASSERT_EQUAL_INT64(0, q.waiting[0].not_before_us);
+    TEST_ASSERT_EQUAL_INT64(123456, q.waiting[0].civil_open_epoch_s);
+    TEST_ASSERT_EQUAL_INT64(234567, q.waiting[0].civil_close_epoch_s);
+    TEST_ASSERT_EQUAL_INT(120, q.fixed_offset_min);
+    TEST_ASSERT_FALSE(q.clock_valid);
+}
+
+static void test_queue_cancel_validates_actual_media_authority_and_read_failure(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); commission_runtime(rt);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+    irr_ccu_queue_snapshot_t q{}; TEST_ASSERT_TRUE(rt.queueSnapshot(0, q));
+    const auto before = rt.operationStore();
+    const auto ledger_before = rt.operationStore().budget->ledger;
+    g_op_media.fault.fail_read_off = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_UNAVAILABLE,
+        rt.cancelQueuedOperation(q.authority, q.waiting[0].id, 1));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &rt.operationStore(), sizeof(before));
+    TEST_ASSERT_EQUAL_MEMORY(&ledger_before, &rt.operationStore().budget->ledger, sizeof(ledger_before));
+    irr_fault_reset(&g_op_media.fault);
+    auto foreign = g_storage_identity; foreign.bytes[0] ^= 1;
+    memset(g_op_backing, 0xff, sizeof(g_op_backing));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_provision_empty(&g_op_media, 0, OP_REGION, &foreign));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED,
+        rt.cancelQueuedOperation(q.authority, q.waiting[0].id, 1));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &rt.operationStore(), sizeof(before));
+    TEST_ASSERT_EQUAL_MEMORY(&ledger_before, &rt.operationStore().budget->ledger, sizeof(ledger_before));
+}
+
+static void test_queue_reset_never_compares_original_deadline_in_new_boot_domain(void)
+{
+    CcuRuntime rt; rt.noteReset(77, IRR_CLOCK_RST_POWER_ON);
+    configure_operation_store(rt); commission_runtime(rt);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+    irr_ccu_queue_snapshot_t before{}, after{};
+    TEST_ASSERT_TRUE(rt.queueSnapshot(1, before));
+    TEST_ASSERT_TRUE(before.monotonic_valid);
+    rt.noteReset(78, IRR_CLOCK_RST_BROWNOUT);
+    TEST_ASSERT_TRUE(rt.queueSnapshot(0, after));
+    TEST_ASSERT_EQUAL_UINT32(78, after.boot_id);
+    TEST_ASSERT_FALSE(after.monotonic_valid);
+    TEST_ASSERT_FALSE(after.waiting[0].deadline_observation_valid);
+    TEST_ASSERT_EQUAL_INT64(before.waiting[0].deadline_us, after.waiting[0].deadline_us);
+    TEST_ASSERT_EQUAL_UINT64(before.waiting[0].id, after.waiting[0].id);
+    TEST_ASSERT_TRUE(after.run_revoked);
+}
+
+static void test_queue_cancel_rejects_same_authority_same_head_changed_ledger_image(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); commission_runtime(rt);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+    irr_ccu_queue_snapshot_t q{}; TEST_ASSERT_TRUE(rt.queueSnapshot(0, q));
+    const auto head = rt.operationStore().journal.head;
+    const auto ledger = rt.operationStore().budget->ledger;
+    /* A different valid image with the same authority, layout, run, ID and
+     * queued request is still not the image behind this owner's live ledger. */
+    CcuRuntime other; reset_operation_media();
+    TEST_ASSERT_TRUE(other.configureStorageIdentity(g_storage_identity));
+    TEST_ASSERT_TRUE(other.configureCommonMeter(true));
+    TEST_ASSERT_TRUE(other.configureBudgetProfile(irr_test_budget_profile(), true));
+    TEST_ASSERT_TRUE(other.configureOperationStore(&g_op_media, 0, OP_REGION, 0));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        other.reconcileBudgetInventory(IRR_TEST_BUDGET_INVENTORY_UL - 1000, 0, true));
+    TEST_ASSERT_TRUE(other.beginControlRun(0)); commission_runtime(other);
+    TEST_ASSERT_TRUE(other.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+    TEST_ASSERT_EQUAL_UINT32(head, other.operationStore().journal.head);
+    unsigned char bytes[OP_REGION]; memcpy(bytes, g_op_backing, sizeof(bytes));
+    TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED,
+        rt.cancelQueuedOperation(q.authority, q.waiting[0].id, 1));
+    TEST_ASSERT_EQUAL_UINT32(1, rt.watering().pendingCount());
+    TEST_ASSERT_EQUAL_MEMORY(&ledger, &rt.operationStore().budget->ledger, sizeof(ledger));
+    TEST_ASSERT_EQUAL_MEMORY(bytes, g_op_backing, sizeof(bytes));
+}
+
+struct QueueCommitFault { unsigned mode; bool wrote; };
+static int queue_fault_read(void *ctx, uint32_t off, uint8_t *dst, uint32_t n)
+{
+    auto &s = *static_cast<QueueCommitFault *>(ctx);
+    if (s.wrote && s.mode == 2) return IRR_MEDIA_ERR_FAULT;
+    memcpy(dst, g_op_backing + off, n); return IRR_MEDIA_OK;
+}
+static int queue_fault_write(void *ctx, uint32_t off, const uint8_t *src, uint32_t n)
+{
+    auto &s = *static_cast<QueueCommitFault *>(ctx); s.wrote = true;
+    if (s.mode == 0) return IRR_MEDIA_ERR_FAULT;
+    memcpy(g_op_backing + off, src, n); return IRR_MEDIA_OK;
+}
+static int queue_fault_erase(void *, uint32_t off, uint32_t n)
+{ memset(g_op_backing + off, 0xff, n); return IRR_MEDIA_OK; }
+static int queue_fault_sync(void *ctx)
+{
+    auto &s = *static_cast<QueueCommitFault *>(ctx);
+    return s.wrote && s.mode == 1 ? IRR_MEDIA_ERR_FAULT : IRR_MEDIA_OK;
+}
+static void test_queue_cancel_write_sync_readback_ambiguity_fences_without_credit(void)
+{
+    const irr_media_ops_t ops = {queue_fault_read, queue_fault_write, queue_fault_erase, queue_fault_sync};
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        CcuRuntime rt; configure_operation_store(rt); commission_runtime(rt);
+        const auto active = start_delivery(rt);
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 7000, 60000000, 30000000, 2000));
+        irr_ccu_queue_snapshot_t q{}; TEST_ASSERT_TRUE(rt.queueSnapshot(2000, q));
+        const auto available = rt.operationStore().budget->ledger.available_ul;
+        QueueCommitFault fault{mode, false};
+        g_op_media.ops = &ops; g_op_media.ctx = &fault;
+        TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_COMMIT_UNKNOWN,
+            rt.cancelQueuedOperation(q.authority, active + 1, 3000));
+        TEST_ASSERT_TRUE(fault.wrote);
+        TEST_ASSERT_FALSE(rt.operationStoreReady());
+        TEST_ASSERT_TRUE(rt.watering().storeFenced());
+        TEST_ASSERT_EQUAL_UINT64(available, rt.operationStore().budget->ledger.available_ul);
+        TEST_ASSERT_EQUAL_UINT64(active, rt.watering().current().operation_id);
+        TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Delivering, (int)rt.watering().phase());
+        TEST_ASSERT_EQUAL_INT(IRR_CCU_CANCEL_QUEUED_UNAVAILABLE,
+            rt.cancelQueuedOperation(q.authority, active + 1, 4000));
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)rt.step(4000, {}, nullptr, nullptr).kind);
+        g_op_media.ops = nullptr; g_op_media.ctx = nullptr;
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_queue_snapshot_original_timing_boundaries_and_nonmutation);
+    RUN_TEST(test_queue_cancel_authority_membership_commit_and_single_credit);
+    RUN_TEST(test_queue_cancel_queued_to_active_race_never_stops);
+    RUN_TEST(test_queue_original_civil_bounds_and_safe_large_remaining);
+    RUN_TEST(test_queue_cancel_validates_actual_media_authority_and_read_failure);
+    RUN_TEST(test_queue_reset_never_compares_original_deadline_in_new_boot_domain);
+    RUN_TEST(test_queue_cancel_rejects_same_authority_same_head_changed_ledger_image);
+    RUN_TEST(test_queue_cancel_write_sync_readback_ambiguity_fences_without_credit);
     RUN_TEST(test_typed_lookup_scans_evicted_keyed_and_unkeyed_results_and_preserves_errors);
     RUN_TEST(test_client_manual_queue_capacity_retry_and_middle_cancellation);
     RUN_TEST(test_client_waiting_admission_preserves_budget_revision_and_arm_gates);

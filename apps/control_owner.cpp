@@ -723,6 +723,19 @@ ControlOwner::~ControlOwner()
     if (s.lock >= 0) close(s.lock);
 }
 
+bool ControlOwner::queueSnapshot(irr_time_us now, irr_ccu_queue_snapshot_t &out) const
+{
+    out = {};
+    return state_->opened && state_->runtime.queueSnapshot(now, out);
+}
+
+irr_ccu_cancel_queued_result_t ControlOwner::cancelQueuedOperation(
+    const uint8_t authority[16], uint64_t id, irr_time_us now)
+{
+    return state_->opened ? state_->runtime.cancelQueuedOperation(authority, id, now) :
+        IRR_CCU_CANCEL_QUEUED_UNAVAILABLE;
+}
+
 bool ControlOwner::open(const char *directory, const char *path, bool provision, std::string &error)
 {
     auto &s = *state_;

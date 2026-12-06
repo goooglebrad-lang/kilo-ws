@@ -45,7 +45,7 @@ async function harness({ handler, section = "control", liveBase } = {}) {
       calls.push(call);
       if (liveBase) return fetch(liveBase + url, { ...options, signal: AbortSignal.timeout(5000) });
       const result = handler && await handler(call, options);
-      const body = result === undefined ? (call.path === "/config/owner" ? { available: true, durable: true, revision } :
+      const body = result === undefined ? (call.path === "/config/owner" ? { attached: true, available: true, durable: true, revision } :
         call.path === "/control/run" ? runView() : call.path === "/maintenance" ? ledger() :
           { transition_acknowledged: true, reason: "ok" }) : result;
       return { ok: !body.httpStatus, status: body.httpStatus || 200, json: async () => body };
@@ -88,6 +88,66 @@ test("owner load makes no AUTO, raw output, legacy status or enable request", as
   assert.ok(h.all().some(n => n.tag === "a" && n.href === "#watering"));
   assert.match(h.text(), /open/);
   assert.match(h.text(), new RegExp(revision));
+});
+
+const legacyControl = () => ({ mode: "auto", pump: { running: true }, valves: [
+  { id: 1, open: true, available: false }, { id: 2, open: false, available: true }, { id: 3, open: null },
+] });
+const legacyHandler = c => c.path === "/config/owner" ? { attached: false, available: false, durable: false } :
+  c.path === "/control" ? legacyControl() : c.path === "/network" ? { pcs: [{ active_pump: 1 }] } :
+    c.path === "/watering/status" ? { active: false, accounted_ul: 0, doses_released: 0 } : undefined;
+
+test("only explicit unattached owner facts reach legacy controls; unknown capability retains ABORT", async () => {
+  for (const owner of [null, {}, { available: false, durable: false }, { attached: "false" },
+    { httpStatus: 404 }, { httpStatus: 503 }]) {
+    const h = await harness({ handler: c => c.path === "/config/owner" ? owner : undefined });
+    assert.equal(h.calls.some(c => c.path === "/control"), false);
+    assert.equal(h.all().some(n => n.type === "radio"), false);
+    await h.click("Global ABORT");
+    assert.deepEqual(h.posts(), [{ path: "/operations/abort", body: {} }]);
+  }
+});
+
+test("attached but unavailable owner and contradictory capability never expose legacy outputs", async () => {
+  for (const owner of [{ attached: true, available: false, durable: false },
+    { attached: false, available: true, durable: true, revision }, { attached: false }]) {
+    const h = await harness({ handler: c => c.path === "/config/owner" ? owner : undefined });
+    assert.equal(h.calls.some(c => c.path === "/control"), false);
+    assert.equal(h.button("Clean CLOSE").disabled, true);
+    assert.equal(h.button("Explicit clean OPEN").disabled, true);
+    assert.equal(h.posts().length, 0);
+    await h.click("Global ABORT");
+    assert.deepEqual(h.posts(), [{ path: "/operations/abort", body: {} }]);
+  }
+});
+
+test("legacy unbounded starts and authority changes are disabled without mutation handlers", async () => {
+  const h = await harness({ handler: legacyHandler });
+  const blocked = h.all().filter(n => n.type === "radio" || n.tag === "select" ||
+    (n.tag === "button" && n.textContent === "Open"));
+  assert.equal(blocked.length, 8);
+  for (const n of blocked) {
+    assert.equal(n.disabled, true);
+    assert.equal(n.listeners.change, undefined);
+    if (n.listeners.click) await n.listeners.click();
+  }
+  assert.match(h.text(), /legacy API does not enforce bounded owner-controlled operation/);
+  assert.equal(h.posts().length, 0);
+});
+
+test("legacy protective stops use explicit false payloads even when availability is false", async () => {
+  const h = await harness({ handler: legacyHandler });
+  await h.click("Stop");
+  await h.click("Close");
+  assert.deepEqual(h.posts(), [{ path: "/control/pump", body: { run: false } },
+    { path: "/control/valves", body: { id: 1, open: false } }]);
+  assert.match(h.text(), /not confirmation of physical shutdown/);
+});
+
+test("legacy power-off retains its endpoint rather than substituting owner clean-close", async () => {
+  const h = await harness({ handler: legacyHandler });
+  await h.click("Power off (ready)");
+  assert.deepEqual(h.posts(), [{ path: "/control/poweroff", body: {} }]);
 });
 
 const interrupted = () => ({ ...runView("suspended", { run_token_highwater: revision,

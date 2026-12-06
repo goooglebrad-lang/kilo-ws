@@ -15,14 +15,12 @@ async function loadControl() {
   stopControlLive = () => {};
   const el = document.getElementById("control-content");
   try {
-    let owner;
-    try { owner = await getJson("/config/owner"); }
-    catch (e) { if (e.status !== 404) throw e; }
+    const owner = await getJson("/config/owner");
     if (generation !== controlLoad) return;
-    if (owner && typeof owner.available !== "boolean" && typeof owner.durable !== "boolean") {
+    if (!owner || typeof owner.attached !== "boolean") {
       throw new Error(t("control_owner_missing"));
     }
-    if (owner && (owner.available || owner.durable)) {
+    if (owner.attached || owner.available !== false || owner.durable !== false) {
       renderOwnerControl(el, owner);
       return;
     }
@@ -131,7 +129,7 @@ function renderOwnerControl(el, initialOwner) {
       const [config, view] = await Promise.all([getJson("/config/owner", { signal: controller.signal }),
         getJson("/control/run", { signal: controller.signal })]);
       if (disposed || generation !== readGeneration) return;
-      if (!(config.available || config.durable) || typeof config.revision !== "string" ||
+      if (config.attached !== true || !(config.available === true || config.durable === true) || typeof config.revision !== "string" ||
           !/^(0|[1-9][0-9]{0,19})$/.test(config.revision) ||
           BigInt(config.revision) > 18446744073709551615n || view.state_unavailable !== false || !view.run ||
           !["bootstrap", "open", "closed", "suspended", "revoked"].includes(view.run.phase)) {
@@ -236,6 +234,10 @@ function renderOwnerControl(el, initialOwner) {
 
 function renderControl(el, control, wateringStatus, network) {
   el.innerHTML = "";
+  // No authoritative bounded raw-output capability exists; never substitute a client timer.
+  const notice = document.createElement("p");
+  notice.textContent = "Raw output starts, mode changes and pump selection are unavailable: the legacy API does not enforce bounded owner-controlled operation. Use the Watering page for supported bounded operations. Stop requests are not confirmation of physical shutdown.";
+  el.appendChild(notice);
 
   const modeCard = document.createElement("div");
   modeCard.className = "config-card";
@@ -253,9 +255,7 @@ function renderControl(el, control, wateringStatus, network) {
     input.name = "control-mode";
     input.value = m;
     input.checked = control.mode === m;
-    input.addEventListener("change", () => {
-      postJson("/control/mode", { mode: m }).then(loadControl).catch(report);
-    });
+    input.disabled = true;
     const span = document.createElement("span");
     span.textContent = t("control_" + m);
     lab.appendChild(input);
@@ -272,14 +272,15 @@ function renderControl(el, control, wateringStatus, network) {
   pumpCard.appendChild(pumpTitle);
   const pumpLab = document.createElement("label");
   pumpLab.className = "field";
-  const pumpInput = document.createElement("input");
-  pumpInput.type = "checkbox";
-  pumpInput.checked = control.pump && control.pump.running;
-  pumpInput.addEventListener("change", () => {
-    postJson("/control/pump", { run: pumpInput.checked }).then(loadControl).catch(report);
+  const pumpInput = document.createElement("button");
+  pumpInput.type = "button";
+  pumpInput.textContent = t("watering_stop");
+  pumpInput.addEventListener("click", () => {
+    postJson("/control/pump", { run: false }).then(loadControl).catch(report);
   });
   const pumpSpan = document.createElement("span");
-  pumpSpan.textContent = t("control_pump_running");
+  pumpSpan.textContent = t("control_pump_running") + ": " +
+    (control.pump && typeof control.pump.running === "boolean" ? String(control.pump.running) : t("status_unavailable"));
   pumpLab.appendChild(pumpInput);
   pumpLab.appendChild(pumpSpan);
   pumpCard.appendChild(pumpLab);
@@ -299,10 +300,11 @@ function renderControl(el, control, wateringStatus, network) {
     name.textContent = t("control_valve") + " " + v.id;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.textContent = v.open ? t("control_close") : t("control_open");
-    btn.disabled = v.available === false;
+    btn.textContent = v.open === true ? t("control_close") : t("control_open");
+    btn.disabled = v.open !== true;
     btn.addEventListener("click", () => {
-      postJson("/control/valves", { id: v.id, open: !v.open })
+      if (v.open !== true) return;
+      postJson("/control/valves", { id: v.id, open: false })
         .then(loadControl).catch(report);
     });
     row.appendChild(name);
@@ -342,10 +344,7 @@ function renderPumpSelect(el, network) {
     sel.appendChild(opt);
   }
   sel.value = String(active);
-  sel.addEventListener("change", () => {
-    postJson("/control/pump/select", { pump: sel.options[sel.selectedIndex].textContent.toLowerCase() })
-      .then(loadControl).catch(report);
-  });
+  sel.disabled = true;
   el.appendChild(sel);
 }
 
@@ -365,9 +364,7 @@ function renderPowerControl(el) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = t("control_open");
-    btn.addEventListener("click", () => {
-      postJson("/control/power", { line: line, on: true }).then(loadControl).catch(report);
-    });
+    btn.disabled = true;
     row.appendChild(name);
     row.appendChild(btn);
     list.appendChild(row);

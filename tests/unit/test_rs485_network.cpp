@@ -53,12 +53,13 @@ static void test_discovery_snapshot(void)
     /* Flat /network list carries all four VCs. */
     TEST_ASSERT_EQUAL_UINT8(4, out.net_vc_count);
 
-    /* Sensors are projected from VcState. */
+    /* Supported sensors are projected; the fixed VC has no pressure sensor. */
     TEST_ASSERT_EQUAL_INT64(22000, out.net_vcs[0].temp_mc);
     TEST_ASSERT_EQUAL_INT64(30, out.net_vcs[0].moisture_pct);
     TEST_ASSERT_TRUE(out.net_vcs[0].temp_valid);
     TEST_ASSERT_TRUE(out.net_vcs[0].moisture_valid);
-    TEST_ASSERT_TRUE(out.net_vcs[0].pressure_valid);
+    TEST_ASSERT_FALSE(out.net_vcs[0].pressure_valid);
+    TEST_ASSERT_FALSE(out.net_vcs[0].fault_pressure_sensor);
 }
 
 static void test_multi_pc_discovery(void)

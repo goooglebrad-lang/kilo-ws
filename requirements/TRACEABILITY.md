@@ -12,6 +12,63 @@ the new blocks.
 - `Task N` executable tasks → new IDs.
 - `F-*` audit findings → new IDs (the `blocked`/`planned` owner).
 
+## Link Loss, Scalar Pages And Diagnostic Lookup (2026-12-03)
+
+Exactly three verified software features: Werror219/219, ASan/UBSan215/215
+(RTOS excluded), Node335/335 and clean Arm ELF4/4 passed. Independent scoped
+review found no actionable defects; firmware hash/totals are unchanged and VC
+margin remains 80 B. Requirement IDs/statuses, hardware, formats, limits and
+unapproved preferences remain unchanged.
+
+| Feature | Requirements / Tasks | Actual Code And Regression References | Qualification Boundary |
+| --- | --- | --- | --- |
+| Headless per-device link isolation | WC-T-007 / VC-T-001 / SIM-T-010; GP-04/19/23 | `sim/scenario/runtime.cpp` feedback/command mask; `test_scenario` active-VC-loss, PC-loss and runtime-reinit tests; SC074 | Local cores/leases still step; feedback and reached-core command counters are harness evidence, not wire timing or physical closure. SC074 proves an active operation/running pump before loss and one START/OPEN across reconnect; drops may be zero if no downlink command is emitted. |
+| Content-pinned scalar pages | FLS-T-007 / UI-T-001; GP-28 | `wc_api.c` GET `/api/v1/history/pages`; six `test_history_pages_*` cases in `tests/integration/test_wc_api.c` | Stateless SHA-256 over selectors/metadata/all logical slots and read statuses, verified before output. Two O(capacity) scans/page; selected source only, incomplete coverage, no byte-media authentication or target-latency qualification. |
+| Explicit Diagnostics retained-ID evidence | UI-F-008 / UI-F-021 / SYS-T-010; GP-25/27/29 | `diagnostics.js` GET authority/record/authority; shared `history.js` strict helpers; `webui/tests/diagnostics.node.cjs` and `history.node.cjs` | Typed absence versus unknown, stable authority, exact rejection/isolation/revision, bounded reads and generation/hidden/disposal guards. No automatic ID query, mutation, readiness promotion or physical-closure claim. |
+
+See `../docs/API.md` and `../docs/TESTING.md` for contracts and exact regression
+names. Full typed/merged history, native-browser and target/physical qualification
+remain open.
+
+## Pressure And History Evidence Slice (2026-12-03)
+
+Exactly three bounded software features refine existing planned requirements:
+
+| Feature | Requirements / Tasks | Code And Checks | Qualification Boundary |
+| --- | --- | --- | --- |
+| Model-only VC pressure | SIM-F-010 / SIM-T-012; GP-22 | `rs485_network.cpp` nested/flat product snapshots, `sim_api.cpp` sensor recorder, test-UI labels; `test_simui_wc_projection`, `test_sim_api_provenance`, `test_wc_sim_bridge` | No valid product VC pressure/fault or VC pressure history; supported PC pressure remains. Host separation is not full simulator/physical fidelity. |
+| Separate qualified scalar export | FLS-T-007 / UI-T-001; GP-28 | `wc_api.c` GET `/api/v1/history/export/qualified`; `test_wc_api` strict bounds, full-capacity recovered-hole traversal, source-change and transport-failure cases | Schema 1; SD else hot, not merged; invalid flags, excluded unknown-time counts, null unit. Metadata-guarded `scan_complete` is not byte-pinned media or complete history; `complete:false` always. Shipped legacy CSV/JSON unchanged. |
+| Recorded operation evidence | SYS-T-010 / UI-F-021; GP-27/29 | `history.js`; `webui/tests/history.node.cjs` recent/retained/CSV/JSON strict rejection 0..12, isolation 0..3, canonical uint32 revision string | Recorded electrical evidence is not hydraulic isolation, mechanical closure or current safety permission. |
+
+Full Werror219/219, ASan/UBSan215/215 (RTOS excluded), Node324/324 and clean Arm
+ELF4/4 passed. Firmware input hash and all image totals are unchanged; VC margin
+remains 80 B. Independent scoped review found no actionable defects. The prior
+queue slice's counts below remain historical. IDs/statuses,
+hardware, persisted formats, limits and unapproved preferences remain unchanged.
+Full merged/typed history, target sensing/media/transport and native-browser/physical
+qualification remain open; see `../docs/API.md` and `../plans/gpt_remaining.md`.
+
+## Live FIFO And Queued Cancellation Slice (2026-12-02)
+
+SYS-T-002, UI-F-018 and FLS-T-014 refine three verified software features under
+GP-18/25/29: pure ordered live active/waiting snapshots, original deadline/window
+evidence at observation with explicit monotonic/local-civil bases, and atomic
+authority-bound queued-only cancellation. Live positions are not historical fields;
+reset domains invalidate comparisons, and reads never expire or dispatch work.
+Cancellation revalidates retained media/ledger and current waiting membership,
+commits terminal/release once and preserves survivor order; active races refuse
+without STOP fallback. Ambiguous writes remain fenced, not isolated or resumed.
+Stable-intent browser review, freshness/visibility/disposal and no-replay guards are
+covered by `test_ccu_runtime`, `test_wc_coordinator`, `test_operation_api`,
+`test_host_control_owner` and `webui/tests/queue.node.cjs`; actual HTTP coverage is
+executed in `test_live_queue_http`. Werror218/218, ASan/UBSan214/214 (RTOS
+excluded), Node320/320 and clean Arm ELF4/4 pass, including the two independent
+UI-review regressions. IDs/statuses and limits stay unchanged; VC margin is 80 B.
+Physical isolation/timing, native
+browser/offline/mobile, target HTTP/media and authenticated persistent authority
+remain qualification gates; PREF-01..03 remain unapproved. See `../docs/API.md`
+and `../plans/gpt_remaining.md`.
+
 ## Policy Inspection And Retained Lookup Milestone (2026-12-01)
 
 SYS-T-008/010 and UI-F-007/011 advance exactly three bounded software features

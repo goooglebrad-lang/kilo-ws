@@ -3334,9 +3334,41 @@ static void test_waiting_sweep_covers_full_wrapped_queue(void)
     TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::AwaitVcAck, (int)w.phase());
 }
 
+static void test_waiting_snapshot_ring_order_cancel_middle_and_race(void)
+{
+    CommissioningCoordinator c; DeviceSupervisor s(c); WateringCoordinator w(c, s);
+    commission(c, 1, 2); s.noteLink(1, true, 0); s.noteLink(2, true, 0);
+    TEST_ASSERT_TRUE(w.enqueue(request(0, 1, 2, 1000, 100000000, 3000000), 0));
+    (void)w.step(0, {});
+    for (unsigned i = 0; i < 4; ++i)
+        TEST_ASSERT_TRUE(w.enqueue(request(0, 1, 2, 1000 + i, 10000000 + i, 3000000), 1));
+    unsigned char before[sizeof(w)]; memcpy(before, &w, sizeof(w));
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto *r = w.waitingAt(i);
+        TEST_ASSERT_NOT_NULL(r);
+        TEST_ASSERT_EQUAL_UINT64(i + 2, r->operation_id);
+        TEST_ASSERT_EQUAL_INT64(10000000 + i, r->deadline);
+    }
+    TEST_ASSERT_NULL(w.waitingAt(4));
+    TEST_ASSERT_EQUAL_MEMORY(before, &w, sizeof(w));
+    TEST_ASSERT_FALSE(w.cancelQueuedOperation(1, 2));
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::AwaitVcAck, (int)w.phase());
+    TEST_ASSERT_TRUE(w.cancelQueuedOperation(3, 2));
+    TEST_ASSERT_EQUAL_UINT64(2, w.waitingAt(0)->operation_id);
+    TEST_ASSERT_EQUAL_UINT64(4, w.waitingAt(1)->operation_id);
+    TEST_ASSERT_EQUAL_UINT64(5, w.waitingAt(2)->operation_id);
+    TEST_ASSERT_FALSE(w.cancelQueuedOperation(3, 3));
+    /* A read at or after a deadline still exposes the entry until a step. */
+    TEST_ASSERT_EQUAL_INT64(10000000, w.waitingAt(0)->deadline);
+    (void)w.step(10000000, {});
+    TEST_ASSERT_EQUAL_UINT64(4, w.waitingAt(0)->operation_id);
+    TEST_ASSERT_EQUAL_UINT64(5, w.waitingAt(1)->operation_id);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_waiting_snapshot_ring_order_cancel_middle_and_race);
     RUN_TEST(test_waiting_expiry_exact_boundary_behind_active_and_fifo);
     RUN_TEST(test_waiting_expiry_idle_replay_and_keyed_retry);
     RUN_TEST(test_waiting_closed_civil_window_preserves_reason);

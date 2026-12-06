@@ -114,10 +114,17 @@ The host CCU harness shall substitute hardware through the HAL clock seam and fi
 
 The simulator shall compose real WC CCU, WC PSU, PC and VC application cores with explicit clock, serial, GPIO/ADC/pulse and media adapters. Controller outputs shall drive the world; hardware-observable adapters shall feed controller inputs; a separate observer shall inspect truth for assertions. Test UI, HTTP projection and scenario assertions shall not directly set controller faults, successful completion or actuator feedback. Shortcuts/mocks shall be declared in the run manifest and shall not qualify as full closed-loop evidence.
 
+The headless direct-core WC link adapter shall mask both downlink commands and
+uplink ACK/feedback per device, without pausing local cores or lease/permit time.
+It shall expose reached-core START/STOP/OPEN/RENEW counts, actual dropped-command
+counts, feedback availability and VC lease expiry for non-vacuous active-loss
+assertions. A coordinator that emits no downlink command may have zero drops.
+This adapter shall not be represented as wire-timing or physical-closure evidence.
+
 - **Origin:** new
-- **Added:** 2026-11-14 · **Changed:** —
+- **Added:** 2026-11-14 · **Changed:** 2026-12-03
 - **Trace:** input_documents/system.md §8 items 1,5-9; input_documents/sim.md §§1,5-7; SIM-T-001; SIM-T-008; plans/host-ccu-harness-plan.md; sim/design-context.md decomposition
-- **Verify:** Planned acceptance SIM-A05: trace browser/manual/scheduled/moisture commands through shared controller, wire, actuator and sensor paths; disconnect each adapter and verify natural failure instead of projection-created success.
+- **Verify:** test_scenario (active-VC loss, PC loss and link/counter reset); SC074 (1,000,000 uL request active by 900 ms, VC loss at 1 s/reconnect at 14 s after local lease expiry, one START/OPEN and no restart). Planned full acceptance SIM-A05: trace browser/manual/scheduled/moisture commands through shared controller, wire, actuator and sensor paths; disconnect each adapter and verify natural failure instead of projection-created success.
 - **Task:** GP-19 / GP-23
 - **Evidence:** —
 - **Deprecated by:** —
@@ -138,10 +145,15 @@ One virtual-time owner shall totally order external actions, wire delivery, cont
 
 Each modeled sensor, actuator, rail and medium shall declare its fixed-hardware counterpart, units, quality, delay, range, simplifications and qualification level. Model-only quantities such as per-VC hydraulic pressure shall not enter target-equivalent telemetry without a supported sensor. World models shall account for tank/pipe/outlet/soil volume and loss with declared conservation tolerance. Virtual bus contention and delays shall not be serialized away. Host evidence shall explicitly exclude electrical, RF, real-time scheduling, calibration, filesystem power-loss and mechanical guarantees not independently measured.
 
+The supported host adapter shall suppress VC pressure validity and sensor-fault
+claims in both nested and flattened product snapshots, and omit VC pressure from
+product sensor history while retaining supported PC pressure observations. Test-UI
+VC pressure, validity and pressure-fault fields shall be labeled model-only.
+
 - **Origin:** new
-- **Added:** 2026-11-14 · **Changed:** —
+- **Added:** 2026-11-14 · **Changed:** 2026-12-03
 - **Trace:** input_documents/system.md §8 items 1,5; input_documents/simui.md items 7,12-13; input_documents/vc.md hardware; input_documents/pc.md hardware; docs/SYSTEM-DESIGN.md §1.6; sim/design-context.md S-03
-- **Verify:** Planned acceptance SIM-A07: adapter inventory review, model-only pressure isolation, conservation residual over repeat cycles, sensor lag/invalidity and simultaneous replies; report the hardware evidence still required for every unqualified limit.
+- **Verify:** test_simui_wc_projection · test_sim_api (bounded supported-host pressure separation); planned acceptance SIM-A07: full adapter inventory review, conservation residual over repeat cycles, sensor lag/invalidity and simultaneous replies; report the hardware evidence still required for every unqualified limit.
 - **Task:** GP-22
 - **Evidence:** —
 - **Deprecated by:** —

@@ -26,6 +26,9 @@ body {
 }
 
 .app-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -43,6 +46,8 @@ body {
 
 .header-status {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 1rem;
   align-items: center;
   font-variant-numeric: tabular-nums;
@@ -302,6 +307,22 @@ th { position: sticky; top: 0; background: var(--panel); color: var(--muted); }
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+.safety-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  flex-basis: 100%;
+  min-width: 0;
+  border-top: 2px solid #a32b25;
+  overflow-wrap: anywhere;
+}
+.safety-controls p { margin: 0.25rem 0; font-size: 0.85rem; }
+.safety-controls > p { flex-basis: 100%; }
+.safety-controls > p:empty { display: none; }
+.safety-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.25rem 0; }
+.safety-actions button:first-child { border-color: #a32b25; color: #a32b25; font-weight: bold; }
 
 @media (max-width: 48rem) {
   .grid-2col { grid-template-columns: 1fr; }

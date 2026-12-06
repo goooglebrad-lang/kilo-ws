@@ -1147,13 +1147,14 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
             dst->light_lux = vc.light_lux;
             dst->temp_mc = vc.temp_mc;
             dst->moisture_pct = vc.moisture_pct;
-            dst->pressure_pa = vc.pressure_pa;
+            /* Fixed VC hardware has no pressure sensor; hydraulic truth is model-only. */
+            dst->pressure_pa = 0;
             dst->light_valid = vc.light_valid;
             dst->temp_valid = vc.temp_valid;
             dst->moisture_valid = vc.moisture_valid;
-            dst->pressure_valid = vc.pressure_valid;
+            dst->pressure_valid = false;
             dst->fault_valve = vc.fault_valve;
-            dst->fault_pressure_sensor = vc.fault_pressure_sensor;
+            dst->fault_pressure_sensor = false;
             dst->fault_temp_sensor = vc.fault_temp_sensor;
             dst->fault_light_sensor = vc.fault_light_sensor;
             dst->fault_moisture_sensor = vc.fault_moisture_sensor;
@@ -1182,13 +1183,14 @@ bool Rs485Network::snapshot(irr_wc_topology_t *out) const
         dst->light_lux = vc.light_lux;
         dst->temp_mc = vc.temp_mc;
         dst->moisture_pct = vc.moisture_pct;
-        dst->pressure_pa = vc.pressure_pa;
+        /* Match the zone view: never project model pressure as installed telemetry. */
+        dst->pressure_pa = 0;
         dst->light_valid = vc.light_valid;
         dst->temp_valid = vc.temp_valid;
         dst->moisture_valid = vc.moisture_valid;
-        dst->pressure_valid = vc.pressure_valid;
+        dst->pressure_valid = false;
         dst->fault_valve = vc.fault_valve;
-        dst->fault_pressure_sensor = vc.fault_pressure_sensor;
+        dst->fault_pressure_sensor = false;
         dst->fault_temp_sensor = vc.fault_temp_sensor;
         dst->fault_light_sensor = vc.fault_light_sensor;
         dst->fault_moisture_sensor = vc.fault_moisture_sensor;

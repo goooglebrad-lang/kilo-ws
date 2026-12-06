@@ -44,7 +44,7 @@ async function loadDashboardTelemetry() {
   }
 }
 
-/* Environmental gauges (light/temp/pressure) from the first online VC. */
+/* Supported environmental gauges (light/temp) from the first online VC. */
 async function loadDashboardEnvironment() {
   const generation = ++dashboardEnvironmentLoad;
   try {

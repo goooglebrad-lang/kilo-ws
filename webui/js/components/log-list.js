@@ -1,4 +1,4 @@
-/* LogList: scrollable timestamp/channel/value/valid table with cursor paging. */
+/* LogList: scalar evidence, not delivery outcomes, with cursor paging. */
 
 function renderLogList(el, entries, opts) {
   const nextCursor = opts && opts.nextCursor;
@@ -15,7 +15,7 @@ function renderLogList(el, entries, opts) {
   const table = document.createElement("table");
   const thead = document.createElement("thead");
   const hr = document.createElement("tr");
-  for (const k of ["log_timestamp", "log_lane", "log_volume", "log_status"]) {
+  for (const k of ["log_timestamp", "log_channel", "log_scalar_value", "log_time_quality", "log_sample_quality", "log_outcome"]) {
     const th = document.createElement("th");
     th.textContent = t(k);
     hr.appendChild(th);
@@ -27,7 +27,7 @@ function renderLogList(el, entries, opts) {
   if (!entries || entries.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 4;
+    td.colSpan = 6;
     td.textContent = t("log_no_entries");
     tr.appendChild(td);
     tbody.appendChild(tr);
@@ -52,14 +52,16 @@ function renderLogList(el, entries, opts) {
 
 function logRow(e) {
   const tr = document.createElement("tr");
-  tr.appendChild(tdText(e.time_valid ? formatTs(e.ts_epoch) : "\u2014"));
-  /* Host history has no lane identity; channel is the honest stand-in. */
+  const timeValid = e.time_valid === true && typeof e.ts_epoch === "number" &&
+    Number.isFinite(e.ts_epoch) && Number.isFinite(new Date(e.ts_epoch * 1000).getTime());
+  tr.appendChild(tdText(timeValid ? formatTs(e.ts_epoch) : "\u2014"));
   tr.appendChild(tdText(e.channel == null ? "\u2014" : String(e.channel)));
-  tr.appendChild(tdText(String(e.value)));
-  const valid = e.time_valid ? t("lane_status_ok") : t("status_unknown");
-  const status = tdText(valid);
-  status.className = e.time_valid ? "status-ok" : "status-warn";
-  tr.appendChild(status);
+  tr.appendChild(tdText(typeof e.value === "number" && Number.isFinite(e.value) ? String(e.value) : t("status_unknown")));
+  tr.appendChild(tdText(t(timeValid ? "log_time_valid" : e.time_valid === false ? "log_time_invalid" : "status_unknown")));
+  tr.appendChild(tdText(t(e.sample_valid === true ? "log_sample_valid" :
+    e.sample_valid === false ? "log_sample_invalid" : "status_unknown")));
+  // Neither scalar sample validity nor timestamp validity establishes delivery success.
+  tr.appendChild(tdText(t("status_unknown")));
   return tr;
 }
 

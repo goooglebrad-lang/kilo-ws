@@ -206,7 +206,8 @@ void irr_wc_configuration_status(const irr_http_request_t *req,irr_http_response
 {
     if (req->query[0]!='\0') { failure(resp,IRR_CONFIG_INVALID); return; }
     read_state(); size_t n=0; append(&n,"{"); envelope(&n);
-    append(&n,",\"count\":%"PRIu32"}",scratch.count); respond(resp,200,n);
+    append(&n,",\"attached\":%s,\"count\":%"PRIu32"}",
+        irr_wc_configuration_attached()?"true":"false",scratch.count); respond(resp,200,n);
 }
 void irr_wc_configuration_zones(const irr_http_request_t *req,irr_http_response_t *resp)
 {

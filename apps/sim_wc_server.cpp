@@ -734,6 +734,12 @@ int main(int argc, char **argv)
         if (!out) return IRR_OPERATION_STORE_ERR_ARGUMENT;
         return static_cast<irr::wc::CcuRuntime *>(ctx)->operationHistory(offset, generation, *out);
     };
+    operations.queue = [](void *ctx, irr_ccu_queue_snapshot_t *out) {
+        return out && static_cast<irr::wc::CcuRuntime *>(ctx)->queueSnapshot(irr_sim_api_now_us(), *out);
+    };
+    operations.cancel_queued = [](void *ctx, const uint8_t authority[16], uint64_t id) {
+        return static_cast<irr::wc::CcuRuntime *>(ctx)->cancelQueuedOperation(authority, id, irr_sim_api_now_us());
+    };
     if (!irr_wc_operation_set_source(&operations)) return 1;
     irr_wc_control_run_source_t control_runs = {};
     control_runs.ctx = &runtime;

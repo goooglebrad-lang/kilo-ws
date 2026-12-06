@@ -161,9 +161,9 @@ The simulator UI shall inject faults two ways: per-object fault flags toggled di
 The simulator shall run the physical hydraulic environment by default and propagate pressure/flow through connected paths according to the declared pump, valve, line and fault model. Per-location pressure may be exposed as model truth, but a VC shall not report it as measured `pressure_pa` or `pressure_valid` because the fixed VC has no pressure sensor. Only supported PC pressure inputs may deliver pressure observations to production algorithms. Disabling physics shall identify resulting manual/frozen/unavailable inputs rather than fabricate healthy measurements.
 
 - **Origin:** S08
-- **Added:** 2026-11-07 · **Changed:** 2026-11-14
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** S08 · S26
-- **Verify:** test_physics · test_simui_topology (legacy component references); UI-S05/UI-S11 and SIM-A01 (hardware-observability qualification pending)
+- **Verify:** test_physics · test_simui_topology (legacy component references); test_simui_wc_projection · test_sim_api (supported-host nested/flat VC pressure suppression and no VC pressure history; PC pressure retained); UI-S05/UI-S11 and SIM-A01 (full hardware-observability qualification pending)
 - **Task:** —
 - **Evidence:** —
 - **Deprecated by:** —

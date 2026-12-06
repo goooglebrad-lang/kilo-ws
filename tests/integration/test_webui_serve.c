@@ -163,7 +163,7 @@ static void assert_referenced_assets(const char *dir, bool gzip)
             p += strlen(attributes[i]);
             const char *end = strchr(p, '"');
             TEST_ASSERT_NOT_NULL(end);
-            if (*p == '#') {
+            if (*p == '#' || ((size_t)(end - p) >= 5u && strncmp(p, "data:", 5u) == 0)) {
                 p = end + 1;
                 continue;
             }

@@ -92,10 +92,31 @@ coverage. Owner recent-operation export shall pin authority/generation/high-wate
 and assemble the bounded snapshot before publishing a file; it shall not imply
 full-journal coverage, shared-ledger reconciliation or UTC attribution.
 
+The separate schema-1 JSON qualified scalar export shall accept only optional
+canonical signed-int64 half-open UTC bounds and select SD else hot, never merge.
+It shall scan full physical capacity across recovered holes, preserve invalid
+scalar values with explicit validity, exclude/count unknown time even without
+bounds, and declare `unit:null`. Its footer shall distinguish metadata-guarded
+`scan_complete` from always-false complete-history coverage. Source changes shall
+invalidate scan completion; unchanged counters do not prove byte-pinned media.
+Transport-truncated JSON/footer or chunk termination shall not imply success.
+The shipped legacy CSV/JSON export contract shall remain unchanged.
+
+Separate schema-1 scalar pages shall use paired canonical uint32 cursor and
+64-lowercase-hex snapshot selectors, strict source/channel/half-open int64 range
+filters and a 1..32 page limit (default 16). A stateless logical-content SHA-256
+shall cover selectors, ring metadata and every physical slot's read status and
+decoded contents, including nonmatching samples and holes. Two O(capacity) scans
+shall agree before output; changed pins shall fail with 409, unavailable selected
+media with 503. Returned bounded entries shall not be reread during output.
+Selected-source coverage shall remain incomplete, with null units, explicit
+validity/unknown-time policy and no hot/SD merging, byte-media authentication,
+full-history or low-latency target qualification claim.
+
 - **Origin:** GP-28
-- **Added:** 2026-11-07 · **Changed:** 2026-12-01
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** GP-28 · F20 · F40
-- **Verify:** GS-34/GS-35 (complete history qualification planned); test_wc_api · test_browser_history (range/source/coverage and bounded snapshot export milestone)
+- **Verify:** GS-34/GS-35 (complete history qualification planned); test_wc_api (qualified scalar export and history-pages strict queries/exact filtered set/content-pin conflicts/holes and unknown evidence/wrapped maximum pages/already-pinned output) · test_browser_history (range/source/coverage and bounded owner snapshot export milestone)
 - **Task:** GP-28
 - **Evidence:** —
 - **Deprecated by:** —
@@ -176,10 +197,18 @@ Host media adapters shall reuse the portable C media/record APIs and model SPI N
 
 Host snapshot publication shall distinguish write, flush, file sync, rename, directory durability and readback outcomes; failure at a required barrier shall not be acknowledged as durable. Tests shall independently model target program/erase tears and host image-publication interruption, reopen from persisted bytes with fresh controller objects, and verify last valid commit or explicit safe recovery. Whole-image atomic replacement shall not mask a target torn-record test, and graceful shutdown alone shall not constitute power-loss evidence.
 
+Queued-only cancellation tests shall validate actual retained identity/tail/run and
+ledger continuity before append, including a same-authority/same-head replacement
+image with changed accounting. Successful terminal commit shall release the shared
+reservation once before FIFO removal; repeated or no-longer-waiting requests shall
+not credit again or stop active work. Write/sync/readback failures shall report
+ambiguous commit, fence further work and retain conservative accounting and the
+active safety-stop path, without claiming physical isolation or target durability.
+
 - **Origin:** new
-- **Added:** 2026-11-14 · **Changed:** 2026-11-14
+- **Added:** 2026-11-14 · **Changed:** 2026-12-02
 - **Trace:** input_documents/system.md §8 item 9; FLS-T-002; FLS-T-004; hal/host/file_media.c fsync_parent_dir; docs/STORAGE.md; flash-sim/design-context.md
-- **Verify:** Planned acceptance FLS-A03: fail every required publication barrier and each relevant record write/erase boundary, reopen using only durable bytes, assert no false durable success, no mixed generation and no replay of interrupted watering. Verified adapter milestone: test_file_media (both-adapter required-barrier matrix with reopened bytes); integrated journal/product acknowledgement recovery pending (docs/implementing.md).
+- **Verify:** Planned acceptance FLS-A03: fail every required publication barrier and each relevant record write/erase boundary, reopen using only durable bytes, assert no false durable success, no mixed generation and no replay of interrupted watering. Verified adapter milestone: test_file_media (both-adapter required-barrier matrix with reopened bytes). Queued-cancel continuity/failure coverage: test_ccu_runtime · test_operation_api · test_live_queue_http; full Werror218/218 and ASan/UBSan214/214 (RTOS excluded) pass. Complete integrated acknowledgement recovery and target-media qualification remain pending.
 - **Task:** GP-10 / GP-11
 - **Evidence:** —
 - **Deprecated by:** —

@@ -6,12 +6,16 @@ const API = "/api/v1";
 async function apiResult(r) {
   const body = await r.json().catch(() => null);
   if (!r.ok) {
-    const error = new Error("HTTP " + r.status + (body && body.error ? ": " + body.error : " " + (r.statusText || "")));
+    const error = new Error("HTTP " + r.status + (body && body.error ? ": " + body.error : (r.statusText ? " " + r.statusText : "")));
     error.status = r.status;
     error.body = body;
     throw error;
   }
-  if (body === null) throw new Error("Invalid JSON response");
+  if (body === null) {
+    const error = new Error("HTTP " + r.status + ": Invalid JSON response");
+    error.status = r.status;
+    throw error;
+  }
   return body;
 }
 
@@ -33,7 +37,9 @@ async function postJson(path, body) {
 async function getText(path) {
   const r = await fetch(API + path);
   if (!r.ok) {
-    throw new Error("HTTP " + r.status + " " + (r.statusText || ""));
+    const error = new Error("HTTP " + r.status + (r.statusText ? " " + r.statusText : ""));
+    error.status = r.status;
+    throw error;
   }
   return r.text();
 }
@@ -42,7 +48,7 @@ async function getText(path) {
 function errorText(e) {
   const p = document.createElement("p");
   p.className = "error";
-  p.textContent = t("status_unreachable") + ": " + (e && e.message ? e.message : e);
+  p.textContent = (e && e.status ? "" : t("status_unreachable") + ": ") + (e && e.message ? e.message : e);
   return p;
 }
 

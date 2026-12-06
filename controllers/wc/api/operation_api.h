@@ -9,6 +9,7 @@
 #include "shared/data/operation_store.h"
 #include "shared/data/operation_query.h"
 #include "shared/net/http.h"
+#include "controllers/wc/ccu/ccu_runtime.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +49,9 @@ typedef struct {
      * storage/corruption/unavailable results must never be collapsed into absence. */
     irr_operation_store_status_t (*get_status)(void *ctx, irr_operation_id_t id,
         irr_operation_view_t *out);
+    bool (*queue)(void *ctx, irr_ccu_queue_snapshot_t *out);
+    irr_ccu_cancel_queued_result_t (*cancel_queued)(void *ctx,
+        const uint8_t authority[16], uint64_t id);
 } irr_wc_operation_source_t;
 
 /** Borrow complete callbacks on the owner thread; NULL detaches before teardown. */
@@ -62,6 +66,8 @@ void irr_wc_operation_authority(const irr_http_request_t *req, irr_http_response
 void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_operation_stop(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_operation_abort(const irr_http_request_t *req, irr_http_response_t *resp);
+void irr_wc_operation_queue(const irr_http_request_t *req, irr_http_response_t *resp);
+void irr_wc_operation_cancel_queued(const irr_http_request_t *req, irr_http_response_t *resp);
 void irr_wc_budget_get(const irr_http_request_t *req, irr_http_response_t *resp);
 
 #ifdef __cplusplus

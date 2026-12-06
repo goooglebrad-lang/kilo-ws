@@ -94,8 +94,8 @@ There are two kinds of scenario:
 | Group | Names |
 | --- | --- |
 | `pc.` (PC-T-004) | `state`, `fault`, `pump_on`, `valve_open`, `pump_sel`, `dose_ul`, `dose_pulses`, `lifetime_pulses`, `lifetime_ul`, `dose_complete`, `stop_verified`, `resource_locked`, `needs_manual_intervention`, `fault_latched`, `terminal_stopped` |
-| `vc.<id>.` (VC-T-001) | `state`, `fault`, `valve_energized`, `valve_open`, `lease_active`, `mechanical_open`, `mechanical_mismatch`, `cycles_this_boot` |
-| `wc.` (WC-T-008) | `phase`, `active`, `done`, `aborted`, `volume` |
+| `vc.<id>.` (VC-T-001) | `state`, `fault`, `valve_energized`, `valve_open`, `lease_active`, `lease_expiry_us`, `mechanical_open`, `mechanical_mismatch`, `cycles_this_boot` |
+| `wc.` (WC-T-007/WC-T-008) | `phase`, `active`, `done`, `aborted`, `volume`, `pc_start_commands`, `pc_stop_commands`, `vc_open_commands`, `vc_renew_commands`, `commands_dropped`, `pc_feedback_available`, `vc_feedback_available` |
 | `sched.` (WC-F-003) | `due`, `missed_count`, `occ_epoch`, `window_close`, `last_claimed` |
 | `moist.` (WC-T-002) | `state`, `dose_now`, `reserved_ul`, `doses_today` |
 | `sa.` (PC-F-002) | `mode`, `valid`, `enabled`, `count`, `delivery_active`, `mode_rejected` |
@@ -123,6 +123,23 @@ State/fault values are the controller enum ints (e.g. PC `state`: 0 OFF, 1 IDLE,
 2 PRIMING, 3 DELIVERING, 4 COASTING, 5 STOPPED, 6 FAULT). WC `phase`: 0 Idle,
 1 PrepareVc, 2 AwaitVcAck, 3 StartPc, 4 Delivering, 5 StopRequested, 6 Isolating,
 7 Done, 8 Aborted.
+
+`wc.link` masks both direct-core feedback/ACKs and coordinator commands for the
+disconnected device. Local PC/VC cores still step and enforce permits/leases;
+reconnect does not replay a request. Command counters count commands reaching
+the corresponding core, not accepted commands or wire frames. `commands_dropped`
+counts commands actually emitted toward a down link and may remain zero when
+the coordinator avoids sending them. Feedback availability describes the harness
+path, not physical closure or a qualified wire transaction.
+
+`test_scenario` covers active-VC loss with PC reachable, PC-link loss with local
+permit expiry, and runtime reinitialization of link/counter evidence. SC074 requests
+1,000,000 uL, proves active/pump-on by 900 ms, loses VC at 1000 ms, and reconnects
+at 14000 ms, after the roughly 12.5-second local lease, finishing at 17000 ms.
+It checks abort, reachable-PC stopping, final VC de-energization,
+exactly one PC START and VC OPEN, and no VC renewal/restart. The unit test also
+checks masked feedback and unchanged lease expiry during loss. These are headless
+direct-core harness regressions, not wire-timing or mechanical/hydraulic proof.
 
 ### Actions (each has `at_ms`)
 
@@ -360,6 +377,30 @@ ctest --test-dir build/sanitize -E 'rtos_' --output-on-failure --no-tests=error
 ```
 
 ## 8. Acceptance traceability (SIM-T-004)
+
+### Current Three-Feature Regressions (2026-12-03)
+
+- Link-loss isolation: `tests/unit/test_scenario.cpp` tests
+  `test_active_vc_loss_masks_feedback_keeps_close_unconfirmed_and_never_restarts`,
+  `test_pc_loss_masks_feedback_and_local_permit_expires_without_remote_stop` and
+  `test_runtime_reinit_resets_link_and_command_evidence`; `scenarios/sc074-vc-loss.yaml`.
+- Scalar pages: `tests/integration/test_wc_api.c` tests
+  `test_history_pages_strict_queries`, `test_history_pages_exact_filtered_set`,
+  `test_history_pages_content_pin_conflicts`, `test_history_pages_holes_and_unknown_evidence`,
+  `test_history_pages_wrapped_max_pages` and `test_history_pages_output_is_already_pinned`.
+  These cover strict selectors, exact paging, mutation/source/filter rejection,
+  holes/unknown flags, wrap and serialization of an already verified page.
+- Diagnostics lookup: `webui/tests/diagnostics.node.cjs` covers explicit GET-only
+  authority/record/authority, wide IDs/quantities, typed absence versus failures,
+  shared strict History validation/rendering, authority changes, invalidation,
+  hidden/disposed follow-up suppression, bounded timeout and readiness independence.
+  `webui/tests/history.node.cjs` covers the shared retained-evidence helpers.
+
+Full current Werror219/219, ASan/UBSan215/215 (RTOS excluded), Node335/335
+and clean Arm ELF4/4 passed. JUnit reports are `/tmp/kilo/paging-final-host.xml`
+and `/tmp/kilo/paging-final-sanitize.xml`; firmware hash/totals are unchanged.
+No native-browser, target-media/latency, wire-timing or physical qualification is
+inferred from these source-level test references.
 
 `build/reports/s20-traceability.md` maps the 96 scenario behaviors to their
 implementing step and test, with VERIFIED/PARTIAL status and an explicit

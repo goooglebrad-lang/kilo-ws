@@ -34,6 +34,7 @@
 #include "hal/host/file_media.h"
 #include "hal/host/sd_file_media.h"
 #include "shared/comm/crc24.h"
+#include "shared/comm/sha256.h"
 #include "shared/comm/json.h"
 #include "shared/control/maintenance.h"
 #include "shared/control/provisioning.h"
@@ -2215,7 +2216,8 @@ static void handle_update_begin(const irr_http_request_t *req, irr_http_response
         irr_http_respond_json(resp, 400, "{\"error\":\"rejected\"}", 20);
         return;
     }
-    irr_http_respond_json(resp, 200, "{\"status\":\"staging\"}", 21);
+    static const char staging[] = "{\"status\":\"staging\"}";
+    irr_http_respond_json(resp, 200, staging, sizeof(staging) - 1u);
 }
 
 /** @brief Handle POST /updates/chunk. */
@@ -2259,7 +2261,8 @@ static void handle_update_activate(const irr_http_request_t *req, irr_http_respo
         irr_http_respond_json(resp, 500, "{\"error\":\"activate_failed\"}", 27);
         return;
     }
-    irr_http_respond_json(resp, 200, "{\"status\":\"active\"}", 20);
+    static const char active[] = "{\"status\":\"active\"}";
+    irr_http_respond_json(resp, 200, active, sizeof(active) - 1u);
 }
 
 /** @brief Handle GET /events as an SSE resnapshot. */
@@ -3653,6 +3656,349 @@ static void handle_history_logs(const irr_http_request_t *req, irr_http_response
     respond_json_body(resp, 200, &w);
 }
 
+/** @brief Qualified retained scalar export; never a complete merged history.
+ * @req FLS-T-007
+ * @req UI-T-001
+ */
+static void handle_history_export_qualified(const irr_http_request_t *req,
+                                          irr_http_response_t *resp)
+{
+    int64_t start = 0, end = 0;
+    bool have_start = false, have_end = false;
+    if (!usage_range(req, &start, &end, &have_start, &have_end)) {
+        bad_request(resp);
+        return;
+    }
+    const bool sd = g_sd_ready;
+    const irr_history_t *src = sd ? &g_sd_history : hist();
+    const irr_history_t before = *src;
+    if (before.media == NULL || before.slot_count == 0u) {
+        const char *error = "{\"error\":\"history_unavailable\"}";
+        irr_http_respond_json(resp, 503, error, strlen(error));
+        return;
+    }
+    char start_text[32] = "null", end_text[32] = "null";
+    if (have_start) (void)snprintf(start_text, sizeof(start_text), "\"%" PRId64 "\"", start);
+    if (have_end) (void)snprintf(end_text, sizeof(end_text), "\"%" PRId64 "\"", end);
+    char page[4096];
+    int length = snprintf(page, sizeof(page),
+        "{\"schema\":1,\"read_only\":true,\"source\":\"%s\","
+        "\"source_policy\":\"sd_else_hot_not_merged\",\"value_kind\":\"legacy_signed_scalar\","
+        "\"unit\":null,\"owner_ledger\":false,\"per_zone\":false,"
+        "\"ordering\":\"retained_physical_ring_order\","
+        "\"range\":{\"start\":%s,\"end\":%s,\"basis\":\"utc_epoch_s\",\"end_exclusive\":true},"
+        "\"entries\":[", sd ? "sd" : "hot", start_text, end_text);
+    if (length < 0 || (size_t)length >= sizeof(page)) {
+        internal_error(resp);
+        return;
+    }
+    irr_http_chunked_begin(resp, 200, "application/json; charset=utf-8");
+    irr_http_send_chunk(resp, (const uint8_t *)page, (size_t)length);
+    if (resp->write_failed) return;
+
+    uint32_t readable = 0, unreadable = 0, empty = 0, unknown_time = 0;
+    uint32_t invalid = 0, outside = 0, returned = 0;
+    size_t used = 0;
+    const uint32_t oldest = irr_history_oldest_slot(&before);
+    /* Physical-slot traversal preserves later records after recovered holes.
+     * The owner serializes normal writers; counters also detect reentrant changes.
+     * This is not a byte-pinned media snapshot or a hot/SD reconciliation. */
+    for (uint32_t i = 0; i < before.slot_count; ++i) {
+        irr_history_sample_t sample;
+        int rc = irr_history_read_physical(&before, (oldest + i) % before.slot_count, &sample);
+        if (rc != IRR_HISTORY_OK) {
+            if (rc == IRR_HISTORY_ERR_RANGE) ++empty;
+            else ++unreadable;
+            continue;
+        }
+        ++readable;
+        bool valid = (sample.flags & IRR_HISTORY_FLAG_SAMPLE_VALID) != 0u;
+        if (!valid) ++invalid;
+        if ((sample.flags & IRR_HISTORY_FLAG_TIME_VALID) == 0u) {
+            ++unknown_time;
+            continue;
+        }
+        if ((have_start && sample.ts_epoch < start) || (have_end && sample.ts_epoch >= end)) {
+            ++outside;
+            continue;
+        }
+        char row[256];
+        length = snprintf(row, sizeof(row),
+            "%s{\"seq\":%u,\"channel\":\"%s\",\"channel_id\":%u,"
+            "\"ts_epoch\":\"%" PRId64 "\",\"value\":%d,\"time_valid\":true,\"sample_valid\":%s}",
+            returned == 0u ? "" : ",", sample.seq, wc_channel_str(sample.channel),
+            (unsigned)sample.channel, sample.ts_epoch, (int)sample.value, valid ? "true" : "false");
+        if (length < 0 || (size_t)length >= sizeof(row)) return;
+        if (used + (size_t)length > sizeof(page)) {
+            irr_http_send_chunk(resp, (const uint8_t *)page, used);
+            if (resp->write_failed) return;
+            used = 0;
+        }
+        memcpy(page + used, row, (size_t)length);
+        used += (size_t)length;
+        ++returned;
+    }
+    if (used != 0u) {
+        irr_http_send_chunk(resp, (const uint8_t *)page, used);
+        if (resp->write_failed) return;
+    }
+    bool unchanged = sd == g_sd_ready && src->media == before.media &&
+        src->base_off == before.base_off && src->slot_count == before.slot_count &&
+        src->head == before.head && src->next_seq == before.next_seq &&
+        src->count == before.count && src->evicted == before.evicted &&
+        src->gaps == before.gaps && src->wrapped == before.wrapped;
+    length = snprintf(page, sizeof(page),
+        "],\"coverage\":{\"reported_retained_count\":%u,\"capacity\":%u,"
+        "\"evictions\":%u,\"recorded_gaps\":%u,\"readable_count\":%u,"
+        "\"unreadable_count\":%u,\"empty_slots\":%u,\"unknown_time_count\":%u,"
+        "\"unknown_time_policy\":\"excluded\",\"invalid_sample_count\":%u,"
+        "\"outside_range_count\":%u,\"returned_count\":%u,"
+        "\"source_counters_unchanged\":%s,\"scan_complete\":%s,"
+        "\"complete\":false,\"qualification\":\"retained_only_not_media_snapshot\"}}",
+        before.count, before.slot_count, before.evicted, before.gaps, readable,
+        unreadable, empty, unknown_time, invalid, outside, returned,
+        unchanged ? "true" : "false", unchanged ? "true" : "false");
+    if (length < 0 || (size_t)length >= sizeof(page)) return;
+    irr_http_send_chunk(resp, (const uint8_t *)page, (size_t)length);
+    if (!resp->write_failed) irr_http_chunked_end(resp);
+}
+
+/* Strict paging is local to this route; legacy query/export semantics stay intact. */
+typedef struct {
+    bool sd, have_start, have_end, pinned;
+    uint8_t channel;
+    int64_t start, end;
+    uint32_t cursor, limit;
+    char snapshot[65];
+} history_page_query_t;
+
+static bool history_page_decimal(const char *s, bool signed_value, int64_t *out)
+{
+    bool negative = *s == '-';
+    if (negative) {
+        if (!signed_value) return false;
+        ++s;
+    }
+    if (*s < '0' || *s > '9' || (*s == '0' && (s[1] != '\0' || negative)))
+        return false;
+    uint64_t value = 0;
+    uint64_t max = negative ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+    for (; *s != '\0'; ++s) {
+        if (*s < '0' || *s > '9') return false;
+        unsigned digit = (unsigned)(*s - '0');
+        if (value > (max - digit) / 10u) return false;
+        value = value * 10u + digit;
+    }
+    *out = negative ? (value == (uint64_t)INT64_MAX + 1u ? INT64_MIN : -(int64_t)value)
+                    : (int64_t)value;
+    return true;
+}
+
+static bool history_page_query(const irr_http_request_t *req, history_page_query_t *q)
+{
+    memset(q, 0, sizeof(*q));
+    q->sd = g_sd_ready;
+    q->channel = IRR_QUERY_CHANNEL_ANY;
+    q->limit = 16u;
+    const char *names[] = {"source", "channel", "start", "end", "limit", "cursor", "snapshot"};
+    unsigned seen = 0;
+    const char *p = req->query;
+    while (*p != '\0') {
+        const char *end = strchr(p, '&');
+        if (end == NULL) end = p + strlen(p);
+        const char *eq = memchr(p, '=', (size_t)(end - p));
+        if (eq == NULL || eq == p || eq + 1 == end) return false;
+        unsigned key;
+        for (key = 0; key < 7u; ++key)
+            if (strlen(names[key]) == (size_t)(eq - p) &&
+                memcmp(p, names[key], (size_t)(eq - p)) == 0) break;
+        if (key == 7u || (seen & (1u << key)) != 0u) return false;
+        seen |= 1u << key;
+        char value[65];
+        size_t length = (size_t)(end - eq - 1);
+        if (length >= sizeof(value)) return false;
+        memcpy(value, eq + 1, length);
+        value[length] = '\0';
+        int64_t number;
+        switch (key) {
+        case 0:
+            if (strcmp(value, "sd") == 0) q->sd = true;
+            else if (strcmp(value, "hot") == 0) q->sd = false;
+            else return false;
+            break;
+        case 1:
+            if (strcmp(value, "any") == 0) q->channel = IRR_QUERY_CHANNEL_ANY;
+            else if (strcmp(value, "telemetry") == 0) q->channel = IRR_HISTORY_CH_TELEMETRY;
+            else if (strcmp(value, "event") == 0) q->channel = IRR_HISTORY_CH_EVENT;
+            else if (strcmp(value, "checkrun") == 0) q->channel = IRR_HISTORY_CH_CHECKRUN;
+            else if (strcmp(value, "watering") == 0) q->channel = IRR_HISTORY_CH_WATERING;
+            else return false;
+            break;
+        case 2: case 3:
+            if (!history_page_decimal(value, true, &number)) return false;
+            if (key == 2u) { q->have_start = true; q->start = number; }
+            else { q->have_end = true; q->end = number; }
+            break;
+        case 4: case 5:
+            if (!history_page_decimal(value, false, &number) || number > UINT32_MAX)
+                return false;
+            if (key == 4u) {
+                if (number < 1 || number > 32) return false;
+                q->limit = (uint32_t)number;
+            } else q->cursor = (uint32_t)number;
+            break;
+        case 6:
+            if (length != 64u) return false;
+            for (size_t i = 0; i < length; ++i)
+                if (!((value[i] >= '0' && value[i] <= '9') ||
+                      (value[i] >= 'a' && value[i] <= 'f'))) return false;
+            memcpy(q->snapshot, value, sizeof(q->snapshot));
+            q->pinned = true;
+            break;
+        }
+        if (*end == '\0') break;
+        p = end + 1;
+        if (*p == '\0') return false;
+    }
+    return ((seen & (1u << 5)) != 0u) == q->pinned &&
+        !(q->have_start && q->have_end && q->start >= q->end);
+}
+
+typedef struct {
+    irr_history_sample_t entries[32];
+    uint32_t returned, matched, readable, unreadable, empty, unknown, invalid;
+    char snapshot[65];
+} history_page_scan_t;
+
+/* Canonical fixed-width hash fields avoid struct padding, endianness and pointers. */
+static void history_page_hash_u64(irr_sha256_ctx_t *hash, uint64_t value)
+{
+    uint8_t bytes[8];
+    for (unsigned i = 0; i < 8u; ++i) bytes[i] = (uint8_t)(value >> (56u - 8u * i));
+    (void)irr_sha256_update(hash, bytes, sizeof(bytes));
+}
+
+static void history_page_scan(const irr_history_t *src, const history_page_query_t *q,
+                              history_page_scan_t *scan)
+{
+    memset(scan, 0, sizeof(*scan));
+    irr_sha256_ctx_t hash;
+    (void)irr_sha256_init(&hash);
+    static const char domain[] = "wc-scalar-pages-schema1";
+    (void)irr_sha256_update(&hash, domain, sizeof(domain));
+    const uint64_t fields[] = {q->sd, q->channel, q->have_start, (uint64_t)q->start,
+        q->have_end, (uint64_t)q->end, src->base_off, src->slot_count, src->head,
+        src->next_seq, src->count, src->evicted, src->gaps, src->wrapped};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
+        history_page_hash_u64(&hash, fields[i]);
+    uint32_t oldest = irr_history_oldest_slot(src);
+    /* O(capacity) per scan, including the legacy ~3.4 MB SD region. This is a
+     * host contract, not low-latency target qualification or media authenticity.
+     * The owner serializes writers; verify again before any response is emitted. */
+    for (uint32_t i = 0; i < src->slot_count; ++i) {
+        irr_history_sample_t s;
+        int rc = irr_history_read_physical(src, (oldest + i) % src->slot_count, &s);
+        history_page_hash_u64(&hash, (uint64_t)(int64_t)rc);
+        if (rc != IRR_HISTORY_OK) {
+            if (rc == IRR_HISTORY_ERR_RANGE) ++scan->empty;
+            else ++scan->unreadable;
+            continue;
+        }
+        history_page_hash_u64(&hash, s.seq);
+        history_page_hash_u64(&hash, s.channel);
+        history_page_hash_u64(&hash, s.flags);
+        history_page_hash_u64(&hash, (uint64_t)s.ts_epoch);
+        history_page_hash_u64(&hash, (uint64_t)(int64_t)s.value);
+        ++scan->readable;
+        bool time_valid = (s.flags & IRR_HISTORY_FLAG_TIME_VALID) != 0u;
+        if (!time_valid) ++scan->unknown;
+        if ((s.flags & IRR_HISTORY_FLAG_SAMPLE_VALID) == 0u) ++scan->invalid;
+        if (q->channel != IRR_QUERY_CHANNEL_ANY && s.channel != q->channel) continue;
+        if ((q->have_start || q->have_end) && !time_valid) continue;
+        if ((q->have_start && s.ts_epoch < q->start) ||
+            (q->have_end && s.ts_epoch >= q->end)) continue;
+        if (scan->matched >= q->cursor && scan->returned < q->limit)
+            scan->entries[scan->returned++] = s;
+        ++scan->matched;
+    }
+    uint8_t digest[IRR_SHA256_BYTES];
+    (void)irr_sha256_final(&hash, digest);
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < IRR_SHA256_BYTES; ++i) {
+        scan->snapshot[2u * i] = hex[digest[i] >> 4];
+        scan->snapshot[2u * i + 1u] = hex[digest[i] & 15u];
+    }
+    scan->snapshot[64] = '\0';
+}
+
+/** @brief Strict read-only retained scalar pages. @req FLS-T-007 @req UI-T-001 */
+static void handle_history_pages(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    history_page_query_t q;
+    if (!history_page_query(req, &q)) { bad_request(resp); return; }
+    const irr_history_t *src = q.sd ? &g_sd_history : hist();
+    if ((q.sd && !g_sd_ready) || src->media == NULL || src->slot_count == 0u) {
+        const char *error = "{\"error\":\"history_unavailable\"}";
+        irr_http_respond_json(resp, 503, error, strlen(error));
+        return;
+    }
+    const irr_history_t before = *src;
+    history_page_scan_t scan, verify;
+    history_page_scan(&before, &q, &scan);
+    history_page_scan(src, &q, &verify);
+    if (strcmp(scan.snapshot, verify.snapshot) != 0 ||
+        (q.pinned && strcmp(q.snapshot, scan.snapshot) != 0)) {
+        const char *error = "{\"error\":\"snapshot_changed\"}";
+        irr_http_respond_json(resp, 409, error, strlen(error));
+        return;
+    }
+    if (q.cursor > scan.matched) {
+        const char *error = "{\"error\":\"invalid_cursor\"}";
+        irr_http_respond_json(resp, 400, error, strlen(error));
+        return;
+    }
+    char buf[12288], start[32] = "null", end[32] = "null", next[32] = "null";
+    if (q.have_start) (void)snprintf(start, sizeof(start), "\"%" PRId64 "\"", q.start);
+    if (q.have_end) (void)snprintf(end, sizeof(end), "\"%" PRId64 "\"", q.end);
+    bool complete = q.cursor + scan.returned == scan.matched;
+    if (!complete) (void)snprintf(next, sizeof(next), "\"%u\"", q.cursor + scan.returned);
+    int n = snprintf(buf, sizeof(buf),
+        "{\"schema\":1,\"read_only\":true,\"source\":\"%s\","
+        "\"source_policy\":\"selected_source_not_merged\",\"snapshot\":\"%s\","
+        "\"snapshot_basis\":\"sha256_logical_projection_not_media_authentication\","
+        "\"cursor\":\"%u\",\"next_cursor\":%s,\"limit\":%u,\"page_complete\":%s,"
+        "\"channel\":\"%s\",\"range\":{\"start\":%s,\"end\":%s,\"basis\":\"utc_epoch_s\",\"end_exclusive\":true},"
+        "\"ordering\":\"retained_physical_ring_order\",\"value_kind\":\"legacy_signed_scalar\","
+        "\"unit\":null,\"owner_ledger\":false,\"per_zone\":false,\"entries\":[",
+        q.sd ? "sd" : "hot", scan.snapshot, q.cursor, next, q.limit,
+        complete ? "true" : "false", q.channel == IRR_QUERY_CHANNEL_ANY ? "any" : wc_channel_str(q.channel), start, end);
+    if (n < 0 || (size_t)n >= sizeof(buf)) { internal_error(resp); return; }
+    size_t used = (size_t)n;
+    for (uint32_t i = 0; i < scan.returned; ++i) {
+        const irr_history_sample_t *s = &scan.entries[i];
+        n = snprintf(buf + used, sizeof(buf) - used,
+            "%s{\"seq\":%u,\"channel\":\"%s\",\"channel_id\":%u,\"ts_epoch\":\"%" PRId64 "\","
+            "\"value\":%d,\"flags\":%u,\"time_valid\":%s,\"sample_valid\":%s}",
+            i == 0u ? "" : ",", s->seq, wc_channel_str(s->channel), (unsigned)s->channel,
+            s->ts_epoch, (int)s->value, (unsigned)s->flags,
+            (s->flags & IRR_HISTORY_FLAG_TIME_VALID) != 0u ? "true" : "false",
+            (s->flags & IRR_HISTORY_FLAG_SAMPLE_VALID) != 0u ? "true" : "false");
+        if (n < 0 || (size_t)n >= sizeof(buf) - used) { internal_error(resp); return; }
+        used += (size_t)n;
+    }
+    n = snprintf(buf + used, sizeof(buf) - used,
+        "],\"coverage\":{\"complete\":false,\"qualification\":\"retained_only\","
+        "\"scan_complete\":true,\"reported_retained_count\":%u,\"capacity\":%u,"
+        "\"evictions\":%u,\"recorded_gaps\":%u,\"readable_count\":%u,\"unreadable_count\":%u,"
+        "\"empty_slots\":%u,\"unknown_time_count\":%u,\"invalid_sample_count\":%u,"
+        "\"unknown_time_policy\":\"%s\",\"matching_count\":%u,\"returned_count\":%u}}",
+        before.count, before.slot_count, before.evicted, before.gaps, scan.readable,
+        scan.unreadable, scan.empty, scan.unknown, scan.invalid,
+        q.have_start || q.have_end ? "excluded" : "included_without_range", scan.matched, scan.returned);
+    if (n < 0 || (size_t)n >= sizeof(buf) - used) { internal_error(resp); return; }
+    irr_http_respond_json(resp, 200, buf, used + (size_t)n);
+}
+
 /** @brief Handle GET /history/export with chunked output. */
 static void handle_history_export(const irr_http_request_t *req, irr_http_response_t *resp)
 {
@@ -4828,6 +5174,8 @@ static const irr_http_route_t g_routes[] = {
     {"GET", "/api/v1/operations/authority", irr_wc_operation_authority},
     {"GET", "/api/v1/operations", irr_wc_operation_get},
     {"GET", "/api/v1/operations/history", irr_wc_operation_history},
+    {"GET", "/api/v1/operations/queue", irr_wc_operation_queue},
+    {"POST", "/api/v1/operations/cancel-queued", irr_wc_operation_cancel_queued},
     {"POST", "/api/v1/operations/stop", irr_wc_operation_stop},
     {"POST", "/api/v1/operations/abort", irr_wc_operation_abort},
     {"POST", "/api/v1/control/arm", irr_wc_configuration_arm},
@@ -4883,7 +5231,9 @@ static const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/check-runs/cancel", handle_checkrun_cancel},
     {"GET", "/api/v1/history/telemetry", handle_telemetry},
     {"GET", "/api/v1/history/logs", handle_history_logs},
+    {"GET", "/api/v1/history/pages", handle_history_pages},
     {"GET", "/api/v1/history/export", handle_history_export},
+    {"GET", "/api/v1/history/export/qualified", handle_history_export_qualified},
     {"GET", "/api/v1/history/usage", handle_history_usage},
     {"POST", "/api/v1/updates/begin", handle_update_begin},
     {"POST", "/api/v1/updates/chunk", handle_update_chunk},

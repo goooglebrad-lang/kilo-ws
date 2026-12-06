@@ -1,12 +1,13 @@
 /* Chart: lightweight Canvas plot of telemetry buckets (mean line with breaks). */
 
-function renderChart(canvas, buckets) {
+function renderChart(canvas, buckets, bucketSec) {
   const width = 640;
   const height = 220;
   const pad = 30;
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
+  if (!ctx) return; /* The equivalent bucket table remains available without Canvas. */
   ctx.clearRect(0, 0, width, height);
 
   if (!buckets || buckets.length === 0) {
@@ -15,7 +16,7 @@ function renderChart(canvas, buckets) {
     return;
   }
 
-  const means = buckets.map((b) => (b && b.count > 0 ? b.mean : null));
+  const means = buckets.map((b) => (b && b.count > 0 && Number.isFinite(b.mean) ? b.mean : null));
   const vals = means.filter((v) => v != null);
   const lo = vals.length ? Math.min.apply(null, vals) : 0;
   const hi = vals.length ? Math.max.apply(null, vals) : 1;
@@ -25,7 +26,9 @@ function renderChart(canvas, buckets) {
   const innerH = height - pad * 2;
   const step = buckets.length > 1 ? innerW / (buckets.length - 1) : 0;
 
-  const x = (i) => pad + (step ? i * step : innerW / 2);
+  const timed = buckets.length > 1 && buckets.every(b => Number.isSafeInteger(b.t)) && buckets[buckets.length - 1].t > buckets[0].t;
+  const x = (i) => timed ? pad + innerW * (buckets[i].t - buckets[0].t) / (buckets[buckets.length - 1].t - buckets[0].t) :
+    pad + (step ? i * step : innerW / 2);
   const y = (v) => pad + innerH - ((v - lo) / span) * innerH;
 
   /* Axes. */
@@ -53,7 +56,7 @@ function renderChart(canvas, buckets) {
     }
     const px = x(i);
     const py = y(v);
-    if (last == null) {
+    if (last == null || (bucketSec > 0 && buckets[i].t - buckets[last].t !== bucketSec)) {
       ctx.moveTo(px, py);
     } else {
       ctx.lineTo(px, py);

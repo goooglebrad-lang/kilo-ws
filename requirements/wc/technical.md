@@ -78,10 +78,17 @@ Battery/mains transfer and load shedding shall be defined from the actual batter
 
 The WC shall provide a CommissioningCoordinator with a bounded inventory (kMaxDevices 40), serial-to-destination binding (kMaxDestinations 36), stable-zone commissioning, history-preserving replacement and arm/disarm, plus a DeviceSupervisor that tracks link state, ACK pendency, leases and reachability and bounds the PC permit by the held lease.
 
+Headless link-loss evidence shall suppress both commands and direct-core ACK/
+feedback for the disconnected device while local cores continue permit/lease
+expiry. Active-VC loss shall stop the reachable PC without treating unavailable
+VC closure as acknowledged; reconnect shall not restart the interrupted request.
+Command/feedback counters shall describe harness delivery, not wire timing or
+physical isolation; zero dropped commands may mean none were emitted to a down link.
+
 - **Origin:** S12
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** S12
-- **Verify:** test_wc_coordinator
+- **Verify:** test_wc_coordinator; test_scenario (active-VC/PC-link loss and reinitialization); SC074 (active dose, one START/OPEN, no reconnect restart; headless only)
 - **Task:** —
 - **Evidence:** test_wc_coordinator
 - **Deprecated by:** —

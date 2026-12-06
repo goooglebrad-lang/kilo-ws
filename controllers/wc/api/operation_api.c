@@ -85,7 +85,7 @@ static bool read_decimal(irr_json_reader_t *reader, uint64_t *out)
     return irr_json_read_string(reader, value, sizeof(value)) && decimal(value, out);
 }
 
-static bool read_key(irr_json_reader_t *reader, irr_operation_key_t *key)
+static bool read_hex16(irr_json_reader_t *reader, irr_operation_key_t *key, bool require_nonzero)
 {
     char text[33];
     if (!irr_json_read_string(reader, text, sizeof(text)) || strlen(text) != 32u) return false;
@@ -103,7 +103,12 @@ static bool read_key(irr_json_reader_t *reader, irr_operation_key_t *key)
         key->bytes[i] = byte;
         nonzero = nonzero || byte != 0;
     }
-    return nonzero;
+    return nonzero || !require_nonzero;
+}
+
+static bool read_key(irr_json_reader_t *reader, irr_operation_key_t *key)
+{
+    return read_hex16(reader, key, true);
 }
 
 static void volume_json(uint64_t value, char out[24])
@@ -176,6 +181,118 @@ static void time_json(irr_time_us when, char out[24])
 {
     if (when == IRR_TIME_NEVER) memcpy(out, "null", 5);
     else (void)snprintf(out, 24, "\"%" PRId64 "\"", when);
+}
+
+static int queue_entry_json(char *body, size_t capacity, const irr_ccu_queue_entry_t *e)
+{
+    char deadline[24], start[24], close[24], civil_open[24], civil_close[24], remaining[24];
+    time_json(e->deadline_us, deadline); time_json(e->not_before_us, start);
+    time_json(e->window_close_us, close);
+    const bool civil_present = e->civil_close_epoch_s > e->civil_open_epoch_s;
+    time_json(civil_present ? e->civil_open_epoch_s : IRR_TIME_NEVER, civil_open);
+    time_json(civil_present ? e->civil_close_epoch_s : IRR_TIME_NEVER, civil_close);
+    time_json(e->deadline_observation_valid ? e->remaining_at_observation_us : IRR_TIME_NEVER, remaining);
+    return snprintf(body, capacity,
+        "{\"id\":\"%" PRIu64 "\",\"zone_id\":\"%" PRIu64 "\",\"pc_serial\":%" PRIu32 ","
+        "\"vc_serial\":%" PRIu32 ",\"outlet\":%u,\"trigger\":%u,\"requested_ul\":\"%" PRIu64 "\","
+        "\"effective_revision\":\"%" PRIu32 "\",\"position\":%u,\"phase\":%u,"
+        "\"deadline_us\":%s,\"not_before_us\":%s,\"window_close_us\":%s,"
+        "\"civil_open_epoch_s\":%s,\"civil_close_epoch_s\":%s,"
+        "\"deadline_reached\":%s,\"remaining_at_observation_us\":%s}",
+        e->id, e->zone_id, e->pc_serial, e->vc_serial, e->outlet, e->trigger,
+        e->requested_ul, e->effective_revision, e->position, e->phase,
+        deadline, start, close, civil_open, civil_close,
+        !e->deadline_observation_valid ? "null" : e->deadline_reached ? "true" : "false", remaining);
+}
+
+void irr_wc_operation_queue(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (strcmp(req->method, "GET") || req->query[0] || req->body_len || req->body_too_large) {
+        error_response(resp, 400, "invalid_request"); return;
+    }
+    irr_ccu_queue_snapshot_t q = {0};
+    if (!source.queue || !source.queue(source.ctx, &q) || q.waiting_count > IRR_CCU_QUEUE_CAPACITY) {
+        error_response(resp, 503, "queue_unavailable"); return;
+    }
+    char authority[33], observed[24], body[6144];
+    hex16(q.authority, authority);
+    time_json(q.monotonic_valid ? q.observed_at_us : IRR_TIME_NEVER, observed);
+    int n = snprintf(body, sizeof(body),
+        "{\"source\":\"owner\",\"read_only\":true,\"permission\":false,\"authority\":\"%s\","
+        "\"run_token\":\"%" PRIu64 "\",\"boot_id\":%" PRIu32 ",\"observed_at_us\":%s,"
+        "\"effective_revision\":\"%" PRIu64 "\",\"clock_generation\":\"%" PRIu64 "\","
+        "\"time_basis\":\"live_owner_run_monotonic_us_not_utc\","
+        "\"civil_time_basis\":\"original_local_calendar_epoch_s_not_utc\","
+        "\"observed_fixed_offset_min\":%d,\"clock_valid\":%s,\"monotonic_valid\":%s,"
+        "\"waiting_capacity\":4,\"durable_live_capacity\":4,\"waiting_count\":%" PRIu32 ","
+        "\"durable_live_count\":%" PRIu32 ",\"store_ready\":%s,\"store_fenced\":%s,"
+        "\"run_owned\":%s,\"run_frozen\":%s,\"run_revoked\":%s,\"control_suspended\":%s,"
+        "\"recovery_required\":%s,\"recovery_commands_pending\":%s,\"active\":",
+        authority, q.run_token, q.boot_id, observed, q.effective_revision, q.clock_generation,
+        q.fixed_offset_min, q.clock_valid ? "true" : "false", q.monotonic_valid ? "true" : "false",
+        q.waiting_count, q.durable_live_count, q.store_ready ? "true" : "false", q.store_fenced ? "true" : "false",
+        q.run_owned ? "true" : "false", q.run_frozen ? "true" : "false", q.run_revoked ? "true" : "false",
+        q.control_suspended ? "true" : "false", q.recovery_required ? "true" : "false",
+        q.recovery_commands_pending ? "true" : "false");
+    if (n < 0 || (size_t)n >= sizeof(body)) goto overflow;
+    size_t used = (size_t)n;
+    if (q.active_present) n = queue_entry_json(body + used, sizeof(body) - used, &q.active);
+    else n = snprintf(body + used, sizeof(body) - used, "null");
+    if (n < 0 || (size_t)n >= sizeof(body) - used) goto overflow;
+    used += (size_t)n;
+    n = snprintf(body + used, sizeof(body) - used, ",\"waiting\":[");
+    if (n < 0 || (size_t)n >= sizeof(body) - used) goto overflow;
+    used += (size_t)n;
+    for (uint32_t i = 0; i < q.waiting_count; ++i) {
+        if (i) body[used++] = ',';
+        n = queue_entry_json(body + used, sizeof(body) - used, &q.waiting[i]);
+        if (n < 0 || (size_t)n >= sizeof(body) - used) goto overflow;
+        used += (size_t)n;
+    }
+    if (sizeof(body) - used < 3u) goto overflow;
+    memcpy(body + used, "]}", 3u);
+    irr_http_respond_json(resp, 200, body, used + 2u);
+    return;
+overflow:
+    error_response(resp, 500, "response_overflow");
+}
+
+void irr_wc_operation_cancel_queued(const irr_http_request_t *req, irr_http_response_t *resp)
+{
+    if (strcmp(req->method, "POST") || req->query[0] || !req->body_len || req->body_too_large ||
+        req->body_len > sizeof(req->body) || memchr(req->body, 0, req->body_len) ||
+        memchr(req->body, '\\', req->body_len)) {
+        error_response(resp, 400, "invalid_request"); return;
+    }
+    irr_json_reader_t reader;
+    irr_json_reader_init(&reader, (const char *)req->body, req->body_len);
+    irr_operation_key_t authority = {{0}};
+    uint64_t id = 0; unsigned seen = 0; char field[16];
+    if (!irr_json_begin_object(&reader)) { error_response(resp, 400, "invalid_request"); return; }
+    while (irr_json_next_key(&reader, field, sizeof(field))) {
+        unsigned bit; bool valid;
+        if (!strcmp(field, "authority")) { bit = 1u; valid = read_hex16(&reader, &authority, false); }
+        else if (!strcmp(field, "id")) { bit = 2u; valid = read_decimal(&reader, &id) && id != 0; }
+        else { error_response(resp, 400, "invalid_request"); return; }
+        if (!valid || (seen & bit)) { error_response(resp, 400, "invalid_request"); return; }
+        seen |= bit;
+    }
+    if (seen != 3u || !irr_json_end_object(&reader)) { error_response(resp, 400, "invalid_request"); return; }
+    if (!source.cancel_queued) { error_response(resp, 503, "cancel_unavailable"); return; }
+    irr_ccu_cancel_queued_result_t result = source.cancel_queued(source.ctx, authority.bytes, id);
+    if (result != IRR_CCU_CANCEL_QUEUED_COMMITTED) {
+        error_response(resp, result == IRR_CCU_CANCEL_QUEUED_NOT_QUEUED ||
+            result == IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED ? 409 : 503,
+            result == IRR_CCU_CANCEL_QUEUED_NOT_QUEUED ? "not_queued" :
+            result == IRR_CCU_CANCEL_QUEUED_OWNER_CHANGED ? "owner_changed" :
+            result == IRR_CCU_CANCEL_QUEUED_COMMIT_UNKNOWN ? "cancel_commit_unknown" : "cancel_unavailable");
+        return;
+    }
+    char hex[33], body[256]; hex16(authority.bytes, hex);
+    int n = snprintf(body, sizeof(body), "{\"authority\":\"%s\",\"id\":\"%" PRIu64 "\","
+        "\"queued_cancellation\":\"committed\",\"physical_isolation_confirmed\":false}", hex, id);
+    if (n < 0 || (size_t)n >= sizeof(body)) { error_response(resp, 500, "response_overflow"); return; }
+    irr_http_respond_json(resp, 200, body, (size_t)n);
 }
 
 static void view_response(irr_http_response_t *resp, const irr_operation_view_t *view,

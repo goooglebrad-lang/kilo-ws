@@ -121,7 +121,7 @@ static void sample_sensors()
         if (vc.light_valid) sensor_record(epoch, dev, "light", vc.light_lux);
         if (vc.temp_valid) sensor_record(epoch, dev, "temp", vc.temp_mc);
         if (vc.moisture_valid) sensor_record(epoch, dev, "moisture", vc.moisture_pct);
-        if (vc.pressure_valid) sensor_record(epoch, dev, "pressure", vc.pressure_pa);
+        /* VC hydraulic pressure belongs to the model, not product sensor history. */
     }
     for (uint8_t i = 0; i < topo.pc_count; i++) {
         const irr_wc_pc_t &pc = topo.pcs[i];

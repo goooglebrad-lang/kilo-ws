@@ -4,6 +4,8 @@
 #include "unity.h"
 
 #include "sim/world/wc_projection.h"
+#include "sim/world/environment.h"
+#include "sim/world/rs485_network.h"
 
 using namespace irr;
 
@@ -111,6 +113,45 @@ static void test_degraded(void)
     TEST_ASSERT_TRUE(w.degraded);
 }
 
+static void test_vc_model_pressure_is_not_product_sensor_evidence(void)
+{
+    SimTopology t = makeDefaultTopology();
+    t.pcs[0].pump_on = true;
+    t.pcs[0].lines[0].valve_open = true;
+    SimEnvironment::propagate(t);
+    VcState &model = t.pcs[0].lines[0].vcs[0];
+    TEST_ASSERT_TRUE(model.pressure_pa > 0);
+    TEST_ASSERT_TRUE(model.pressure_valid);
+
+    Rs485Network network;
+    network.resync(t);
+    for (bool fault : {false, true}) {
+        model.fault_pressure_sensor = fault;
+        /* Also test a nonzero model value when its sensor-fault injection is set. */
+        network.step(t, fault ? 20000 : 10000);
+        irr_wc_topology_t snapshot;
+        std::memset(&snapshot, 0xff, sizeof(snapshot));
+        TEST_ASSERT_TRUE(network.snapshot(&snapshot));
+        TEST_ASSERT_TRUE(snapshot.lines[0].vc_count > 0);
+        TEST_ASSERT_TRUE(snapshot.net_vc_count > 0);
+        const auto &zone = snapshot.lines[0].vcs[0];
+        const auto &net = snapshot.net_vcs[0];
+        TEST_ASSERT_EQUAL_STRING(model.serial, zone.serial);
+        TEST_ASSERT_EQUAL_STRING(model.serial, net.serial);
+        TEST_ASSERT_EQUAL_INT64(0, zone.pressure_pa);
+        TEST_ASSERT_FALSE(zone.pressure_valid);
+        TEST_ASSERT_FALSE(zone.fault_pressure_sensor);
+        TEST_ASSERT_EQUAL_INT64(0, net.pressure_pa);
+        TEST_ASSERT_FALSE(net.pressure_valid);
+        TEST_ASSERT_FALSE(net.fault_pressure_sensor);
+        TEST_ASSERT_TRUE(zone.moisture_valid);
+        TEST_ASSERT_TRUE(net.temp_valid);
+        TEST_ASSERT_TRUE(snapshot.pcs[0].pressure_valid);
+        TEST_ASSERT_TRUE(model.pressure_pa > 0);
+        TEST_ASSERT_EQUAL(fault, model.fault_pressure_sensor);
+    }
+}
+
 static void test_empty_pcs_defensive(void)
 {
     SimTopology t = makeDefaultTopology();
@@ -129,6 +170,7 @@ int main(void)
     RUN_TEST(test_pump_projection);
     RUN_TEST(test_valve_projection);
     RUN_TEST(test_degraded);
+    RUN_TEST(test_vc_model_pressure_is_not_product_sensor_evidence);
     RUN_TEST(test_empty_pcs_defensive);
     return UNITY_END();
 }

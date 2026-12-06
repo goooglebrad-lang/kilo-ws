@@ -185,6 +185,23 @@ static void test_pressure_propagation_matrix(void)
     }
 }
 
+static void test_model_pressure_remains_available_to_workbench(void)
+{
+    SimTopology t = single_vc_topology();
+    for (bool fault : {false, true}) {
+        t.pcs[0].lines[0].vcs[0].fault_pressure_sensor = fault;
+        SimEnvironment::propagate(t);
+        const VcState &vc = t.pcs[0].lines[0].vcs[0];
+        char buf[2048];
+        TEST_ASSERT_TRUE(serializeVc(vc, buf, sizeof(buf)) > 0);
+        TEST_ASSERT_NOT_NULL(strstr(buf, "\"pressure_pa\":100000"));
+        TEST_ASSERT_NOT_NULL(strstr(buf, fault ? "\"pressure_valid\":false" :
+                                               "\"pressure_valid\":true"));
+        TEST_ASSERT_NOT_NULL(strstr(buf, fault ? "\"pressure_sensor\":true" :
+                                               "\"pressure_sensor\":false"));
+    }
+}
+
 static void test_round_trip(void)
 {
     SimTopology t = makeDefaultTopology();
@@ -308,6 +325,7 @@ int main(void)
     RUN_TEST(test_remove_vc_renumbering);
     RUN_TEST(test_find_helpers);
     RUN_TEST(test_pressure_propagation_matrix);
+    RUN_TEST(test_model_pressure_remains_available_to_workbench);
     RUN_TEST(test_round_trip);
     RUN_TEST(test_network_type_rejects_unknown);
     RUN_TEST(test_deserialize_rejects_malformed);

@@ -6,10 +6,15 @@ Scope: valve-controller state machine, command addressing and lease enforcement,
 
 The VC shall run a single-valve state machine (OFF/IDLE/OPENING/OPEN/CLOSING plus latched FAULT) that de-energizes on lease expiry, accepts absolute-extension renewal idempotently, and treats exact-boundary expiry as winning.
 
+In headless link-loss regressions the local VC shall continue stepping, retain its
+accepted lease expiry without disconnected renewal, and de-energize on expiry
+even when WC commands and feedback are suppressed. Reconnect shall not reopen the
+interrupted dose. Electrical de-energization shall not imply physical closure.
+
 - **Origin:** S11
-- **Added:** 2026-11-07 · **Changed:** —
+- **Added:** 2026-11-07 · **Changed:** 2026-12-03
 - **Trace:** S11
-- **Verify:** test_vc
+- **Verify:** test_vc; test_scenario (active-VC-loss lease-expiry/no-restart regression); SC074 (headless de-energization/no-restart, not wire/physical qualification)
 - **Task:** —
 - **Evidence:** test_vc
 - **Deprecated by:** —

@@ -5,6 +5,10 @@ Scope: technical contracts behind the local web UI (query/export cursors, local 
 Planned screen, data and acceptance contracts are detailed in
 [screen-specification.md](screen-specification.md). Existing v1 routes and host
 simulator projections are context, not proof of target firmware capabilities.
+The approved Home01 plus six-destination shell supersedes the historical nine-tab
+layout. Existing test references are historical component evidence, not qualification
+of these planned interaction/data changes. Planned UI-AC-19 through UI-AC-24 extend
+the existing acceptance scenarios without renumbering them.
 
 ### UI-T-001 — Query and export cursors  [priority: M · status: planned] {NEW}
 
@@ -75,12 +79,15 @@ Every HTTP response, including SSE, shall carry the required CORS headers, and O
 
 ### UI-T-005 — Browser and concurrency acceptance  [priority: M · status: planned] {NEW}
 
-Browser acceptance shall exercise all nine sections plus desktop, mobile and keyboard use, conflict/retry/reconnect, origin policy and slow-client behavior against the real service.
+Browser acceptance shall exercise Home01, all six bottom destinations and retained
+secondary workflows, the brand-only interactive header and global STOP on desktop,
+mobile and keyboard, plus conflict/retry/reconnect, origin policy and slow clients
+against the real service. UI-AC-19 through UI-AC-24 are planned, not new pass evidence.
 
 - **Origin:** GP-35
 - **Added:** 2026-11-07 · **Changed:** —
 - **Trace:** GP-35 · F26
-- **Verify:** GS-38
+- **Verify:** GS-38 · UI-AC-19 · UI-AC-20 · UI-AC-21 · UI-AC-22 · UI-AC-23 · UI-AC-24 (planned)
 - **Task:** GP-35
 - **Evidence:** —
 - **Deprecated by:** —
@@ -111,7 +118,12 @@ Network timeout shall preserve the request identity for status reconciliation, n
 generate another start. Configuration conflict shall preserve the user's draft and
 offer reviewed reapplication against fresh state, not blind overwrite. Client-side
 validation shall improve feedback but never replace service authorization and hard
-limits. STOP dispatch shall remain independent of form validation and storage.
+limits. The only web stop dispatch shall be global STOP/ABORT_ALL, independent of
+form validation and storage; exact-operation backend/local STOP remains unchanged.
+Line OFF is a revision-bound effective-enable mutation with reviewed scoped stop/
+cancel impact, not an exact-operation stop affordance. Queued-only cancel retains
+the fresh exact-row/authority unchecked-review, invalidation and read-only ambiguous
+outcome reconciliation of UI-F-018; becoming active shall never convert it to STOP.
 
 - **Origin:** new · docs/API.md · GR-06 · GR-31
 - **Added:** 2026-11-14 · **Changed:** —
@@ -132,8 +144,10 @@ budgets shall be declared and verified on target; transport connected alone shal
 prove current process state. Telemetry, logs and charts shall use bounded paging and
 decimation while retaining coverage/quality information. Browser suspension and
 wall-clock changes shall not extend freshness or controller safety permissions.
-Numeric timing candidates in the screen specification remain tentative pending
-controller timing and hardware qualification.
+Other target timing candidates require controller/hardware qualification; they shall
+not replace the established six-monotonic-second transport expiry with a tentative
+three-second value. Source age, transport receipt age and physical stop latency are
+separate quantities.
 
 The one-shot product snapshot client shall validate full owner projections, expire transport freshness after six monotonic seconds, invalidate malformed/failed refreshes, and resnapshot on reconnect or browser restoration without submitting commands. Incomplete owner eligibility is unknown, never implicit healthy status. Telemetry receipt freshness and source quality shall remain independent of snapshot freshness. ABORT/transport loss/route disposal shall invalidate pending run readbacks before they can restore ordinary transition controls. These browser budgets do not qualify target sensor age or STOP latency.
 
@@ -147,7 +161,7 @@ The one-shot product snapshot client shall validate full owner projections, expi
 
 ### UI-T-009 — Firmware and export transfer bounds  [priority: M · status: planned] {NEW}
 
-Firmware upload shall negotiate actual accepted chunk/body bounds, target capacity,
+Debug07 firmware upload shall negotiate actual accepted chunk/body bounds, target capacity,
 offset and acknowledged byte count, never assume browser-selected length is accepted,
 and reconcile interrupted sessions before a second upload. Integrity success shall
 not imply authenticity, compatibility or a running version. Backup and history export
@@ -178,5 +192,125 @@ declaring local UI support. Debug LEDs shall not become required user safety cha
 - **Trace:** UI-F-024 · WC-T-016 · SYS-T-007 · SYS-T-013
 - **Verify:** UI-AC-17 · UI-AC-18 (planned)
 - **Task:** —
+- **Evidence:** —
+- **Deprecated by:** —
+
+### UI-T-011 — Typed topology, effective enable and manual admission  [priority: M · status: planned] {NEW}
+
+The adapter shall expose typed PC, line, VC, grouped-outlet and stable-zone identities,
+physical parent/binding, configuration revision and execution capabilities. Each actual
+PC shall expose four line slots; unknown/unsupported slots shall not become fabricated
+devices. Multi-PC inventory shall be separate from qualified multi-PC execution.
+Configured enable, ancestor override, effective enable and inhibit reason shall be
+separate fields; effective OFF shall preserve descendant configured flags. Line OFF
+requests shall bind scope and CAS revision and report scoped active stop/queued cancel
+outcomes separately from setting persistence and observed physical evidence. Line ON
+shall not dispatch, rearm, clear a latch or rewrite child settings.
+
+A typed independent manual policy shall carry exact amount, unit/basis (including
+per-plant versus total), applicable plant count, maximum runtime, hard-limit/budget
+constraints, target and effective revision. Missing/invalid policy or required gates
+shall disable IRG Start with a reason; no automatic-mode inference or amount editor
+shall fill it. One IRG intent shall map to one bounded dose and stable idempotency
+identity. Timeout/reconnect shall reconcile that identity without duplicate dispatch.
+Draft validation, accepted/persisted/effective values and execution eligibility shall
+remain distinct. Stale or changed bindings/revisions shall invalidate admission.
+
+- **Origin:** approved hierarchical control and independent manual dose
+- **Added:** 2026-12-06 · **Changed:** —
+- **Trace:** UI-F-015 · UI-F-018 · UI-F-027 · UI-T-006 · UI-T-007
+- **Verify:** UI-AC-20 (planned)
+- **Task:** GP-09/GP-25/GP-29
+- **Evidence:** —
+- **Deprecated by:** —
+
+### UI-T-012 — Metric identity, quality and independent classifications  [priority: M · status: planned] {NEW}
+
+Every metric shall identify its stable source/device/zone, metric kind, unit, value
+representation, quality/validity, source observation time/time basis, receive age,
+boot/session or counter epoch and applicable calibration/configuration revision.
+Counter deltas/rates shall not cross reset epochs. Percentages, levels, reserve and
+usage summaries shall identify denominator value/unit/source/revision and measured
+versus configured/estimated basis; missing or incompatible denominators shall yield
+unknown, not zero or a plausible inferred percentage. Common-meter volume shall not
+be relabeled exact destination delivery. Unknown, unsupported, invalid, stale and
+estimated values shall remain distinguishable in display and export.
+
+Health, readiness, activity, link state and operation/check result shall be separate
+typed enums with explicit unknown/unsupported states and domain-specific mappings.
+For example a running activity is not a health result, ONLINE is not readiness, and
+historical PASS is not current eligibility. Aggregation shall use the declared
+worst-first severity rule within its own domain and preserve missing/stale evidence;
+browser transport failure shall not fabricate a device WiFi/RS-485 fault. Source
+quality and six-second snapshot transport freshness shall be classified independently.
+
+- **Origin:** approved Status and telemetry evidence contracts
+- **Added:** 2026-12-06 · **Changed:** —
+- **Trace:** UI-F-005 · UI-F-008 · UI-F-021 · UI-T-006 · UI-T-008
+- **Verify:** UI-AC-21 · UI-AC-23 (planned)
+- **Task:** GP-26/GP-28/GP-29
+- **Evidence:** —
+- **Deprecated by:** —
+
+### UI-T-013 — Typed multi-series telemetry and equivalent historical table  [priority: M · status: planned] {NEW}
+
+History06 telemetry queries shall bind stable source identities, metric dimensions,
+units, time basis/range, aggregation, bucket boundaries/resolution, source selection,
+revision/pin and actual coverage. Unlike dimensions shall not share an unlabeled
+scale or be silently summed. Each bucket/series shall retain sample count, quality,
+gaps, unknown-time exclusions and retained/truncated coverage; no interpolation shall
+invent observations or hide gaps. Bounded decimation shall disclose its aggregation.
+
+The current-values table shall show latest observations with identity, units, source
+age and quality; it is not an accessible equivalent of historical graph buckets.
+A separate historical table shall use exactly the graph query/pin, series, buckets,
+precision, nulls/gaps and coverage. Visible-telemetry downloads shall identify whether
+they contain current samples, raw history or aggregates and preserve selected series,
+dimensions, range, units, source, quality and coverage. Selection changes, disposal,
+stale requests or changed pins shall not publish mixed-generation data. These files
+shall not be represented as owner-operation exports or complete/lifetime history.
+
+- **Origin:** approved History telemetry and accessibility contracts
+- **Added:** 2026-12-06 · **Changed:** —
+- **Trace:** UI-F-021 · UI-F-025 · UI-T-001 · UI-T-012
+- **Verify:** UI-AC-23 (planned)
+- **Task:** GP-28/GP-29/GP-35
+- **Evidence:** —
+- **Deprecated by:** —
+
+### UI-T-014 — Canonical Logs and atomic Operations handoff/export  [priority: M · status: planned] {NEW}
+
+Logs05 shall retain canonical irrigation operations, usage and events with stable
+record/operation identity, source/authority and cursor provenance. Deduplication
+across event/operation projections and page boundaries shall use canonical identity,
+not timestamps or matching text; a lifecycle update shall not count as another dose.
+Exact requested, measured common-meter, estimated and unknown quantities shall remain
+separate. Subtotals shall declare filters, units, authority/snapshot, denominator
+source, included record count, time basis and retained coverage/completeness. Unknown
+volume is not zero; filtered/page-only sums are not complete usage, destination,
+owner-ledger or lifetime totals. Legacy scalar usage keeps UI-F-011's range/gap rules.
+
+Logs shall hand off a typed operation ID/filter context to History06's distinct
+Operations view. That view shall support applicable target/source, time, lifecycle/
+result filters, cursor paging and retained-ID lookup without changing control intent;
+unsupported filters shall be explicit rather than silently ignored. Query, visible
+rows, detail and export shall disclose their exact filter and authority/coverage
+scope. Telemetry selection shall not silently substitute for operation filters.
+
+Owner Operations CSV/JSON shall validate all pages under one exact authority,
+generation and high-water before publishing any file; failure/conflict/navigation
+shall discard partial output. Canonical wide IDs/amounts, recorded rejection 0..12,
+effective uint32 revision strings, isolation quality 0..3, null measurements and
+monotonic timestamp basis shall retain existing strict validation. Retained-ID lookup
+shall use unchanged typed pre/post authority, including verified absence; unknown/
+failed storage shall not imply absence. Existing legacy, qualified scalar and pinned
+history-page schemas remain distinct (UI-T-001); visible telemetry downloads do not
+replace, weaken or claim the atomic owner export contract.
+
+- **Origin:** approved Logs/History Operations relocation
+- **Added:** 2026-12-06 · **Changed:** —
+- **Trace:** UI-F-011 · UI-F-021 · UI-T-001 · UI-T-007 · UI-T-013
+- **Verify:** UI-AC-22 · UI-AC-23 (planned)
+- **Task:** GP-27/GP-28/GP-29
 - **Evidence:** —
 - **Deprecated by:** —

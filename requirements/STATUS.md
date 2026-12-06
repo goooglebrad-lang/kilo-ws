@@ -4,7 +4,7 @@ Regenerated flat index. Columns: `ID | status | changed | verify | task`.
 Regenerate after every requirement edit (see `README.md`).
 `GS-xx` links open the legacy scenario in [LEGACY-REFERENCES.md](LEGACY-REFERENCES.md); `GP-xx` links open the owning task line in [../plans/gpt_plan.md](../plans/gpt_plan.md). Keep this link format when regenerating the index.
 
-## MVP Execution Order (Updated 2026-12-05)
+## MVP Execution Order (Updated 2026-12-06)
 
 All outstanding UI features are the top execution priority, including product web,
 fixed local display and simulator workbench UI. Implement their necessary safety,
@@ -13,15 +13,26 @@ safety, physical qualification or approval gate. Existing M/S/O requirement meta
 remains normative and is not changed by this execution order. Implemented slices
 do not close broader requirements; inventory statuses remain source-derived.
 
-### Current UI Plan (2026-12-05)
+### Current UI Plan (2026-12-06)
 
-The next work is the complete, staged [UI gap and implementation plan](../plans/ui-priority-plan.md),
-based on nine browser snapshots and code/requirement review. It includes all
-outstanding UI-F/UI-T requirements, local display and simulator UI. Prioritize
-the plan's immediate update-target, transfer/cancel, hydraulic-consent, evidence
-labeling and global safety-access findings, then safe usable workflows and acceptance;
-continue through the plan rather than the historical three-task batch rule below.
-Other work is scheduled as needed to unblock or safely qualify these UI features.
+The current execution backlog is the detailed [UI implementation plan](../plans/ui-priority-plan.md),
+reconciled to the approved seven screen drafts, UI-F-001 through UI-F-027,
+UI-T-001 through UI-T-014 and UI-AC-01 through UI-AC-24. Every implementation
+work package has **P1 / first priority**, including integration, accessibility,
+local-display obligations and UI-enabling service dependencies. P1 is execution
+priority, not a change to normative M/S/O requirement metadata or existing evidence.
+Follow the plan's dependency graph rather than treating P1 as permission to run
+blocked mutations or hardware operations. The 2026-12-05 nine-section audit is
+historical context; the current target is Home01 plus Control02, Status03, Cfg04,
+Logs05, History06 and Debug07, with global STOP/ABORT_ALL as the only web stop.
+This update is **planning only**. All new work packages remain planned; no
+implementation, acceptance run or requirement completion is claimed.
+The plan contains **31 P1 work packages (WUI-01 through WUI-31)**, a per-package
+dependency/exit contract, verified code and regression-suite map, all 41 UI-F/UI-T
+requirement owners, all 24 acceptance-case owners and implementation-time commands.
+Its [task register](../plans/ui-priority-plan.md#p1-task-register) is the current
+execution order; legacy GP links in the generated inventory remain traceability,
+not competing execution instructions. Task state is Planned throughout.
 The completed batch entries that follow are historical records; their references
 to "next" tasks or pauses describe their original execution, not current priority.
 The 2026-12-05 initial safety and evidence slices are recorded in the UI plan;
@@ -363,14 +374,15 @@ Full-requirement statuses below remain unchanged. Batch complete; paused.
 
 | Rank | Task / Requirement Links | User Value / Functional Significance / MVP Relevance | Depends On | Execution State |
 | --- | --- | --- | --- | --- |
-| 1 | All outstanding product web UI: UI-F-001..025 and UI-T-001..010 | Top priority: complete every applicable screen, workflow, accessibility and evidence contract | Required owner/service, security, physical and approval gates | Planned in [UI plan](../plans/ui-priority-plan.md); implemented components retained |
-| 1 | Fixed local UI: UI-F-024, UI-T-010; simulator workbench UI: SIM-F-012..015 and SIM-T-010..013 | Top priority: local user workflows and separate, provenance-labelled test UI | Existing hardware and service contracts; simulator cannot imply physical qualification | Planned; see UI plan |
-| 2 | Safety, control, transport, storage and qualification dependencies for UI | Implement or qualify before the UI feature that relies on them | Applicable SYS/WC/PC/VC/COM/FLS requirements and physical gates | Execute as needed to unblock rank 1, never simulate permission |
+| 1 / P1 | All outstanding product web UI: UI-F-001..027 and UI-T-001..014 | First priority: approved screens01-07, secondary workflows, accessibility and evidence contracts | Dependency-ordered UI work packages, owner/service/security and qualification gates | All new packages planned in [UI plan](../plans/ui-priority-plan.md); existing implemented components retained |
+| 1 / P1 | Fixed local UI: UI-F-024, UI-T-010; simulator workbench UI: SIM-F-012..015 and SIM-T-010..013 | First priority: local user workflows and separate, provenance-labelled test UI | Existing hardware and service contracts; simulator cannot imply physical qualification | Planned as WUI-29/WUI-31; see UI plan |
+| 1 / P1 dependency | Safety, control, transport, storage and qualification work required for UI | First priority within the UI delivery chain; precedes each dependent feature | Applicable SYS/WC/PC/VC/COM/FLS requirements and physical gates | Planned as explicit UI-plan dependencies; never simulate permission |
 | 3 | Remaining non-UI product and test work | Complete after UI-priority work, except dependencies above | Applicable subsystem requirements | Existing requirements and statuses retained |
 
 All outstanding UI requirements and UI-specific work have rank 1, including
 optional UI scope. Supporting non-UI work required to deliver them is executed as
-a dependency at rank 2; safety gates always take precedence over scheduling.
+a first-priority dependency in the same delivery chain; safety gates always take
+precedence over scheduling. Non-UI work not required by that chain stays deferred.
 Implemented and deprecated requirements are not reopened solely by priority;
 any overclaimed status is audited against source evidence rather than silently
 changed in the generated inventory. Blocked work and unapproved preferences retain
@@ -509,41 +521,47 @@ their gates. Historical batch limits do not constrain the current UI plan.
 | [SYS-T-019](system/technical.md#L270) | planned | — | system/acceptance.md SA-05, SA-11 (specified, not executed) | requirements-to-architecture |
 | [SYS-T-020](system/technical.md#L282) | planned | — | system/acceptance.md SA-06, SA-10, SA-11 (specified, not executed) | requirements-to-architecture |
 | [SYS-T-021](system/technical.md#L294) | planned | — | system/acceptance.md SA-13 (specified, not executed) | requirements-to-architecture |
-| [UI-F-001](webui/functional.md#L30) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-002](webui/functional.md#L42) | planned | — | [GS-39](LEGACY-REFERENCES.md#gs-39) | [GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-003](webui/functional.md#L54) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-39](../plans/gpt_plan.md#L791) |
-| [UI-F-004](webui/functional.md#L66) | implemented | — | test_wc_api | — |
-| [UI-F-005](webui/functional.md#L82) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-01 · UI-AC-10 (planned) | — |
-| [UI-F-006](webui/functional.md#L121) | planned | 2026-12-05 | test_wc_api (legacy component reference); owner-mode and bounded control acceptance planned | — |
-| [UI-F-007](webui/functional.md#L143) | planned | 2026-12-05 | test_wc_api · test_configuration_api · test_host_control_owner · test_browser_watering · test_host_owner_http (pure draft/effective inspection milestone; native-browser acceptance remains gated) | — |
-| [UI-F-008](webui/functional.md#L178) | planned | 2026-12-03 | test_browser_diagnostics (scoped owner inspection and explicit retained-ID lookup, typed absence/unknown, authority/generation/hidden/deadline guards and shared History rendering) · test_control_run_api · test_ccu_runtime (existing pure readiness contract); complete UI-AC-10 · UI-AC-12 native-browser/physical qualification planned | — |
-| [UI-F-009](webui/functional.md#L225) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-05 · UI-AC-15 (planned) | — |
-| [UI-F-010](webui/functional.md#L254) | planned | 2026-12-05 | test_wc_api (legacy component reference); owner maintenance acceptance planned | — |
-| [UI-F-011](webui/functional.md#L275) | planned | 2026-12-05 | test_wc_api · test_operation_api · test_ccu_runtime · test_browser_history (atomic recent export, typed retained-ID lookup, range/source/quality/coverage and stale-response guards); native-browser downloads/layout remain qualification gates | — |
-| [UI-F-012](webui/functional.md#L317) | planned | 2026-12-05 | test_wc_api (legacy component reference); owner checks and reviewed hydraulic authorization planned | — |
-| [UI-F-013](webui/functional.md#L338) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-14 (planned) | — |
-| [UI-F-014](webui/functional.md#L383) | planned | — | UI-AC-01 · UI-AC-02 · UI-AC-03 (planned, screen-specification.md) | [GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-015](webui/functional.md#L399) | planned | — | UI-AC-04 · UI-AC-05 (planned) | [GP-07](../plans/gpt_plan.md#L344)/[GP-09](../plans/gpt_plan.md#L372) |
-| [UI-F-016](webui/functional.md#L418) | planned | — | UI-AC-06 · UI-AC-07 (planned) | [GP-07](../plans/gpt_plan.md#L344)/[GP-08](../plans/gpt_plan.md#L358)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-017](webui/functional.md#L436) | planned | — | UI-AC-07 (planned) | [GP-08](../plans/gpt_plan.md#L358)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-018](webui/functional.md#L452) | planned | 2026-12-02 | UI-AC-08 · UI-AC-09 (native-browser/physical qualification planned); webui/tests/queue.node.cjs (30/30, including long-gap freshness recovery and stable-intent confirmation regressions) · test_operation_api · test_ccu_runtime · test_live_queue_http; full Werror218/218, ASan/UBSan214/214 (RTOS excluded), Node320/320 and clean Arm ELF4/4 pass | [GP-18](../plans/gpt_plan.md#L497)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-019](webui/functional.md#L482) | planned | — | UI-AC-09 · UI-AC-10 (planned) | [GP-21](../plans/gpt_plan.md#L540)/[GP-26](../plans/gpt_plan.md#L610)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-020](webui/functional.md#L499) | planned | — | UI-AC-11 (planned) | [GP-12](../plans/gpt_plan.md#L415)/[GP-30](../plans/gpt_plan.md#L665)/[GP-31](../plans/gpt_plan.md#L678) |
-| [UI-F-021](webui/functional.md#L516) | planned | 2026-12-03 | UI-AC-12 (full acceptance planned); test_browser_history (strict recorded fields in recent/retained/export, shared retained-evidence helpers, non-escalating isolation labels); test_browser_diagnostics (explicit retained-ID evidence and exact shared classification/rendering) | [GP-27](../plans/gpt_plan.md#L623)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-F-022](webui/functional.md#L546) | planned | — | UI-AC-13 · UI-AC-14 (planned) | [GP-30](../plans/gpt_plan.md#L665)/[GP-32](../plans/gpt_plan.md#L692) |
-| [UI-F-023](webui/functional.md#L563) | planned | — | UI-AC-15 · UI-AC-16 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-39](../plans/gpt_plan.md#L791) |
-| [UI-F-024](webui/functional.md#L580) | planned | — | UI-AC-17 · UI-AC-18 (planned) | — |
-| [UI-F-025](webui/functional.md#L599) | planned | — | UI-AC-02 · UI-AC-03 · UI-AC-18 (planned) | [GP-29](../plans/gpt_plan.md#L650)/[GP-35](../plans/gpt_plan.md#L737) |
-| [UI-T-001](webui/technical.md#L9) | planned | 2026-12-03 | [GS-34](LEGACY-REFERENCES.md#gs-34)/[GS-35](LEGACY-REFERENCES.md#gs-35) (complete history qualification planned); test_wc_api (qualified scalar export and six history-pages strict-query/set/pin/hole/wrap/pre-output cases); test_browser_history (bounded owner export) | [GP-28](../plans/gpt_plan.md#L637) |
-| [UI-T-002](webui/technical.md#L40) | planned | — | [GS-40](LEGACY-REFERENCES.md#gs-40) | [GP-26](../plans/gpt_plan.md#L610) |
-| [UI-T-003](webui/technical.md#L52) | implemented | — | test_webui_serve | — |
-| [UI-T-004](webui/technical.md#L64) | implemented | — | test_cors · test_http | — |
-| [UI-T-005](webui/technical.md#L76) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-35](../plans/gpt_plan.md#L737) |
-| [UI-T-006](webui/technical.md#L88) | planned | — | UI-AC-09 · UI-AC-10 · UI-AC-14 (planned) | [GP-25](../plans/gpt_plan.md#L593)/[GP-26](../plans/gpt_plan.md#L610)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-T-007](webui/technical.md#L106) | planned | — | UI-AC-05 · UI-AC-08 · UI-AC-15 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-25](../plans/gpt_plan.md#L593)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-T-008](webui/technical.md#L124) | planned | 2026-12-01 | UI-AC-10 · UI-AC-12 (complete native-browser acceptance planned); test_browser_live_status · test_browser_service_controls · test_http (owner projection/freshness, delayed/invalidated readback, explicit recovery, sticky transport failures; docs/implementing.md) | [GP-26](../plans/gpt_plan.md#L610)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
-| [UI-T-009](webui/technical.md#L148) | planned | — | UI-AC-12 · UI-AC-14 · UI-AC-16 (planned) | [GP-28](../plans/gpt_plan.md#L637)/[GP-32](../plans/gpt_plan.md#L692)/[GP-39](../plans/gpt_plan.md#L791) |
-| [UI-T-010](webui/technical.md#L166) | planned | — | UI-AC-17 · UI-AC-18 (planned) | — |
+| [UI-F-001](webui/functional.md#L36) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-002](webui/functional.md#L48) | planned | — | [GS-39](LEGACY-REFERENCES.md#gs-39) | [GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-003](webui/functional.md#L60) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) | [GP-39](../plans/gpt_plan.md#L791) |
+| [UI-F-004](webui/functional.md#L72) | implemented | — | test_wc_api | — |
+| [UI-F-005](webui/functional.md#L101) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-01 · UI-AC-10 (planned) | — |
+| [UI-F-006](webui/functional.md#L145) | planned | 2026-12-05 | test_wc_api (legacy component reference); owner-mode and bounded control acceptance planned | — |
+| [UI-F-007](webui/functional.md#L175) | planned | 2026-12-05 | test_wc_api · test_configuration_api · test_host_control_owner · test_browser_watering · test_host_owner_http (pure draft/effective inspection milestone; native-browser acceptance remains gated) | — |
+| [UI-F-008](webui/functional.md#L219) | planned | 2026-12-03 | test_browser_diagnostics (scoped owner inspection and explicit retained-ID lookup, typed absence/unknown, authority/generation/hidden/deadline guards and shared History rendering) · test_control_run_api · test_ccu_runtime (existing pure readiness contract); complete UI-AC-10 · UI-AC-12 native-browser/physical qualification planned | — |
+| [UI-F-009](webui/functional.md#L267) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-05 · UI-AC-15 (planned) | — |
+| [UI-F-010](webui/functional.md#L298) | planned | 2026-12-05 | test_wc_api (legacy component reference); owner maintenance acceptance planned | — |
+| [UI-F-011](webui/functional.md#L324) | planned | 2026-12-05 | test_wc_api · test_operation_api · test_ccu_runtime · test_browser_history (atomic recent export, typed retained-ID lookup, range/source/quality/coverage and stale-response guards); native-browser downloads/layout remain qualification gates | — |
+| [UI-F-012](webui/functional.md#L373) | planned | 2026-12-05 | test_wc_api (legacy component reference); owner checks and reviewed hydraulic authorization planned | — |
+| [UI-F-013](webui/functional.md#L400) | planned | 2026-11-14 | test_wc_api (component reference) · UI-AC-14 (planned) | — |
+| [UI-F-014](webui/functional.md#L445) | planned | — | UI-AC-01 · UI-AC-02 · UI-AC-03 (planned, screen-specification.md) | [GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-015](webui/functional.md#L463) | planned | — | UI-AC-04 · UI-AC-05 (planned) | [GP-07](../plans/gpt_plan.md#L344)/[GP-09](../plans/gpt_plan.md#L372) |
+| [UI-F-016](webui/functional.md#L482) | planned | — | UI-AC-06 · UI-AC-07 (planned) | [GP-07](../plans/gpt_plan.md#L344)/[GP-08](../plans/gpt_plan.md#L358)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-017](webui/functional.md#L500) | planned | — | UI-AC-07 (planned) | [GP-08](../plans/gpt_plan.md#L358)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-018](webui/functional.md#L516) | planned | 2026-12-02 | UI-AC-08 · UI-AC-09 (native-browser/physical qualification planned); webui/tests/queue.node.cjs (30/30, including long-gap freshness recovery and stable-intent confirmation regressions) · test_operation_api · test_ccu_runtime · test_live_queue_http; full Werror218/218, ASan/UBSan214/214 (RTOS excluded), Node320/320 and clean Arm ELF4/4 pass | [GP-18](../plans/gpt_plan.md#L497)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-019](webui/functional.md#L557) | planned | — | UI-AC-09 · UI-AC-10 (planned) | [GP-21](../plans/gpt_plan.md#L540)/[GP-26](../plans/gpt_plan.md#L610)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-020](webui/functional.md#L575) | planned | — | UI-AC-11 (planned) | [GP-12](../plans/gpt_plan.md#L415)/[GP-30](../plans/gpt_plan.md#L665)/[GP-31](../plans/gpt_plan.md#L678) |
+| [UI-F-021](webui/functional.md#L592) | planned | 2026-12-03 | UI-AC-12 (full acceptance planned); test_browser_history (strict recorded fields in recent/retained/export, shared retained-evidence helpers, non-escalating isolation labels); test_browser_diagnostics (explicit retained-ID evidence and exact shared classification/rendering) | [GP-27](../plans/gpt_plan.md#L623)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-F-022](webui/functional.md#L625) | planned | — | UI-AC-13 · UI-AC-14 (planned) | [GP-30](../plans/gpt_plan.md#L665)/[GP-32](../plans/gpt_plan.md#L692) |
+| [UI-F-023](webui/functional.md#L642) | planned | — | UI-AC-15 · UI-AC-16 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-39](../plans/gpt_plan.md#L791) |
+| [UI-F-024](webui/functional.md#L660) | planned | — | UI-AC-17 · UI-AC-18 (planned) | — |
+| [UI-F-025](webui/functional.md#L679) | planned | — | UI-AC-02 · UI-AC-03 · UI-AC-18 (planned) | [GP-29](../plans/gpt_plan.md#L650)/[GP-35](../plans/gpt_plan.md#L737) |
+| [UI-F-026](webui/functional.md#L696) | planned | — | UI-AC-19 · UI-AC-21 · UI-AC-22 · UI-AC-24 (planned) | [GP-29](../plans/gpt_plan.md#L650)/[GP-35](../plans/gpt_plan.md#L737) |
+| [UI-F-027](webui/functional.md#L722) | planned | — | UI-AC-20 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-25](../plans/gpt_plan.md#L593)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-001](webui/technical.md#L13) | planned | 2026-12-03 | [GS-34](LEGACY-REFERENCES.md#gs-34)/[GS-35](LEGACY-REFERENCES.md#gs-35) (complete history qualification planned); test_wc_api (qualified scalar export and six history-pages strict-query/set/pin/hole/wrap/pre-output cases); test_browser_history (bounded owner export) | [GP-28](../plans/gpt_plan.md#L637) |
+| [UI-T-002](webui/technical.md#L44) | planned | — | [GS-40](LEGACY-REFERENCES.md#gs-40) | [GP-26](../plans/gpt_plan.md#L610) |
+| [UI-T-003](webui/technical.md#L56) | implemented | — | test_webui_serve | — |
+| [UI-T-004](webui/technical.md#L68) | implemented | — | test_cors · test_http | — |
+| [UI-T-005](webui/technical.md#L80) | planned | — | [GS-38](LEGACY-REFERENCES.md#gs-38) · UI-AC-19 · UI-AC-20 · UI-AC-21 · UI-AC-22 · UI-AC-23 · UI-AC-24 (planned) | [GP-35](../plans/gpt_plan.md#L737) |
+| [UI-T-006](webui/technical.md#L95) | planned | — | UI-AC-09 · UI-AC-10 · UI-AC-14 (planned) | [GP-25](../plans/gpt_plan.md#L593)/[GP-26](../plans/gpt_plan.md#L610)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-007](webui/technical.md#L113) | planned | — | UI-AC-05 · UI-AC-08 · UI-AC-15 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-25](../plans/gpt_plan.md#L593)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-008](webui/technical.md#L136) | planned | 2026-12-01 | UI-AC-10 · UI-AC-12 (complete native-browser acceptance planned); test_browser_live_status · test_browser_service_controls · test_http (owner projection/freshness, delayed/invalidated readback, explicit recovery, sticky transport failures; docs/implementing.md) | [GP-26](../plans/gpt_plan.md#L610)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-009](webui/technical.md#L162) | planned | — | UI-AC-12 · UI-AC-14 · UI-AC-16 (planned) | [GP-28](../plans/gpt_plan.md#L637)/[GP-32](../plans/gpt_plan.md#L692)/[GP-39](../plans/gpt_plan.md#L791) |
+| [UI-T-010](webui/technical.md#L180) | planned | — | UI-AC-17 · UI-AC-18 (planned) | — |
+| [UI-T-011](webui/technical.md#L198) | planned | — | UI-AC-20 (planned) | [GP-09](../plans/gpt_plan.md#L372)/[GP-25](../plans/gpt_plan.md#L593)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-012](webui/technical.md#L227) | planned | — | UI-AC-21 · UI-AC-23 (planned) | [GP-26](../plans/gpt_plan.md#L610)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
+| [UI-T-013](webui/technical.md#L255) | planned | — | UI-AC-23 (planned) | [GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650)/[GP-35](../plans/gpt_plan.md#L737) |
+| [UI-T-014](webui/technical.md#L281) | planned | — | UI-AC-22 · UI-AC-23 (planned) | [GP-27](../plans/gpt_plan.md#L623)/[GP-28](../plans/gpt_plan.md#L637)/[GP-29](../plans/gpt_plan.md#L650) |
 | [VC-F-001](vc/functional.md#L5) | deprecated | 2026-11-14 | test_vc | — |
 | [VC-F-002](vc/functional.md#L27) | planned | — | Planned one-plant/group fixtures; opening one VC cannot address a subgroup; commanded/electrical/unsupported-position states remain separate in status. | [GP-14](../plans/gpt_plan.md#L443)/[GP-34](../plans/gpt_plan.md#L722) |
 | [VC-F-003](vc/functional.md#L39) | planned | — | Planned telemetry tests: unplug temperature, short/open soil input where detectable, stale ADC and uncalibrated light; report channel-specific unavailable/invalid states. | [GP-14](../plans/gpt_plan.md#L443)/[GP-34](../plans/gpt_plan.md#L722) |

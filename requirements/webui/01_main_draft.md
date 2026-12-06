@@ -66,8 +66,15 @@ the visible channels; color is a reinforcement only and never the sole signal
 Traceability: these four clusters re-express the formal shell elements for the
 phone form factor — `S01.HDR.BRAND` ↔ `W00.identity`, `S01.HDR.CONN` ↔
 `W00.link`, `S01.HDR.SYS` ↔ `W00.ready`, `S01.HDR.DATETIME` ↔ `W00.clock`.
-Where the two documents differ, the formal spec is authoritative; this draft
-refines presentation and state vocabulary, not policy.
+The approved screen decisions are the general UI requirements reconciled into
+the formal specification; controller safety, evidence and capability constraints
+remain mandatory. The shared shell is used by screens 01 through 07.
+
+At narrow widths, compact localized labels and a compact controller date/time
+may be used with the complete value available to assistive technology and in
+the screen content. Never shrink text below readability or require horizontal
+page scrolling. Navigation may wrap into a bounded panel while STOP remains
+pinned, visible and reachable; the schematics do not prescribe literal widths.
 
 ### 1.2 System status panel
 
@@ -83,8 +90,8 @@ quantitative system-health items, ordered left to right:
    the previous few days' consumption.
 3. **Main accumulator / battery** (`S01.STS.POWER`) — a battery image with fill,
    the charge percentage, an estimated working time when the system is
-   discharging or a charging time when the system is connected to external
-   power, and a power-source sign showing whether the system runs on battery or
+   discharging or a charging time when qualified PSU evidence reports charging,
+   and a power-source sign showing whether the system runs on battery or
    on external power.
 
 The panel is read-only and distinct from the `S01.HDR.SYS` status word in the
@@ -107,8 +114,8 @@ ordered left to right:
    pressure value with unit, and a mini-histogram that places the current
    pressure on a range from "cloudy" (low) to "sunny" (high), with small cloud
    and sun icons marking the ends.
-2. **Illuminance** (`S01.WX.LIGHT`) — an illuminance icon, the luminous flux
-   intensity value with unit, and a mini-histogram that places the current
+2. **Illuminance** (`S01.WX.LIGHT`) — an illuminance icon, the illuminance
+   value in lux, and a range bar that places the current
    illuminance on a range from twilight (low) to full direct sunlight (high),
    with small night and sun icons marking the ends.
 
@@ -143,9 +150,10 @@ buttons, ordered left to right, with an emergency-stop control at its right end:
 6. **debug** (`S01.NAV.DEBUG`) — debug icon; opens the debug screen.
 7. **STOP** (`S01.NAV.STOP`) — stop icon; emergency stop (see below).
 
-Exactly one section button is marked active for the current screen. The section
-buttons are navigation only, always visible, and work while offline for cached
-views (which stay visibly stale).
+Exactly one destination is active on screens 02 through 07 and their secondary
+views. Screen 01 is home, reached through the brand, and has no active bottom
+destination. Section buttons are navigation only and work offline for cached
+views, which stay visibly stale.
 
 `S01.NAV.STOP` is not navigation. It is a safety control that immediately
 dispatches the global stop (`ABORT_ALL`) and opens the abort/suspension status,
@@ -153,11 +161,18 @@ without pre-confirmation and not blocked by an offline link, a dirty form, an
 open dialog or an invalid clock. It reports dispatch failure or an unknown
 outcome honestly; it never claims a physical stop that is not evidenced.
 
+Global STOP is the only Web UI stop action: it aborts owned delivery work,
+clears queued work and latches automatic watering suspended. Dismissal, ON,
+fault acknowledgement and reconnection never clear that latch. A separate
+readiness-gated review in Configuration deliberately re-enables automation.
+No exact-operation Stop button is added in web operation details. This does
+not remove backend or fixed-hardware local operation-specific stop semantics.
+
 Traceability: `S01.NAV.CONTROL` and the other section buttons correspond to the
 shell navigation (`W00.nav`) and its mobile menu equivalent (`W00.menu`).
 `S01.NAV.STOP` corresponds to the safety action `W00.abort`; placing it in the
-bottom bar is this draft's proposal and must satisfy the accidental-press review
-before implementation.
+bottom bar is approved. Target sizing and separation still require accidental-
+press and accessibility qualification; no pre-confirmation delays STOP.
 
 ### 1.5 Main content — irrigating events
 
@@ -360,7 +375,7 @@ controller's event time.
 | `S01.WX.PRESSURE.HIST` | Pressure range bar | Mini-histogram | Current pressure within cloudy→sunny range, cloud/sun end icons |
 | `S01.WX.LIGHT` | Illuminance item | Item | Illuminance icon, value and range bar |
 | `S01.WX.LIGHT.ICON` | Illuminance icon | Icon | Light glyph (`💡`) |
-| `S01.WX.LIGHT.VALUE` | Illuminance value | Text | Current luminous flux intensity with unit |
+| `S01.WX.LIGHT.VALUE` | Illuminance value | Text | Current illuminance in lux |
 | `S01.WX.LIGHT.HIST` | Illuminance range bar | Mini-histogram | Current illuminance within twilight→full-sun range, night/sun end icons |
 | `S01.WX.HUMIDITY` | Humidity item | Item | Humidity icon, value and range bar |
 | `S01.WX.HUMIDITY.ICON` | Humidity icon | Icon | Moisture glyph (`💧`) |
@@ -378,7 +393,7 @@ controller's event time.
 | `S01.NAV.HISTORY` | history button | Navigation button | Chart icon + `history`; opens the history screen |
 | `S01.NAV.DEBUG` | debug button | Navigation button | Debug icon + `debug`; opens the debug screen |
 | `S01.NAV.STOP` | STOP button | Safety button | Stop icon + `STOP`; dispatches ABORT_ALL and opens abort/suspension status |
-| `S01.NAV.ACTIVE` | Active indicator | State | Marks exactly one current-screen button |
+| `S01.NAV.ACTIVE` | Active indicator | State | One active destination on 02-07, none on home 01 |
 | `S01.EVT` | Irrigating events list | List (main content) | Scrollable recent irrigation events |
 | `S01.EVT.ROW` | Event row | Repeated row | One event; stable identity `S01.EVT.ROW[e-<id>]` |
 | `S01.EVT.ROW.TIME` | Event date/time | Text | When the event occurred (controller time) |
@@ -401,10 +416,10 @@ trigger, behavior and outcome.
 | `S01.HDR.F5` | Non-interference | Any change | Apart from the brand navigation (`S01.HDR.F7`), the bar is read-only and never issues a command or blocks a safety action |
 | `S01.HDR.F6` | System clock display | Screen load + 1 s tick | `S01.HDR.DATETIME` shows the controller's irrigation date/time (never the client clock) and advances every second; stale-marked when no fresh controller time is available |
 | `S01.HDR.F7` | Brand navigation | Click/tap or keyboard activation on `S01.HDR.BRAND` | Returns to the main first screen (screen 01); from the main screen itself it returns to its top/root without side effects |
-| `S01.STS.F1` | On-time display | Screen load + 1 s tick | Shows controller-reported runtime as bare digits with delimiters; stale-marked when no fresh controller time |
+| `S01.STS.F1` | On-time display | Screen load + 1 s tick | Shows WC/CCU boot-scoped monotonic runtime; extrapolate only while its uptime anchor is fresh, independent of civil-clock validity |
 | `S01.STS.F2` | Tank level display | Tank telemetry / ledger update | `S01.STS.TANK` renders fill, percent and liters from one commissioned source; unknown when unsupported |
 | `S01.STS.F3` | Battery charge display | Battery telemetry update | `S01.STS.POWER` renders fill and percent from a real source; unknown when unsupported |
-| `S01.STS.F4` | Power source / time estimate | Power-state change | Shows the external-vs-battery sign and the matching estimate: charging time on external power, working time when discharging |
+| `S01.STS.F4` | Power source / time estimate | Power-state change | Shows supply and qualified PSU state: time-to-full while charging, runtime while discharging, full/idle/unknown otherwise |
 | `S01.STS.F5` | Non-interference | Any change | The panel is read-only and never issues a command |
 | `S01.STS.F6` | Tank days-of-water forecast | Tank / usage-history update | Estimates how many days the available water will last for irrigation from the previous few days' consumption; unknown when level or usage history is insufficient |
 | `S01.WX.F1` | Weather dashboard display | Weather source update | Renders the weather items from the commissioned local weather source; read-only |
@@ -414,7 +429,7 @@ trigger, behavior and outcome.
 | `S01.WX.F5` | Non-interference | Any change | The dashboard is read-only and never issues a command |
 | `S01.WX.F6` | Humidity indication | Humidity update | Shows the humidity value and a range bar with min/max water-drop ends |
 | `S01.WX.F7` | Temperature indication | Temperature update | Shows the temperature value and a thermometer-style range bar |
-| `S01.NAV.F1` | Section navigation | Click/tap or keyboard on a nav button | Switches to the selected screen; exactly one active button |
+| `S01.NAV.F1` | Section navigation | Click/tap or keyboard on a nav button | Switches destination; one active on 02-07, none on home 01 |
 | `S01.NAV.F2` | Active indication | Screen change | Marks the current screen's button; label plus style, not color-only |
 | `S01.NAV.F3` | Offline navigation | Offline + click | Opens cached views (kept visibly stale); no controller command |
 | `S01.NAV.F4` | Non-interference | Any change | Issues no actuator command; it is navigation only |
@@ -484,15 +499,16 @@ System status values (`S01.HDR.SYS.STATE`):
 
 | Value | Meaning | Icon/color hint (reinforcement only) |
 | --- | --- | --- |
-| `OK` | All is OK; no errors at all | `✔` green |
+| `OK` | Required summary evidence is fresh and reports no errors/warnings; not an actuation permission | `✔` green |
 | `WARN` | Warnings present, but the system can operate | `⚠` amber |
 | `ERR` | The system cannot operate | `✖` red |
-| `IRR` | The system is irrigating now | `💧` blue |
-| `UNK` | Status unknown; no connection from the web UI to the system | `❓` gray |
+| `IRR` | Authoritative activity is irrigating with no higher-priority fault hidden | `💧` blue |
+| `UNK` | Required summary evidence is unknown/stale or the browser is disconnected | `❓` gray |
 
 Functionality: `S01.HDR.F3`, `S01.HDR.F4`, `S01.HDR.F5`. The word is
-authoritative; the icon is redundant, not a replacement. `UNK` is derived from
-the connection state and must not present an unknown as a healthy `OK`.
+authoritative; the icon is redundant, not a replacement. Missing/stale summary
+evidence produces `UNK` even while transport is connected. Health, activity
+and readiness remain independently inspectable; `IRR` never hides a fault.
 
 #### 3.3.4 `S01.HDR.DATETIME` — System date and time
 
@@ -522,12 +538,13 @@ clock, nor silently replaced by client time.
 
 | ID | Type | Visual | Source / purpose | States | Functionality | Enabled / failure |
 | --- | --- | --- | --- | --- | --- | --- |
-| `S01.STS.UPTIME` | Text | Days:hours:minutes:seconds as bare digits, `:` delimited | Controller-reported runtime | Live ticking value | Shows how long the system has been on | Stale-marked when no fresh controller time |
+| `S01.STS.UPTIME` | Text | Days:hours:minutes:seconds, `:` delimited | WC/CCU monotonic uptime and boot identity | Fresh anchored tick or frozen/stale | Shows owner uptime, not civil-time difference | Unknown/stale when uptime anchor unavailable/expired |
 
-Functionality: `S01.STS.F1`. Digits are bare with `:` delimiters — days, hours,
-minutes, seconds — with no unit letters. The value ticks each second from
-authoritative controller time and is stale-marked (never client-derived) when no
-fresh time is available.
+Functionality: `S01.STS.F1`. Digits are bare with `:` delimiters: days, hours,
+minutes, seconds, with a programmatic unit description. The value is anchored
+to WC/CCU monotonic uptime and boot identity, not controller civil time. Local
+monotonic extrapolation stops when the anchor expires; missing/stale evidence
+is marked and never replaced by browser wall-clock elapsed time.
 
 #### 3.4.2 `S01.STS.TANK` — Main water tank
 
@@ -538,7 +555,7 @@ fresh time is available.
 
 | ID | Type | Visual | Source / purpose | States | Functionality | Enabled / failure |
 | --- | --- | --- | --- | --- | --- | --- |
-| `S01.STS.TANK.IMAGE` | Graphic | Tank glyph with blue fill proportional to level | Level visualization | Fill 0-100% | Shows level at a glance | Blue fill proportional to percent; unknown renders empty/unknown |
+| `S01.STS.TANK.IMAGE` | Graphic | Tank fill proportional to known level | Level visualization | Known fill 0-100% or explicit unknown | Shows qualified level | Unknown pattern/label distinct from measured empty |
 | `S01.STS.TANK.PERCENT` | Text | `62%` | Commissioned tank level / estimate | 0-100% or unknown | Percentage remaining | Unknown when no tank source; never fabricated |
 | `S01.STS.TANK.LITERS` | Text | `4.2 L` | Volume from capacity / estimate | Non-negative or unknown | Remaining water in liters | Absolute amount shown beside percent; unsupported = unknown |
 | `S01.STS.TANK.FORECAST` | Text | `≈ 3.2 days` | Estimate from the previous few days' irrigation consumption | Positive estimate or unknown | Forecast of how many days the available water lasts | Unknown when level or usage history is insufficient; always labeled as an estimate |
@@ -559,14 +576,15 @@ level and enough usage history exist.
 
 | ID | Type | Visual | Source / purpose | States | Functionality | Enabled / failure |
 | --- | --- | --- | --- | --- | --- | --- |
-| `S01.STS.POWER.IMAGE` | Graphic | Battery glyph with fill proportional to charge | Charge visualization | Fill 0-100% | Shows charge at a glance | Unknown renders empty/unknown |
+| `S01.STS.POWER.IMAGE` | Graphic | Battery fill proportional to qualified charge | Charge visualization | Known fill 0-100% or unknown | Shows qualified charge | Unknown pattern/label distinct from known empty |
 | `S01.STS.POWER.PERCENT` | Text | `78%` | Battery state of charge | 0-100% or unknown | Charge percentage | Not inferred from voltage without a model; unknown otherwise |
 | `S01.STS.POWER.TIME` | Text | `1h to full` (external) / `6h left` (battery) | Estimated charge time or runtime | Duration or unknown | Charge time on external power; working time when discharging | Estimate with basis; unknown when not estimable |
 | `S01.STS.POWER.SOURCE` | Status icon/text | `🔌 external power` / `🔋 on battery` | Power-source sign | External power / battery | Shows whether running on external power or battery | Unknown when source undetermined |
 
-Functionality: `S01.STS.F3`, `S01.STS.F4`. `S01.STS.POWER.SOURCE` selects which
-estimate appears: charging time when on external power, working time when
-discharging. One accumulator is shown; no second battery is invented.
+Functionality: `S01.STS.F3`, `S01.STS.F4`. Supply and qualified PSU operating
+state select the estimate: charging time only while charging, runtime while
+discharging, and full/idle/unknown as applicable. External power alone does not
+prove charging. One accumulator is shown; no second battery is invented.
 
 ### 3.5 Weather Panel Detail
 
@@ -580,7 +598,7 @@ discharging. One accumulator is shown; no second battery is invented.
 | --- | --- | --- | --- | --- | --- | --- |
 | `S01.WX.PRESSURE.ICON` | Icon | Barometer-style glyph (`🌬`) | Identifies the value as pressure | Static glyph | Visual anchor | Always available |
 | `S01.WX.PRESSURE.VALUE` | Text | `1013 hPa` | Local pressure sensor | Value + unit or unknown | Current air pressure | Unknown when unsupported; stale-marked |
-| `S01.WX.PRESSURE.HIST` | Mini-histogram | `☁ ▕████░░░░▏ ☀` | Pressure sensor; cloudy→sunny scale | Marker position | Places current pressure on the range | Cloud/sun end icons; unknown renders empty |
+| `S01.WX.PRESSURE.HIST` | Range bar | `☁ ▕████░░░░▏ ☀` | Pressure sensor and declared scale | Current position, not forecast | Places reading in scale | Unknown pattern/label distinct from minimum |
 
 Functionality: `S01.WX.F2`, `S01.WX.F4`. The bar marker shows the current
 pressure's position between the cloudy (low) and sunny (high) ends; it is a
@@ -596,8 +614,8 @@ are illustrative and must come from the commissioned sensor.
 | ID | Type | Visual | Source / purpose | States | Functionality | Enabled / failure |
 | --- | --- | --- | --- | --- | --- | --- |
 | `S01.WX.LIGHT.ICON` | Icon | Light glyph (`💡`) | Identifies the value as illuminance | Static glyph | Visual anchor | Always available |
-| `S01.WX.LIGHT.VALUE` | Text | `32 000 lx` | Local light sensor | Value + unit or unknown | Current luminous flux intensity | Unknown when unsupported; stale-marked |
-| `S01.WX.LIGHT.HIST` | Mini-histogram | `🌙 ▕██████░░▏ ☀` | Light sensor; twilight→full-sun scale | Marker position | Places current illuminance on the range | Night/sun end icons; unknown renders empty |
+| `S01.WX.LIGHT.VALUE` | Text | `32 000 lx` | Local light sensor | Value + unit or unknown | Current illuminance in lux | Unsupported when absent; unknown/stale according to evidence |
+| `S01.WX.LIGHT.HIST` | Range bar | `🌙 ▕██████░░▏ ☀` | Light sensor and declared scale | Current position | Places illuminance in scale | Unknown pattern/label distinct from minimum |
 
 Functionality: `S01.WX.F3`, `S01.WX.F4`. The bar marker shows the current
 illuminance between twilight (low) and full direct sunlight (high); it is a
@@ -614,7 +632,7 @@ illustrative and must come from the commissioned sensor.
 | --- | --- | --- | --- | --- | --- | --- |
 | `S01.WX.HUMIDITY.ICON` | Icon | Moisture glyph (`💧`) | Identifies the value as humidity | Static glyph | Visual anchor | Always available |
 | `S01.WX.HUMIDITY.VALUE` | Text | `58%` | Local humidity sensor | Value + unit or unknown | Current relative humidity | Unknown when unsupported; stale-marked |
-| `S01.WX.HUMIDITY.HIST` | Mini-histogram | `💧 ▕████░░░░▏ 💧` | Humidity sensor; min→max scale | Marker position | Places current humidity between the min and max ends | Water-drop end icons; unknown renders empty |
+| `S01.WX.HUMIDITY.HIST` | Range bar | `💧 ▕████░░░░▏ 💧` | Ambient relative-humidity source and declared bounds | Current position | Places reading in scale | Unknown pattern/label distinct from measured zero |
 
 Functionality: `S01.WX.F6`, `S01.WX.F4`. The bar marker shows the current
 humidity between the minimum (left drop) and maximum (right drop) ends; it is a
@@ -631,7 +649,7 @@ illustrative and must come from the commissioned sensor.
 | --- | --- | --- | --- | --- | --- | --- |
 | `S01.WX.TEMP.ICON` | Icon | Thermometer glyph (`🌡`) | Identifies the value as temperature | Static glyph | Visual anchor | Always available |
 | `S01.WX.TEMP.VALUE` | Text | `+21.5 °C` | Local temperature sensor | Value + unit or unknown | Current temperature | Unknown when unsupported; stale-marked |
-| `S01.WX.TEMP.HIST` | Mini-histogram | `🌡 ▕█████░░░▏` | Temperature sensor; min→max scale | Marker position | Thermometer-style bar showing the current temperature in range | Unknown renders empty |
+| `S01.WX.TEMP.HIST` | Range bar | `🌡 ▕█████░░░▏` | Temperature sensor and declared scale bounds | Current position | Thermometer-style reading in range | Unknown pattern/label distinct from scale minimum |
 
 Functionality: `S01.WX.F7`, `S01.WX.F4`. The thermometer-style bar shows the
 current temperature within its range; it is a position indicator, not a stored
@@ -669,7 +687,7 @@ the global stop immediately and opens the abort/suspension status.
 
 | ID | Type | Visual | Source / purpose | States | Functionality | Enabled / failure |
 | --- | --- | --- | --- | --- | --- | --- |
-| `S01.EVT.ROW.TIME` | Text | `2026-12-06 05:39:12` | Event record controller time | Timestamp or unknown | When the event occurred | Unknown when no fresh record; stale-marked |
+| `S01.EVT.ROW.TIME` | Text | `2026-12-06 05:39:12` | Recorded event time and validity/basis | Recorded timestamp or unknown | When event occurred | Invalid/unknown-time explicit; live disconnect does not invalidate recorded time |
 | `S01.EVT.ROW.TEXT` | Text | `Irrigation` | Event type label | Text | Describes the event | Unknown label shown as-is |
 | `S01.EVT.ROW.TARGET` | Text | `line 1 V01` | Line index / valve/zone from the record | Target or unknown | Identifies the irrigated line/valve | Unknown when the record lacks it |
 | `S01.EVT.ROW.WATER` | Text | `250 ml` | Metered/recorded water | Value + unit or unknown | Water consumed by the event | Unknown is not zero; never fabricated |
@@ -688,13 +706,46 @@ Event status values (`S01.EVT.ROW.STATUS`):
 | `WARN` | Event completed with warnings | `⚠` amber |
 | `FAILED` | Event failed | `✖` red |
 
-### 3.8 Open Points
+### 3.8 Resolved Decisions And Remaining Dependencies
+
+The following rules resolve the draft ambiguities; the table below records
+remaining service/qualification dependencies, not alternative approved designs.
+
+- Home is 01; Control 02; Status 03; Configuration 04; Logs 05; History 06;
+  Debug 07. Detailed checks belong to Status, firmware updates to Debug,
+  retained operations/usage to Logs and operation filters/exports to History.
+- The header remains informational except the brand. Language/help, detailed
+  connection/fault/readiness information and network/time editing live in the
+  appropriate secondary views, not additional header buttons.
+- A fresh system summary is service-projected from health, activity and scoped
+  readiness. Errors/warnings must not be hidden by IRR. Missing/stale evidence
+  is UNK, with last-known evidence identified separately; OK is not permission
+  to actuate. The browser does not infer a healthy controller from connectivity.
+- On-time is WC/CCU monotonic uptime since the identified boot, not elapsed civil
+  clock time or accumulated uptime of all devices. Extrapolate only while its
+  authoritative anchor is fresh; freeze and mark stale otherwise.
+- External power does not establish charging. Show charge time only with a
+  qualified charging state/model; otherwise show full, idle, unknown or the
+  supported power state. Runtime estimates require a qualified discharge model.
+- Tank forecast requires usable inventory, qualified recent consumption,
+  coverage and an identified averaging window. Zero/insufficient consumption
+  yields unavailable, never infinite reserve. No forecast algorithm is invented.
+- Weather bars show current position in declared scale bounds, not history or
+  reliable weather prediction. Cloud/sun icons are illustrative, not a forecast.
+  Illuminance is measured in lux, not luminous-flux intensity. Ambient relative
+  humidity is distinct from soil moisture. Unknown fill is visually distinct
+  from a known zero; unsupported capability is distinct from unknown data.
+- Event targets use historic stable zone/device/binding identity plus the
+  human-readable path. Water means recorded measured/estimated consumption with
+  basis, never requested dose. Unknown/stopped/aborted outcomes are not forced
+  into OK; preserve typed outcomes and reason in Logs detail. Historical records
+  do not become invalid merely because the live browser disconnects.
 
 | Label | Question | Tentative treatment |
 | --- | --- | --- |
-| 01-OP1 | Are `IRR` (activity) and `OK`/`WARN`/`ERR` (health) mutually exclusive values of one field, or two fields that may coexist? | Treat as one enumerated field with the five given values until the controller state model confirms; do not invent a second field. |
+| 01-OP1 | Service summary projection and priority | Resolved UI rule above: preserve separate underlying health/activity/readiness evidence; IRR never masks a fault; absent fresh evidence is UNK. Service schema and target qualification remain dependencies. |
 | 01-OP2 | Exact thresholds that flip `Connected` → `Warning` (retry count, latency, snapshot age). | Follow the service-published transport quality; do not hard-code in the UI. |
-| 01-OP3 | Exact date/time format and whether seconds are always shown at the narrowest phone width. | Use compact 24-hour `YYYY-MM-DD HH:MM:SS` in this draft; confirm localization/format and narrow-width rules before implementation. |
+| 01-OP3 | Localized time fit qualification | Full controller date/time and offset remain available; compact header presentation may omit seconds/date parts at narrow widths without changing the source or accessible full value. Qualify actual font/layout. |
 | 01-OP4 | Behavior when the brand is activated while already on the main first screen. | Return to the top/root without reload; never discard an unsaved draft without W23 review. |
 | 01-OP5 | Exact on-time delimiter/format and day range (e.g. `D:HH:MM:SS` vs `DD:HH:MM:SS`, or total hours). | Use four groups days:hours:minutes:seconds as bare digits with `:`; confirm locale/rollover rules. |
 | 01-OP6 | Is the tank level measured by a sensor or derived from a configured capacity estimate? | Show percent and liters from the commissioned source; unknown if absent; never fabricate. |
@@ -702,10 +753,10 @@ Event status values (`S01.EVT.ROW.STATUS`):
 | 01-OP8 | Forecast window and method for the tank days-of-water estimate (how many previous days, smoothing, handling of zero-irrigation days). | Show a recent-days average consumption estimate (e.g. last 3-7 days) marked with `≈`; confirm the window and method before implementation. |
 | 01-OP9 | Units and end thresholds for the pressure (cloudy→sunny) and illuminance (twilight→full-sun) range bars. | Use hPa and lx with illustrative thresholds; source actual ranges/units from the commissioned weather sensor; confirm before implementation. |
 | 01-OP10 | Should the mini-histogram show only the current position or a short history of recent samples? | Treat as a current-position range bar in this draft; add history only if later specified. |
-| 01-OP11 | Units and min/max basis for the humidity (min/max drops) and temperature (thermometer) bars: are the ends fixed scale bounds or recent observed extremes? | Use `%` and `°C` with illustrative ends; confirm whether ends are scale bounds or recent min/max before implementation. |
-| 01-OP12 | Final nav labels/abbreviations, icon set, and which button is active on the home screen 01 now that control is screen 02 and status is screen 03. | Screen 01 is a separate home with no matching section button; confirm whether no button is active on it or the brand/control is treated as home, plus label localization. |
-| 01-OP13 | Emergency-stop placement in the bottom bar and accidental-press protection; how it coexists with the top-bar Abort All. | Keep STOP visually distinct and immediate (no confirmation); review accidental-press risk and confirm it maps to the same `ABORT_ALL` as `W00.abort`; never claim a physical stop without evidence. |
-| 01-OP14 | Exact meaning of the third event column ("irrigation line index or valve/flower"): line index, valve/zone identifier, or plant/flower count? | Render as line index + valve/zone for now; confirm the intended field and whether "flower" means plant count or something else. |
+| 01-OP11 | Source scale metadata for ambient humidity/temperature bars | Use declared scale bounds with %RH and degrees Celsius, not implicit recent observed extrema. Exact qualified source bounds remain a service dependency. |
+| 01-OP12 | Navigation presentation qualification | Resolved: home has no active bottom destination; screens 02-07 have one. Final localized labels/icons must fit accessible responsive layouts. |
+| 01-OP13 | Safety target qualification | Resolved: one shared bottom STOP dispatches ABORT_ALL with no confirmation; no second top-bar Abort button. Qualify accidental-press separation without delaying dispatch. |
+| 01-OP14 | Resolved: event target | Historic stable zone/device/binding plus human-readable PC/line/VC path; flower count is separate metadata, not target identity. |
 | 01-OP15 | Event-list ordering, page size, whether rows are clickable to an event detail, and the exact water unit (ml or L). | Newest first, scroll to older; read-only rows in this draft; confirm unit and any row-detail navigation before implementation. |
 
 ## 4. Full Screen Examples

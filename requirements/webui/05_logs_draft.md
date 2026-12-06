@@ -1,4 +1,4 @@
-# 05. Logs Screen — Indices And Detailed Event Log (Draft)
+# 05. Logs Screen — Events, Retained Operations And Usage (Draft)
 
 Status: **draft design, not implementation evidence**. This document is a
 per-screen UI draft that elaborates the product web UI at the control level. It
@@ -20,7 +20,8 @@ The main content has two parts:
    irrigation, valves, tests, and failures;
 2. a scrollable **detailed event log** (`S05.LOG`): the same information as the
    main screen's irrigating-events list (`S01.EVT`) plus event category, source,
-   and detail, newest first and read-only.
+    and detail, newest first and read-only, with links to retained irrigation
+    operation records, their evidence/details and scoped usage summaries.
 
 Traceability: the detailed log refines `S01.EVT` and the recent-log projection
 `W05.log`, and follows the retained-record, coverage and cursor-paging rules of
@@ -63,11 +64,12 @@ exactly **five read-only log summary indices** (`S05.LOG.IDX`) in a fixed order:
 5. **Failures** (`S05.LOG.IDX.FAILURES`) — events with `FAILED` status in the
    loaded scope, with the warning count as secondary text.
 
-The cards summarize the events **currently loaded in the list**, and the scope
-label (`S05.LOG.SCOPE`) states this explicitly. Counts and totals are derived
-from the loaded records; a value that cannot be derived is shown as unknown, not
-zero. If the service later exposes scoped retention counts, the cards may use
-them only with the same explicit scope labeling.
+The cards summarize the **currently loaded scope**, explicitly labeled by
+`S05.LOG.SCOPE`. Event counts use unique event IDs; irrigation run counts and
+usage use canonical operation contributions associated with that scope, never
+the sum of arbitrary event-row water fields. §3.7 defines deduplication and
+partial-known amounts. A separately sourced service summary may cover a larger
+retained query only when its scope, filters and coverage are separately labeled.
 
 The five cards are read-only and issue no command. On a wide phone they fit one
 row; on a narrow phone they wrap into two rows in the same fixed order (the
@@ -112,15 +114,17 @@ five original fields keep their meaning:
 | — (not shown) | `S05.LOG.ROW.SOURCE` | New: manual/automatic/test/system |
 | — (not shown) | `S05.LOG.ROW.DETAIL` | New: step, reason, code, duration |
 
-The list is read-only: it never starts, stops, or acknowledges anything. The
-emergency stop remains on the shared bottom navigation, not in the log.
+The list is read-only: it never starts, stops, or acknowledges anything. Opening
+record details, paging and History links are read-only interactions. Global
+`ABORT_ALL` remains on the shared bottom navigation, not in the log; there is no
+exact-operation Stop or separate Cancel-as-stop in historical details.
 
 ### 1.4 Event vocabulary and detail
 
 The log records detailed operation and diagnostic events, grouped by category:
 
 - **Irrigation** — events for an irrigation run: requested, started, stopped,
-  and completed, with the stop reason (`completed`, `manual stop`, `aborted`,
+  and completed, with the stop reason (`completed`, `operator global stop`, `aborted`,
   `failure`), duration, and requested versus measured water.
 - **Valve** — `Valve opened` and `Valve closed`, with the valve/line/VC target
   and the trigger (`irrigation start`, `irrigation stop`, `test`, `manual`).
@@ -149,16 +153,19 @@ is illustrative, not a naming authority.
 
 ### 1.5 Read-only, states, and data rules
 
-- **Read-only** — the log and its indices never issue commands. Only the shared
-  navigation and the shared emergency stop are interactive.
+- **Read-only** — the log and its indices never issue actuator commands. Record
+  details, paging and History links only read/navigate; global STOP is shared.
 - **Controller time** — every timestamp comes from the event record, never the
   client clock; an invalid or missing controller clock is labeled, and the
   record is not presented as current.
 - **Newest first** — the list is ordered newest first with a stable event
   identity. Server order is authoritative; the UI does not re-sort by field.
 - **Paging** — the list is cursor-paged. `Load older` requests the next page; the
-  UI stops at the end of retention, never duplicates or drops boundary records,
-  and keeps a failed page retryable.
+  UI stops at an exhausted cursor or explicit service bound, never duplicates or
+  drops boundary records, and keeps a failed page retryable. Each page and the
+  loaded window are bounded by service/browser budgets; no unbounded accumulation.
+  Source/generation changes or eviction require an explicit restart, not mixed
+  pages. Exhaustion means the end of this retained query, not complete history.
 - **Stale/offline** — the last known rows remain visible with an explicit stale
   marker; `Load older` is disabled, and stale values are never presented as
   current.
@@ -167,10 +174,10 @@ is illustrative, not a naming authority.
 - **New events while reading** — arriving events do not move the reader's
   position; a `new events` marker appears at the top and reveals them when
   activated.
-- **No filters, search, or export in this draft** — this screen shows the event
-  list itself. Filtering and export are part of the retained-history contract
-  (`W16.filters`, `W16.export`); whether the logs screen gains filters is an open
-  point.
+- **Operation filters/export** — open the separate History Operations context
+  (`06_history_draft.md` §1.10) for approved retained-operation filters and CSV/JSON
+  export. It queries the same retained dataset and preserves available operation
+  identity/scope. Arbitrary event search/filtering is not newly promised here.
 
 ## 2. View Draft
 
@@ -193,39 +200,43 @@ pinned above the scrollable event list; the bottom navigation is active on
 +-----------------------------------------------------------------------------+
 |  Scope: loaded events · coverage 2026-12-06 05:12 → 05:41                   |
 +-----------------------------------------------------------------------------+
-|  05:39:12  ✔ OK   Irrigation started                                        |
-|  Irrigation · Automatic · line 1 V01 · 250 ml                               |
-|  detail: schedule "daily 05:30" · step 1/4                                  |
-+-----------------------------------------------------------------------------+
-|  05:39:40  ✔ OK   Valve opened                                              |
-|  Valve · Automatic · line 1 V01 · —                                         |
-|  detail: main valve · trigger irrigation start                              |
-+-----------------------------------------------------------------------------+
-|  05:40:05  ⚠ WARN Test step                                                  |
-|  Test · Test · line 1 V01 · —                                               |
-|  detail: step 2/5 "pressure hold" · 0.8 bar, expected ≥ 1.0 bar             |
-+-----------------------------------------------------------------------------+
-|  05:40:31  ✖ FAILED Test step failed                                        |
-|  Test · Test · line 1 V01 · —                                               |
-|  detail: step 2/5 "pressure hold" · code E-204                              |
-+-----------------------------------------------------------------------------+
-|  05:41:02  ✔ OK   Irrigation stopped                                        |
-|  Irrigation · Manual · line 1 V01 · 248 ml                                  |
-|  detail: reason manual stop · duration 00:01:22                             |
-+-----------------------------------------------------------------------------+
 |  05:41:05  ✖ FAILED Failure raised                                          |
 |  Failure · System · VC-A · —                                                |
 |  detail: code E-311 · valve feedback missing · latched                      |
 +-----------------------------------------------------------------------------+
-|  [ 📄 Load older events ]                                                    |
+|  05:41:02  ✔ OK   Irrigation stopped                                        |
+|  Irrigation · Automatic · line 1 V01 · 248 ml measured                       |
+|  detail: operator global STOP · duration 00:01:22 · operation 812           |
++-----------------------------------------------------------------------------+
+|  05:40:31  ✖ FAILED Test step failed                                        |
+|  Test · Test · line 2 V02 · —                                               |
+|  detail: check-41 step 2/5 · code E-204                                     |
++-----------------------------------------------------------------------------+
+|  05:40:05  ⚠ WARN Test step                                                 |
+|  Test · Test · line 2 V02 · —                                               |
+|  detail: check-41 step 2/5 · recorded pressure warning                      |
++-----------------------------------------------------------------------------+
+|  05:39:40  ✔ OK   Valve opened                                              |
+|  Valve · Automatic · line 1 V01 · —                                         |
+|  detail: reported feedback · operation 812                                  |
++-----------------------------------------------------------------------------+
+|  05:39:12  ✔ OK   Irrigation started                                        |
+|  Irrigation · Automatic · line 1 V01 · measured —                            |
+|  detail: requested 250 ml · operation 812                                    |
++-----------------------------------------------------------------------------+
+|  [ 📄 Load older events ]   [Retained records / usage] [History Operations] |
 +-----------------------------------------------------------------------------+
 | 🎛control | 🟢status | ⚙cfg | [📄logs] | 📈history | 🐞debug | 🛑STOP      |
 +-----------------------------------------------------------------------------+
 ```
 
-The example shows the richer fields: a start, a valve open, test steps with
-readings, a failed test step, a manual stop, and a failure. The cards summarize
-only the loaded rows; the scope line says so. Values are illustrative.
+The example is newest-first within the authoritative service order. Irrigation
+and check events can represent different completed jobs whose records arrived
+at the displayed controller times; the example does not authorize concurrent
+exclusive checks and irrigation. Event timestamps are record times, not proof
+of simultaneous actuation. Requested water is never shown as measured water.
+The cards use the loaded event scope plus deduplicated operation contributions;
+the 128-row scope exceeds this visible excerpt. Values are illustrative.
 
 ### 2.2 Index card anatomy
 
@@ -276,14 +287,14 @@ the icon.
 - **Loading older** — a loading indicator (`S05.LOG.LOADING`) appears at the
   bottom while the next cursor page is fetched; existing rows stay in place.
 - **Loaded end** — when the cursor is exhausted, the end marker
-  (`S05.LOG.END`) reads that the start of the retained log was reached, with the
-  coverage/retention note.
+  (`S05.LOG.END`) reads `End of this retained query`, with source, bounds and
+  coverage/retention note; it never claims complete history.
 - **Page error** — a failed page shows an inline error (`S05.LOG.ERROR`) with
   `Retry`; already loaded rows are kept, and the UI never claims the load
   completed.
 - **Empty log** — the empty state (`S05.LOG.EMPTY`) distinguishes "no events
-  recorded" from "the query failed"; a failed query is not shown as an empty
-  log.
+  in this successful retained query" from "the query failed"; a failed query is
+  not shown as an empty log or a claim that no events ever occurred.
 - **Stale/offline** — a stale banner (`S05.LOG.STALE`) marks the last known
   rows; `Load older` and any refresh are disabled, and the shared top bar shows
   the connection/system state.
@@ -304,7 +315,7 @@ the icon.
 | `S05.LOG.IDX.EVENTS.SECONDARY` | Events range | Text | Covered time range |
 | `S05.LOG.IDX.IRRIGATION` | Irrigation card | Card | Loaded irrigation runs and water |
 | `S05.LOG.IDX.IRRIGATION.VALUE` | Irrigation runs | Text | Number of irrigation runs |
-| `S05.LOG.IDX.IRRIGATION.WATER` | Irrigation water | Text | Sum of measured water in the loaded scope |
+| `S05.LOG.IDX.IRRIGATION.WATER` | Irrigation water | Text | Canonical measured contributions once per operation, with known/unknown coverage |
 | `S05.LOG.IDX.VALVES` | Valves card | Card | Loaded valve actions |
 | `S05.LOG.IDX.VALVES.VALUE` | Valve actions | Text | Opened plus closed actions |
 | `S05.LOG.IDX.VALVES.SECONDARY` | Valve split | Text | Opened/closed counts |
@@ -328,10 +339,16 @@ the icon.
 | `S05.LOG.EMPTY` | Empty state | Text | No events versus failed query |
 | `S05.LOG.LOADING` | Loading indicator | Indicator | Older page in flight |
 | `S05.LOG.LOAD-OLDER` | Load older | Button | Next cursor page |
-| `S05.LOG.END` | End marker | Text | Start of retained log |
+| `S05.LOG.END` | End marker | Text | End of selected retained query, not complete history |
 | `S05.LOG.ERROR` | Page error | Text/action | Inline failure with retry |
 | `S05.LOG.NEW` | New events marker | Button/marker | Reveals arrived events without jumping |
 | `S05.LOG.STALE` | Stale banner | Banner | Last known rows, disabled paging |
+| `S05.LOG.ROW.OPERATION` | Operation reference | Read-only link | Exact retained identity; absent is not fabricated |
+| `S05.LOG.OPERATIONS` | Retained irrigation records | Region | Bounded recent projection of the retained dataset shared with History |
+| `S05.LOG.OPERATIONS.ROW` | Operation row | Repeated row/link | Stable authority + operation identity; open detail |
+| `S05.LOG.OPERATIONS.DETAIL` | Retained operation detail | Disclosure | Attribution, quantities, outcome, revisions, isolation and coverage |
+| `S05.LOG.USAGE` | Usage summary | Region | Canonical contributions, source, scope, known/unknown counts and coverage |
+| `S05.LOG.HISTORY` | Filter/export operations | Link | History Operations context, same retained dataset |
 
 ### 3.2 Functionality Features
 
@@ -351,15 +368,18 @@ the icon.
 | `S05.LOG.F8` | Unknown handling | Missing record field | Marks unknown values; never fabricates or substitutes zero |
 | `S05.LOG.F9` | New-event marker | Arrival while reading | Shows a new-events marker without moving the reader |
 | `S05.LOG.F10` | Shared-shell reuse | Screen entry | Uses `S01.HDR` and `S01.NAV` unchanged; `S01.NAV.LOGS` becomes active |
+| `S05.LOG.F11` | Retained operation records | Load/open record | Shows bounded retained projection and exact read-only details; no scalar-to-operation fabrication |
+| `S05.LOG.F12` | Canonical usage | Scope/page update | Deduplicates operations and contributions; reports known/unknown amounts and coverage, not event-row sums |
+| `S05.LOG.F13` | History handoff | Filter/export link | Opens Operations on the same retained dataset with supported identity/scope preserved |
 
 ### 3.3 Log Summary Indices Detail
 
 | ID | Visual | Source / purpose | States | Functionality | Enabled / failure |
 | --- | --- | --- | --- | --- | --- |
-| `S05.LOG.IDX.EVENTS` | `Events` · `128 loaded` · `05:12 → 05:41` | Loaded event count and range | Count or unknown | Shows how many events are loaded and over what range | Unknown when the list is empty or not loaded; not lifetime total |
-| `S05.LOG.IDX.IRRIGATION` | `Irrigation` · `9 runs · 1.8 L` | Loaded irrigation runs and measured water | Runs/water or unknown | Summarizes irrigation activity in the loaded scope | Water excludes unknown amounts; unknown shown as `—` |
-| `S05.LOG.IDX.VALVES` | `Valves` · `21 opened · 20 closed` | Loaded valve open/close events | Counts or unknown | Summarizes valve actions in the loaded scope | Unknown when no valve events are loaded; not live valve state |
-| `S05.LOG.IDX.TESTS` | `Tests` · `12 steps · 1 fail` | Loaded test step events and failures | Steps/failures or unknown | Summarizes test activity in the loaded scope | Unknown when no test events are loaded |
+| `S05.LOG.IDX.EVENTS` | `Events` · `128 loaded` · `05:12 → 05:41` | Unique loaded event count and range | Count or unknown | Shows how many events are loaded and over what range | Successful empty scope is known 0; unavailable/failed query is unknown; not lifetime total |
+| `S05.LOG.IDX.IRRIGATION` | `Irrigation` · `9 runs · 1.8 L known` | Unique operations and canonical measured contributions | Complete / partial-known / unknown | Summarizes attributable loaded-scope irrigation | Unknown measurements stay unknown; known subtotal discloses missing count; never sums duplicate event rows |
+| `S05.LOG.IDX.VALVES` | `Valves` · `21 opened · 20 closed` | Unique loaded valve action events | Counts or unknown | Summarizes valve actions in the loaded scope | Known 0 for successful scope without valve events; unavailable is unknown; not live valve state |
+| `S05.LOG.IDX.TESTS` | `Tests` · `12 steps · 1 fail` | Unique check-run/step identities and recorded results | Steps/failures or unknown | Summarizes check activity without counting progress/result duplicates as extra steps | Known 0 for successful scope without steps; unavailable is unknown |
 | `S05.LOG.IDX.FAILURES` | `Failures` · `1 failed · 3 warnings` | Loaded `FAILED`/`WARN` events | Counts or unknown | Summarizes problems in the loaded scope | No zero from a failed query; stale scope labeled |
 
 ### 3.4 Detailed Event Log Detail
@@ -384,7 +404,7 @@ codes, and recorded fields.
 | --- | --- | --- | --- |
 | Irrigation | `Irrigation requested` | Automatic, Manual | Trigger, target, requested volume |
 | Irrigation | `Irrigation started` | Automatic, Manual | Target, mode, schedule/trigger |
-| Irrigation | `Irrigation stopped` | Manual, System, Failure | Reason, duration, measured water |
+| Irrigation | `Irrigation stopped` | Manual, System | Reason (including failure), duration, measured water |
 | Irrigation | `Irrigation completed` | Automatic, Manual | Duration, requested versus measured |
 | Valve | `Valve opened` | Automatic, Manual, Test | Valve, target, trigger |
 | Valve | `Valve closed` | Automatic, Manual, Test | Valve, target, reason |
@@ -402,17 +422,68 @@ codes, and recorded fields.
 | Label | Question | Tentative treatment |
 | --- | --- | --- |
 | 05-OP1 | Are the five indices the intended set and wording (events, irrigation, valves, tests, failures)? | Use exactly these five read-only cards until the user confirms or replaces them. |
-| 05-OP2 | Do the indices summarize the loaded window, a fixed period (for example today), or service-provided retained counts? | Summarize the loaded rows and label the scope explicitly; switch to scoped counts only if the service provides them. |
+| 05-OP2 | Do the indices summarize the loaded window, a fixed period, or service counts? | Resolved accounting: loaded scope, unique event/operation/step/action identities and canonical contributions per §3.7. Separately sourced larger-query summaries require distinct scope/coverage labels. |
 | 05-OP3 | How should five cards lay out at the narrowest phone width? | Use one row when width permits, otherwise two rows (3 + 2) in the fixed order; confirm with the rendered layout. |
 | 05-OP4 | What are the exact event names, categories, sources, codes, and recorded fields? | Treat the catalog as illustrative; map the real controller/service vocabulary before implementation. |
-| 05-OP5 | What are the retention window, page size, cursor semantics, and eviction behavior? | Follow `W16.coverage`/`W16.more`; stop at the retained start and label coverage; never invent a retention promise. |
+| 05-OP5 | Service retention, bounded page size and eviction contract | Follow W16.coverage/more; cursor exhaustion ends the selected query/source scan, not proof of complete history. Declare coverage and gaps; no invented retention promise. |
 | 05-OP6 | Should new events prepend automatically or wait behind a new-events marker? | Keep the reader's position and show a marker; confirm live-update behavior. |
-| 05-OP7 | Does the logs screen need category/status/time filters or search? | No filters in this draft; filtering/export belong to the retained-history contract (`W16`) until specified otherwise. |
-| 05-OP8 | How do log rows link to operation, fault, or test detail (W10/W13/W19)? | This draft is a read-only list with no row action; add reviewed links only when the detail screens are specified. |
+| 05-OP7 | Does the logs screen need category/status/time filters or search? | Approved: retained-operation filtering/export is in History Operations on the same dataset; arbitrary event search remains unspecified. |
+| 05-OP8 | How do log rows link to operation, fault, or test detail (W10/W13/W19)? | Approved: exact operation references open retained read-only details; check records link to Status results. Missing links remain unavailable; no invented record or actuation action. |
 | 05-OP9 | What timestamp format, timezone, and clock-invalid labeling apply? | Use controller time with an explicit timezone; label invalid/stale records; never use the client clock. |
 | 05-OP10 | The numbering map is now 01 main, 02 control, 03 status, 04 configuration, 05 logs; confirm it. | Keep `05`; the earlier missing-`03` gap is resolved by the control (02) and status (03) drafts. |
 | 05-OP11 | Are valve events requested-state or reported-state (command echo versus actual movement)? | Keep the event's own wording/reading; do not present a command echo as verified movement. |
-| 05-OP12 | Does the logs screen overlap the History screen, and which one owns export? | Logs shows the event list; History is the parameter graph/current-values view; export/usage is not defined in these drafts. |
+| 05-OP12 | Does the logs screen overlap the History screen, and which one owns export? | Resolved by approval: Logs shows events, retained irrigation records/details and scoped usage; History keeps telemetry and adds separate Operations filters plus atomic CSV/JSON operation export. Both query the same retained operation dataset. |
+
+### 3.7 Retained Operation Records And Usage
+
+`S05.LOG.OPERATIONS` is a clearly labeled retained-irrigation-record projection
+inside Logs, alongside events, not a second independent history store. Query
+the same authoritative retained dataset as History Operations; disclose selected
+source (owner recent projection, hot/SD or supported legacy channel), available
+range, generation/high-water, truncation, eviction/gaps and actual retention.
+Do not silently union incompatible sources or claim a recent ring is full history.
+An event reference lacking a retained operation returns explicit unavailable or
+verified absence, not a fabricated complete operation from scalar/event rows.
+
+Each operation/detail preserves exact authority and operation/request identities,
+record type, trigger/actor, historic device/path/zone binding, configuration and
+calibration revisions, requested versus common-meter measured versus estimated
+and uncertain destination amounts, units, start/end time basis and validity,
+duration, terminal outcome/reason and stop/isolation evidence. Separate original
+trigger from the actor/reason of a later global stop. An ACK is not physical
+movement/delivery proof; a shared inlet meter is not exact per-plant delivery.
+Recorded rejection (integer 0..12), isolation quality (integer 0..3), and effective
+revision (canonical uint32 decimal string) retain their strict typed meanings.
+Missing/invalid evidence never defaults to a healthy label. No/electrical/
+hydraulic/mechanical evidence are distinct; a historic result is no live safety
+or recovery permission. Stable device identities survive address reuse/retirement.
+
+Events have stable event IDs; operations have authority-scoped operation IDs;
+check steps and valve actions use their authoritative stable step/action IDs.
+Deduplicate repeated rows/pages by those identities and consistent revision,
+not timestamp, label or target address. Progress/start/stop/completion events can
+all repeat one operation's cumulative water: they contribute only once. Usage
+must come from the service's canonical contribution/settlement model (or an
+equivalent qualified scoped summary), including partial/retry/coast water once.
+Do not invent an allocation, sum cumulative snapshots, add requested volume to
+measured water or use both a parent total and child contributions. If that model
+or required attribution is unavailable, the corresponding summary is unavailable.
+
+`S05.LOG.USAGE` states query/filter/time bounds and timezone, source/schema,
+coverage and gaps, units/meter scope, contribution basis and included/excluded
+categories (irrigation versus maintenance/tests). Totals/count/min/max/mean are
+shown only where the service supports their exact basis; they are not lifetime
+counters. Keep requested, measured and estimated/uncertain summaries separate.
+A partial-known measured subtotal says e.g. `248 ml known; 1 measured operation,
+1 unknown measurement; 2 operations in loaded scope`, not `248 ml total`.
+Show unknown-time inclusion/exclusion, missing-record counts and coverage status.
+Successful empty queries give known count 0; a measured 0 stays 0; no valid
+measurements gives unknown volume and undefined min/max/mean, not zero. Failed,
+unloaded or unavailable queries are not known-zero empty results.
+
+The History link opens operation filters/export, preserving supported scope and
+exact identity, not switching to a telemetry export. Retained details are strictly
+read-only, and the only web stop remains shared global `ABORT_ALL`.
 
 ## 4. Full Screen Examples
 
@@ -431,17 +502,17 @@ codes, and recorded fields.
 +-----------------------------------------------------------------------------+
 |  Scope: loaded events · coverage 2026-12-06 05:12 → 05:41                   |
 +-----------------------------------------------------------------------------+
-|  05:39:12  ✔ OK   Irrigation started                                        |
-|  Irrigation · Automatic · line 1 V01 · 250 ml                               |
-|  detail: schedule "daily 05:30" · step 1/4                                  |
+|  05:41:02  ✔ OK   Irrigation stopped                                        |
+|  Irrigation · Automatic · line 1 V01 · 248 ml measured                       |
+|  detail: operator global STOP · operation 812                                |
 +-----------------------------------------------------------------------------+
 |  05:40:31  ✖ FAILED Test step failed                                        |
 |  Test · Test · line 1 V01 · —                                               |
 |  detail: step 2/5 "pressure hold" · code E-204                              |
 +-----------------------------------------------------------------------------+
-|  05:41:02  ✔ OK   Irrigation stopped                                        |
-|  Irrigation · Manual · line 1 V01 · 248 ml                                  |
-|  detail: reason manual stop · duration 00:01:22                             |
+|  05:39:12  ✔ OK   Irrigation started                                        |
+|  Irrigation · Automatic · line 1 V01 · measured —                            |
+|  detail: requested 250 ml · operation 812                                    |
 +-----------------------------------------------------------------------------+
 |  [ 📄 Load older events ]                                                    |
 +-----------------------------------------------------------------------------+
@@ -464,7 +535,7 @@ codes, and recorded fields.
 +-----------------------------------------------------------------------------+
 |  Scope: loaded events · coverage 2026-12-06 04:38 → 05:42                   |
 +-----------------------------------------------------------------------------+
-|  ... older rows above ...                                                    |
+|  ... newer loaded rows above ...                                             |
 +-----------------------------------------------------------------------------+
 |  04:40:18  ✔ OK   Valve closed                                              |
 |  Valve · Automatic · line 2 V02 · —                                         |
@@ -491,16 +562,33 @@ codes, and recorded fields.
 +-----------------------------------------------------------------------------+
 |  ⚠ Stale — last known events; paging disabled                               |
 +-----------------------------------------------------------------------------+
-|  05:39:12  ✔ OK   Irrigation started                                        |
-|  Irrigation · Automatic · line 1 V01 · 250 ml                               |
-|  detail: schedule "daily 05:30" · step 1/4                                  |
-+-----------------------------------------------------------------------------+
 |  05:39:40  ✔ OK   Valve opened                                              |
 |  Valve · Automatic · line 1 V01 · —                                         |
-|  detail: main valve · trigger irrigation start                              |
+|  detail: reported feedback · operation 812                                  |
++-----------------------------------------------------------------------------+
+|  05:39:12  ✔ OK   Irrigation started                                        |
+|  Irrigation · Automatic · line 1 V01 · measured —                            |
+|  detail: requested 250 ml · operation 812                                    |
 +-----------------------------------------------------------------------------+
 |  [ 📄 Load older events ]  (disabled)                                        |
 +-----------------------------------------------------------------------------+
 | 🎛control | 🟢status | ⚙cfg | [📄logs] | 📈history | 🐞debug | 🛑STOP      |
 +-----------------------------------------------------------------------------+
 ```
+
+### 4.4 Retained operation details and partial-known usage
+
+```text
+Logs: Events | Retained irrigation records and usage
+Source: owner recent projection; bounded retained query, not complete history
+Operation 812 / exact authority: Automatic, historic binding line 1 V01
+Requested 250 ml | common-meter measured 248 ml | destination amount unknown
+Outcome: stopped | actor: operator global STOP | isolation: electrical only
+[Open recorded details] [History Operations: filters / CSV / JSON]
+Loaded scope: 2 distinct operations; measured subtotal 248 ml known
+1 known measurement, 1 unknown; maintenance/test water excluded explicitly
+Recorded measured zero remains 0; unavailable measurement remains unknown
+```
+
+This example's two-operation scope is separate from the 128-event examples.
+Repeated start/stop/completion rows for operation 812 do not multiply its usage.

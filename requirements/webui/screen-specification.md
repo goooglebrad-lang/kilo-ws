@@ -3,7 +3,10 @@
 Status: **planned design, not implementation evidence**. Normative ownership:
 UI-F-014 through UI-F-025 and UI-T-006 through UI-T-010. Existing IDs UI-F-001
 through UI-F-013 and UI-T-001 through UI-T-005 remain stable historical requirements.
-All sketches are ASCII schematics, not pixel-perfect artwork. Example identities,
+The seven screen drafts and approved reconciliation below define the current
+general Web UI requirements. Historical IDs remain traceability anchors, not
+navigation numbers or evidence that the revised UI has been implemented.
+All sketches are schematics, not pixel-perfect artwork. Example identities,
 values and dates are illustrative, never defaults or fabricated live readings.
 
 ## 1. Scope And Source Reconciliation
@@ -26,6 +29,64 @@ controls. A host build shall visibly identify simulated observations and shall n
 prove physical operation merely because the host model changed.
 
 ### Source Coverage
+
+Current general screen requirements: `01_main_draft.md`, `02_control_draft.md`,
+`03_status_draft.md`, `04_cfg_draft.md`, `05_logs_draft.md`,
+`06_history_draft.md` and `07_debug_draft.md`. The approved decisions dated
+2026-12-06 supersede older presentation/placement and Web UI stop choices, not
+controller hard limits, qualified capabilities, evidence or protected history.
+
+| Screen / navigation | Owned content / interaction contracts |
+| --- | --- |
+| 01 Home, brand link | Shared header, three status indices, local weather, recent irrigation events; W00/W05 |
+| 02 Control | Read-only topology with fixed configured-dose IRG review/progress; W03/W09/W10/W23 |
+| 03 Status | Three indices, component evidence and detailed system checks; W17/W19 |
+| 04 Configuration | Common Configuration including first-time setup/network/time, tree/mappings, enablement, complete policy/schedule/moisture editors, calibration, maintenance, backup/reset and reviewed re-arm; W01-W08/W11/W14-W15/W21-W23 |
+| 05 Logs | Event list, retained irrigation-operation records/details and qualified usage summaries; W10/W16 |
+| 06 History | Telemetry graph/current values/chart data and downloads; separate operation-record filters and CSV/JSON export; W16/W18 |
+| 07 Debug | Advanced diagnostics/faults/retained-ID lookup and firmware staging/activation; W12-W13/W17/W20 |
+
+Home has no active bottom destination. Screens 02-07 have exactly one. The
+bottom order is Control, Status, Configuration, Logs, History, Debug, STOP.
+STOP is not navigation. Existing W00-W23 identify reusable workflows hosted by
+these screens, never 24 independent top-level screens. No legacy feature is
+removed merely because its old section is no longer a top-level destination.
+
+### Approved Behavioral Reconciliation
+
+- Global shared STOP dispatches `ABORT_ALL` immediately, clears owned queued
+  delivery work and latches automatic watering suspended. It is the only Web UI
+  stop action. No operation-specific Stop buttons or second Abort button appear
+  in web details, progress sheets, checks or maintenance. Exact-ID backend and
+  fixed-hardware local STOP contracts remain intact. Queued-only cancellation
+  and upload-staging cancellation are separate scoped operations, never stop
+  fallbacks or permission to interrupt active delivery.
+- IRG requests one configured bounded manual dose, independent of automatic
+  time/moisture mode. No manual amount editor and no implicit moisture campaign
+  are offered. The service supplies basis, total, maximum runtime, policy/binding
+  revision and gates; missing policy inhibits Start, not an invented dose.
+- Line OFF makes every connected VC effectively OFF. Preserve each child's
+  configured enable flag separately; show inherited OFF. OFF rejects new work
+  and requests stop/cancellation of affected active/queued work, subject to
+  controller readback. ON is not a manual start, fault clearance or re-arm;
+  automatic eligibility resumes only under an already armed effective policy.
+- Preserve stable commissioned zones and grouped-outlet bindings. Show four
+  hydraulic lines per actual PC, consistent flower-fed/VC-fed/empty ownership,
+  and unassigned/conflicting mappings. Grouped outlets do not gain independent
+  IRG actions; one reviewed stable target prevents duplicate/group-split starts.
+  Multiple-PC execution remains capability-gated, not promised by inventory.
+- Configuration includes anchored every-N-days, monthly with explicit month-end
+  clamp, multiple unique start times, server preview, no catch-up and bounded
+  own-sensor moisture campaigns. Setup remains disarmed through qualification.
+- Detailed checks on Status require reviewed scope, physical-effects consent,
+  bounded water/runtime, exclusive admission and observed results. Discovery
+  during Configuration Scan is distinct from any authorized hydraulic phase.
+- Logs records/usage and History operation filters/exports share one typed
+  retained-record source, historic binding, filter semantics and coverage. They
+  are distinct from telemetry and from a sum of arbitrary loaded event rows.
+
+The hardware/API dependencies in the decision table remain qualification gates;
+tentative alternatives contradicted by these approved rules are superseded.
 
 | Source read in full | Coverage and disposition |
 | --- | --- |
@@ -55,7 +116,7 @@ No tentative candidate below is user approval or an instruction to add hardware.
 | UI-D04 | Sources/UI/API show VC pressure but fixed VC hardware may not provide it. | Capability-gated unsupported; no added sensor. Show PC pressure or explicitly identified inferred pressure only if service supplies it; never label inference VC measurement. |
 | UI-D05 | Source RDY depends on WiFi; local-autonomy requirement separates connectivity from watering readiness. | Show WiFi separately. Candidate RDY interpretation follows authoritative safety readiness, with exact PSU LED codes to confirm with controller owner. Existing source meanings listed in section 7. |
 | UI-D06 | Seven keys have no specified emergency shortcut. | Candidate Fn immediately issues ABORT_ALL from any view, Cancel is navigation only. Requires user approval and accidental-press/hardware review; do not implement silently. No additional switch or safety-rated E-stop claim. |
-| UI-D07 | Numeric freshness/refresh, key timing, LED cadence and local idle behavior unspecified. | Candidates: active observation displayed within 1 s of service publication; transport stale after 3 s without expected refresh; debouncing 30 ms, first repeat 500 ms then 150 ms; no hold needed for stop. Final source-specific thresholds must follow bus/power budgets and qualification. |
+| UI-D07 | Numeric freshness/refresh, key timing, LED cadence and local idle behavior | Preserve UI-T-008's six-monotonic-second snapshot expiry, independent of source quality/age. Other candidates: observation display within 1 s of publication; debounce 30 ms, repeat 500/150 ms. Source timing, hardware and STOP latency remain separately qualified; no hold for stop. |
 | UI-D08 | Preview horizon, form text limits and mobile breakpoints unspecified. | Candidates: next 7 occurrences; names 1-48 Unicode characters, note 256; mobile <768 CSS px, wide layout >=1024. Capacity/schema limits from service always win; confirm numbers before implementation. |
 | UI-D09 | Original day/night windows fixed; monthly/time/DST and missed events have later requirements. | Show effective configured civil-time policy and server preview. Night 22:00-06:00/day 06:00-22:00 are visible source presets, not astronomical sunrise/sunset. Fixed UTC offset baseline; month-end clamp and no catch-up follow WC/SYS requirements, not an invented UI clock. |
 | UI-D10 | Fill/load naming ambiguous between prime and tank refill. | Use explicit labels "Prime lines", "Record tank refill", "Air blow-out"; confirm actual operation semantics and mapping before enabling. No firmware endpoint is invented to resolve the naming. |
@@ -112,6 +173,28 @@ send a proposed v2 field to legacy v1 and imply compare-and-swap support. Read-o
 legacy views may remain available, with mutations disabled when required safe
 semantics are unsupported.
 
+### Typed Vocabulary And Metric Provenance
+
+| Domain | Presentation / meaning | Not equivalent to |
+| --- | --- | --- |
+| Browser transport | Connected / Warning / Disconnected, complete-snapshot age | Device link, source freshness or hydraulic readiness |
+| System summary | OK / WARN / ERR / IRR / UNK; service projects health/activity without masking faults | Permission to start or physical stop evidence |
+| Peripheral health | OK / WRN / FAIL / UNK; declared-child worst-first FAIL > WRN > UNK > OK | Timestamp validity, unsupported capability or link enum |
+| Device link | UNKNOWN / ONLINE / SUSPECT / LOST / RECONCILING | Hydraulic mapping or healthy sensor |
+| Operation lifecycle/outcome | Accepted, queued, starting, running, stopping and typed terminal outcomes | Event severity or inferred physical isolation |
+| Event presentation | OK / WARN / FAILED where supported, plus explicit unknown/unmapped typed outcome | Converting stopped/aborted/expired/incomplete into success/failure blindly |
+| Sensor quality | Valid, invalid, warm-up, stale, unknown and supported source flags | Device-wide health or ambient humidity as soil moisture |
+| Readiness | Scoped gates, armed/suspended authority and reasons | ON flag, AUTO selection or HTTP success |
+
+Metric projections identify device/parameter, boot/service/reset epoch, unit,
+quantity kind, source timestamps, monotonic receive age, quality and schema/
+calibration revision. Cumulative uptime, active time, cycles, diagnostic counters
+and modeled resource percentages are distinct quantities. Percentages require
+qualified denominators/models; not every peripheral has one. Unknown/unsupported
+fills never look like a known zero. WC/CCU boot-scoped uptime is the system
+index; PC/VC uptime belongs to each device. Browser wall-clock changes do not
+advance uptime, freshness, controller budgets or safety permissions.
+
 ## 3. Screen Inventory And Schematics
 
 | Screen | Window / entry point | Requirement |
@@ -121,22 +204,22 @@ semantics are unsupported.
 | W02 | WiFi and time provisioning | UI-F-015 |
 | W03 | Discovered inventory and hydraulic topology | UI-F-015 |
 | W04 | Zone add/edit/retype/replace/reassign review | UI-F-015 |
-| W05 | Dashboard and zone overview | UI-F-001, UI-F-014 |
+| W05 | Home 01 status/weather/events; zone details hosted in Configuration | UI-F-001, UI-F-014, UI-F-026 |
 | W06 | Zone policy and volume editor | UI-F-016 |
 | W07 | Schedule, suspension and effective preview | UI-F-016 |
 | W08 | Soil sensor calibration and moisture campaign | UI-F-017 |
-| W09 | Control and manual run request | UI-F-018 |
+| W09 | Control 02 tree and configured manual-dose review | UI-F-018, UI-F-027 |
 | W10 | Operation detail, queue and stop | UI-F-018 |
 | W11 | Abort/suspension status and deliberate re-enable | UI-F-018 |
 | W12 | Fault inbox | UI-F-019 |
 | W13 | Fault evidence, acknowledgement and recovery | UI-F-019 |
 | W14 | Maintenance and tank inventory | UI-F-020 |
 | W15 | Maintenance progress and safe power-off | UI-F-020 |
-| W16 | History and usage/export | UI-F-021 |
-| W17 | Diagnostics, device and communication detail | UI-F-021 |
-| W18 | Telemetry graph and accessible data table | UI-F-021 |
-| W19 | System checks | UI-F-022 |
-| W20 | Firmware staging/activation/recovery | UI-F-022 |
+| W16 | Logs 05 retained records/usage; History 06 operation filters/export | UI-F-021, UI-F-026 |
+| W17 | Status 03 component health; Debug 07 advanced evidence | UI-F-021 |
+| W18 | History 06 telemetry graph, current values and equivalent chart data | UI-F-021 |
+| W19 | Status 03 detailed system checks | UI-F-022 |
+| W20 | Debug 07 firmware staging/activation/recovery | UI-F-022 |
 | W21 | Controller/VC diagnostic settings | UI-F-023 |
 | W22 | Backup/import/reset | UI-F-023 |
 | W23 | Shared review, conflict, help and failure window | UI-F-014, UI-F-023 |
@@ -144,56 +227,49 @@ semantics are unsupported.
 
 ### W00. Shell And Navigation
 
-Desktop schematic:
+Desktop and mobile use the same persistent `S01.HDR` and bottom `S01.NAV`.
+Only the brand is interactive in the header. Language/help, detailed readiness,
+fault and connection evidence are reachable through secondary views rather
+than header buttons. Host simulation identity stays visibly declared.
 
 ```text
 +-----------------------------------------------------------------------+
-| TIS / WC identity | Local product [SIMULATED if host] | EN/RU | Help    |
-| Browser link: Connected, age 0.4s | Readiness: Inhibited | Faults (2)     |
-| Controller: 2026-11-14 11:30 UTC+03 | time valid | [Abort All]           |
+| TIS | Browser: Connected | System: WARN | controller date/time           |
 +-----------------------------------------------------------------------+
-| Dashboard Control Watering Diagnostics Configuration Maintenance        |
-| History System Checks Updates                                         |
+| Current screen: home / control / status / cfg / logs / history / debug  |
+| Screen content and explicit secondary views                            |
+| Operation identity/phase and stale warnings when applicable             |
 +-----------------------------------------------------------------------+
-| Breadcrumb / screen title                                              |
-| Screen-specific content                                                |
-+-----------------------------------------------------------------------+
-| Active op #812 / zone z-17 / Running / [Details] [Stop #812]              |
+| control | status | cfg | logs | history | debug | STOP                  |
 +-----------------------------------------------------------------------+
 ```
 
-Mobile schematic (menu is a sheet, not a tenth product section):
-
-```text
-+----------------------------------+
-| [Menu] TIS / WC-01  [EN] [Help]   |
-| Link: stale 8s | Inhibited | ! 2  |
-| Time invalid          [Abort All] |
-+----------------------------------+
-| Dashboard                         |
-| One-column cards / labeled rows   |
-| [primary action]                  |
-+----------------------------------+
-| #812 Running [Details] [Stop]     |
-+----------------------------------+
-```
+The header's four clusters retain their order. Narrow layouts may use compact
+localized labels/time with full accessible values and complete time/offset in
+content; do not make a full timestamp and seven labels fit by unreadable text.
+Bottom destinations may wrap in a bounded panel, with STOP pinned and visually
+separated. Never require horizontal page scroll or hide STOP behind overflow.
 
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
-| W00.identity / TIS, WC identity, environment | Text/link | Product identity/capability; brand links Dashboard; host simulation badge persistent | Stable serial and build environment, not hostname alone | R/N; identity mismatch requests reconciliation, blocks writes |
-| W00.link / Browser link | Status button | Transport state, last complete snapshot age; opens connection details W23 | Receiving SSE alone does not validate every sensor | R/N; disconnected/stale separate from controller fault |
-| W00.ready / Readiness | Status link | Authoritative scoped readiness and main inhibit reason -> W12 | No inference from `ok` HTTP alone | R/N; unknown non-green |
-| W00.clock / Controller date, time, offset | Text/link | Controller time/quality/last sync -> W02 | Four-digit year and offset, locale display; no browser-clock substitution | R/N; invalid schedules visibly inhibited |
-| W00.language / EN, RU | Select | Changes labels, retains identities/data/drafts | Supported locales only; safe English fallback | Available offline; expanded text must fit |
-| W00.faults / Faults (count) | Link | Durable unacknowledged/active counts -> W12 | Counts are scoped and timestamped | R/N; no zero from failed fetch |
-| W00.nav / Nine section links | Tabs/links | Section route and breadcrumb; selected route persisted in URL | Known section/target IDs; invalid URL offers Dashboard | N; browser Back/Forward consistent |
-| W00.menu / Menu, close | Sheet buttons | Mobile equivalent of W00.nav; close restores trigger focus | Escape closes; no focus escape while modal | N; contains all nine links |
-| W00.help / Help | Button | W23 contextual glossary/local-access notice | Current context and language | N; no mutation |
+| W00.identity / TIS, WC identity, environment | Text/link | S01.HDR.BRAND returns Home 01; host simulation badge persistent | Stable serial/build context, not hostname alone | R/N; identity mismatch reconciles and blocks writes |
+| W00.link / Browser link | Read-only status | S01.HDR.CONN: Connected / Warning / Disconnected, snapshot age | SSE receipt alone does not validate every source | R; source staleness separate from transport loss |
+| W00.ready / System summary | Read-only status | S01.HDR.SYS: OK / WARN / ERR / IRR / UNK from authoritative health/activity evidence | Errors/warnings not masked by IRR; detailed readiness remains independently scoped | R; absent fresh evidence UNK, never permission to actuate |
+| W00.clock / Controller date and time | Read-only text | S01.HDR.DATETIME, controller anchor/quality | Offset and full date available in content; fresh monotonic interpolation only | R; stale freezes, no browser wall-clock substitution |
+| W00.language / EN, RU | Secondary Configuration selector | Changes labels, retains identities/data/drafts | Supported locales and safe English fallback | Offline local assets; not a header control |
+| W00.faults / Fault evidence | Secondary Status/Debug content | Durable scoped registry -> W12-W13 in Debug | Scoped/timestamped counts, no zero on failed fetch | R/N; no interactive header fault badge |
+| W00.nav / Six destination links | Bottom navigation | S01.NAV; Control02 Status03 Configuration04 Logs05 History06 Debug07 | One active destination, none on Home01; stable URL targets | N; Back/Forward and cached stale views work |
+| W00.menu / Responsive navigation layout | Layout contract | Compact/wrapped equivalent of the same bottom destinations | No extra top-level sections, no hidden STOP | N; accessible labels/focus order preserved |
+| W00.help / Help | Secondary context button | W23 local glossary/access notice in content | Context/language retained | N; no mutation or extra header button |
 | W00.skip / Skip to main content | Keyboard-visible link | Moves focus past persistent navigation to the current page title/main | Valid current main anchor | N; no controller action |
-| W00.abort / Abort All | Safety button | Immediately dispatches ABORT_ALL then opens W11 | No pre-confirmation, scope = owned system delivery | S; unknown dispatch shows local/manual safety guidance |
-| W00.active / Operation strip, Details, Stop | Status/link/safety button | Active operation identity/phase; W10; STOP exact ID | Never retarget stop when queue advances | R/N/S; remains accessible above mobile keyboard/overlays |
+| W00.abort / Shared STOP | Safety button | S01.NAV.STOP immediately dispatches ABORT_ALL then W11 | No pre-confirmation; owned deliveries/queue, automatic suspension latch | S; only web stop action; unknown dispatch gives manual guidance |
+| W00.active / Operation evidence | Content status/detail | Operation identity/phase in relevant content and W10 details, not a second global strip with Stop | Never retarget identity on queue advance | R/N; no exact-operation Stop button in web views |
 
 ### W01. Setup Checklist
+
+Entry: Configuration 04 > Common Configuration > First-time setup. Home may
+show an incomplete-setup notice linking here, without replacing the home route.
+Readiness-gated arm/re-arm is explicit; leaving setup remains disarmed.
 
 ```text
 +-----------------------------------------------------------+
@@ -214,7 +290,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | W01.connect / Configure WiFi, Set time | Links | W02 for provisioning and civil-clock prerequisites | No password login | N; no-WiFi is not hydraulic fault |
 | W01.discover / Discover and map | Link | W03 inventory/topology | Capability supported | N; unsupported shows reason |
 | W01.resources / Configure tank/calibration | Links | W14/W08 appropriate resource | Target explicitly selected | N; incomplete context prompts target picker |
-| W01.checks / Open checks | Link | W19 electronic/hydraulic qualification | No implicit hydraulic start | N |
+| W01.checks / Open checks | Link | W19 electronic/hydraulic qualification in Status 03 | No implicit hydraulic start; preserve setup return context | N |
 | W01.arm / Review and arm | Review/action | W23 lists zones, policy, available water, clock, faults and checks, then explicit arm | Current revision and required gates; unchecked zones not silently armed | A/C; rejected gate links to remedy |
 | W01.leave / Save progress and leave disarmed | Button | Persist supported setup draft/progress; no outputs | Readback of actual saved state | A; not-durable result explained |
 
@@ -263,8 +339,8 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
-| W03.scan / Refresh scan | Action | Request supported discovery; show progress/results with observed identity | Not continuous bus flooding; service busy/capacity rules | A; no auto-binding from discovery; collisions/truncation explicit |
-| W03.tree / WC, PC, outlets, VC, zones | Tree | Discovered device identity, commissioned mappings and hydraulic associations | Electrical RS-485 adjacency is not proof of plumbing; stable zone IDs | R/N; keyboard tree navigation, unknown/offline labels |
+| W03.scan / Scan | Reviewed workflow | Discovery progress/results, followed only by explicitly authorized bounded W19 hydraulic checks hosted in Status | Exact discovered targets, water/runtime bounds and fresh consent before physical effects; no bus flooding | A/C; discovery never auto-binds or proves plumbing; unsupported/incomplete explicit |
+| W03.tree / PC, four lines, VC, zones | Tree | S04 configuration hierarchy and S02 read-only counterpart; flower-fed, VC-fed or empty, never mixed | Stable commissioned zone/binding identity; grouped outlets explicit; adjacency not plumbing proof | R/N; unassigned/unknown/offline/capacity conflicts visible |
 | W03.unassigned / Unassigned devices | Selectable list | Discovered but uncommissioned identities | No fabricated serial entry or unknown binding | R/N; duplicate/colliding serial disables qualification |
 | W03.detail / Selected mapping, capability, limits | Text | Network type, outlets, plant count, supported capacity and qualification | Source max32 total VCs versus sim 30/line not silently combined | R; unsupported multi-PC topology inhibits affected execution |
 | W03.add-edit / Add zone, Edit mapping | Buttons | W04 logical network/mapping editor, not virtual-device creation | Existing real devices/outlets, controller topology rules | N; cannot add nonexistent hardware |
@@ -290,7 +366,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
 | W04.operation / Mapping operation title | Text | Explicit action selected in W03; removal shows read-only impact rather than editor | Exactly one operation per reviewed change | R; capability unsupported explains why |
-| W04.identity / Stable zone ID, name, enabled | Text/input/toggle | Logical zone identity distinct from device serial | ID immutable; name bounded/schema; enabling not same as arming | R/E; remove retains historical identity |
+| W04.identity / Stable zone ID, name, configured/effective enablement | Text/input/toggle | Logical zone identity; parent line OFF forces effective OFF for connected VCs while preserving child flags | ID immutable; ON not manual start, re-arm or latch clear; OFF stops/cancels affected work with readback | R/E/A/C; unknown commit reconciled; history retained |
 | W04.binding / Type, PC, outlets, VC | Selects/multi-select | Commissioned binding to discovered hardware | Pyramid requires valid distribution/count; trunk VC ownership; no double binding/shared unsafe overlap; valid 1-4 outlet grouping as supported | E; stale inventory prevents apply |
 | W04.plants / Plants, split evidence | Number/text | Dose basis independent of number of VCs | Positive integer, checked multiplication; unsupported unequal split not claimed equal | E; missing commissioning evidence blocks qualification |
 | W04.replace / Old/new discovered identity | Read-only/select | Preserve stable zone, retire old device, map actual replacement | New serial role/capability verified; old active work stopped, no ID reuse | E; no arbitrary new virtual serial |
@@ -301,37 +377,48 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 
 ### W05. Dashboard And Zone Cards
 
+Current placement: Home 01. The historical zone-card editor contract is
+retained in Configuration secondary views, not added as extra home controls.
+Home contains three quantitative indices (WC/CCU monotonic uptime, tank,
+one accumulator), local weather (air pressure, illuminance, ambient relative
+humidity, temperature), and recent irrigation events. Weather pressure is not
+hydraulic pressure; current-position bars are not reliable weather forecasts.
+Unknown is distinct from known zero and unsupported. A qualified tank reserve
+forecast declares consumption window/coverage; insufficient/zero history yields
+unavailable. External power alone does not establish charging or time-to-full.
+
 ```text
 +----------------------------------------------------------------+
-| Dashboard | Automatic: suspended [Review] | next occurrence ...  |
-| Uptime 15d | Battery unknown | Tank 4.2 L available +/- quality   |
-| Flow 12 ml/min [measured PC] | Pressure unsupported               |
-| Ambient temp 21 C (VC-A) | Light 400 lux (VC-A) | age/validity    |
-| Zone z-17 Basil / Trunk / PC-01:2 / VC-A / Plants 4               |
-| Policy volume 50 ml/plant = 200 ml total                         |
-| Last 190 ml common meter; destination estimate 185 ml            |
-| Next ... / Skip: suspended | Phase soak / queue 1 [Open] [Run]    |
-| Recent log: time / zone / requested / measured / outcome [More]  |
-| [Configuration] [Extended debug information]                     |
+| Home: uptime D:HH:MM:SS | tank L/%/qualified reserve | battery   |
+| Weather: air pressure hPa | illuminance lx | humidity % | temp C |
+| Each source: identity, age/quality or unsupported/unknown        |
+| Recent irrigation events: time / event / path / water / outcome |
+| Stable historic target; recorded consumption basis, not request |
+| Secondary destination content owns policy/queue/fault details   |
 +----------------------------------------------------------------+
 ```
 
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
-| W05.auto / Automatic state, Review | Status/link | Effective armed/suspended state, reason/expiry -> W11/W07 | Do not infer armed from selected AUTO mode | R/N |
+| W05.auto / Automatic state, Review | Secondary Configuration status/link | Effective armed/suspended state, reason/expiry -> W11/W07 | Do not infer armed from selected AUTO mode or ON | R/N; no extra header control |
 | W05.gauges / Uptime, battery, tank, flow, pressure | Labeled values/gauges | Status/telemetry/tank ledger with source/quality; absolute amount beside percent | Real capability only; battery percent/reserve estimate not inferred from voltage without model | R; unsupported pressure/second battery not duplicated |
 | W05.environment / Temperature, light | Values | Explicit sensor device/location picker if multiple sources | No arbitrary averaging or air humidity as soil moisture | R; age per sensor |
-| W05.zone / Zone identity, path, plants, policy, last/next, phase, queue | Repeated card | Zone projection and effective occurrence preview | Dose basis and requested/metered/estimated values distinct | R; empty inventory offers Setup; skipped/inhibited reason visible |
-| W05.open / Open | Link per zone | W06 with stable zone target; active phase link W10 | Stable target retained across sorting/replacement | N |
-| W05.run / Run | Link per zone | W09 preselects target but does not start | Latest target must be revalidated | N; reason if run unsupported/not ready |
+| W05.zone / Zone identity, path, plants, policy, last/next, phase, queue | Configuration secondary detail | Zone projection/effective preview, not additional home cards | Dose/requested/metered/estimated distinct | R; incomplete setup and inhibit reason explicit |
+| W05.open / Open | Configuration target navigation | W06 stable zone; phase detail W10 | Stable target survives sorting/replacement | N |
+| W05.run / IRG entry | Control target navigation | W09 selected stable target, then explicit configured-dose review | Latest binding/policy revalidated | N; no automatic start by navigation |
 | W05.log / Recent log, More | Table/link | Retained recent operations/events -> W16, row -> W10 | Clock-invalid records labeled; no fabricated demo entries | R/N; empty versus failed query distinct |
-| W05.config-debug / Configuration, Extended debug information | Links | W03 / W17; optional debug summary expands read-only | Expansion distinct from navigation | N; debug is not simulator access |
+| W05.config-debug / Configuration, Debug | Shared bottom destinations | W03 in Configuration04 / W17 in Debug07 | Preserve context; no duplicate home actuator controls | N; debug not simulator access |
 
 ### W06. Zone Policy And Dose
 
+Hosted by Configuration 04, selected flower-fed line or VC Settings; this is
+automatic-policy editing, not the fixed-dose IRG review. A separate configured
+manual-dose policy defines supported dose basis/total and hard maximum runtime.
+Editing it is revision-safe, never a manual start or automatic moisture campaign.
+
 ```text
 +------------------------------------------------------------+
-| Watering > [Zone Basil z-17 v] Revision 12, effective          |
+| Configuration > Policy [Zone Basil z-17] Revision12 effective |
 | [Off] [Scheduled volume] [Moisture campaign] [Help]           |
 | Dose basis [Per plant v] Dose [50] ml Plants [4]              |
 | Computed requested total 200 ml / uncertainty ...            |
@@ -417,28 +504,28 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 
 ```text
 +---------------------------------------------------------------+
-| Control | Authority WC / mode AUTO [Change mode...]             |
-| Manual run target [Basil z-17 / PC-01:2 / VC-A v]                |
-| Requested [200] ml total | Max duration [60] s                  |
-| Remaining tank/budget ... | Gates: ready / reason ...           |
-| [Review and start]                                              |
-| Service diagnostics [collapsed]: Pump auto/main/reserve, valves  |
-| Requested pump OFF | reported OFF | flow unknown                 |
-| [Bounded actuator test...] [Stop selected operation]             |
+| Control tree: PC -> four lines -> direct flowers or VCs         |
+| Flower-fed line / VC: mode, count, effective ON/OFF [IRG]        |
+| Review: stable target z-17 / PC-01:2 / VC-A / binding revision    |
+| Manual policy: configured dose 200 ml | maximum runtime 60 s    |
+| Remaining tank/budget ... | current admission gates ...         |
+| Requests one dose; may start or queue, not change auto policy   |
+| [Cancel] [Start configured dose] -> accepted / queue / result   |
+| Global STOP remains in the shared bottom bar                   |
 +---------------------------------------------------------------+
 ```
 
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
-| W09.authority / Authority, mode, Change mode | Status/review | AUTO/SLAVE/TEST context; clarify which controller owns outputs | Role-specific capability; TEST never disables safety; changing mode disarms/stops per service | R/A/C; unsupported role no option |
-| W09.target / Manual run target | Select | Explicit commissioned stable zone plus hardware path | No default "first VC"; user selection required for generic entry | E; offline/unqualified target visibly unavailable |
-| W09.amount / Requested total, max duration | Number inputs | Bounded manual delivery request | Positive service-bounded quantities; plant basis summary; common ledger/caps | E; no unlimited raw pump run |
-| W09.gates / Tank/budget/readiness | Summary | Current ledger availability and scoped admission reasons | Fresh identity/revision; ordinary manual cannot bypass caps | R; unknown blocks START |
-| W09.start / Review and start | Action | W23 target/dose/path review, request/idempotency identity -> W10 | One logical start on double click, timeout or browser retry | A/C; busy/queue admission explained |
-| W09.service / Service diagnostics expander | Disclosure | Shows requested vs observed actuator evidence and test controls | Advanced mode is not authorization bypass | N/R |
-| W09.pump / Pump selection auto/main/reserve | Select | Supported preference; actual selected/observed pump separate | Only supported pump(s), owned bounded test operation | E/A/C; no unsafe direct simulator write |
-| W09.test / Bounded actuator test | Action | W19 scoped hydraulic/electrical check with maximum duration and effects | Shared arbiter, route/pressure limits, explicit consent | A/C; unavailable if service lacks safe test contract |
-| W09.stop / Stop selected operation | Button | Exact operation STOP -> W10 | Selected existing operation ID, not free-form valve toggle | S; response not physical-stop proof |
+| W09.authority / Authority and automatic mode | Read-only context | Owning controller/mode, with advanced changes hosted in Configuration | Role capability, no safety bypass | R; no mode/actuator editor on Control |
+| W09.target / Flower-bearing target | Tree IRG | Only flower-fed line or VC owning flowers; stable zone/device/binding revision | No IRG on root, VC-fed parent, empty/count row; grouped mapping not independent starts | R/N; inherited OFF and pending work explained |
+| W09.amount / Manual dose, maximum runtime | Read-only outputs | Configured manual policy, independently of automatic mode; service computed basis/total | Positive bounded amount/runtime, checked arithmetic, qualified policy revision | R; missing/unsupported policy blocks Start; no input/default invented |
+| W09.gates / Tank/budget/readiness | Summary | Current ledger and scoped admission reasons | Fresh target/policy/authority; effective enablement and safety caps | R; failed/unknown blocks Start, review explains reason |
+| W09.start / Start configured dose | Reviewed action | W23 fixed-dose review, one request identity -> W10 | No policy mutation or implicit moisture campaign; double-click safe | A/C; accepted/queued != running, uncertain reconciles same intent |
+| W09.service / Service diagnostics | Relocated contract | Advanced evidence in Debug07, not extra Control-tree controls | Read-only evidence distinct from actuation permission | N/R |
+| W09.pump / Pump preference | Relocated Configuration schema | Supported configuration preference with requested/observed states separate | Bounded actual capability and hard limits | E/A/C only where supported, never direct raw pump run |
+| W09.test / Bounded actuator test | Relocated Status03 workflow | W19 reviewed check targets and maximum effects | Explicit consent, arbiter and bounds | A/C; no test control on Control tree |
+| W09.stop / Web stop contract | Shared STOP only | W00.abort ABORT_ALL -> W11 | No exact-operation Stop button in web views | S; backend/local exact-ID semantics unchanged |
 
 ### W10. Operation Detail And Queue
 
@@ -451,7 +538,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | Uncertain volume ... | Subdose 1/3 | Soak ... | reservations ...  |
 | Pump requested ON / reported ON / flow evidence ...             |
 | Valve requested OPEN / closure not verified                     |
-| [Stop operation #812] [Abort All] [View associated fault]         |
+| [View associated fault] | global STOP remains in shared shell   |
 | Queue: #813 target... / reason / expiry [Open] [Cancel #813]      |
 | Timeline / terminal result / isolation evidence                  |
 +----------------------------------------------------------------+
@@ -463,12 +550,16 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | W10.lifecycle / Acceptance, phase, timestamps, remaining limit | Timeline/status | Service phase and monotonic bounded remaining time | Observed timestamp distinct from receipt/acceptance | R; stale phase marked; no fake smooth progress proving flow |
 | W10.volume / Requested, meter, estimate, uncertainty | Values | Ledger/operation evidence, basis and units | Common meter not exact per-plant volume; missing values unknown | R; retained reservation uncertainty explicit |
 | W10.evidence / Pump, valve, electrical/hydraulic state | Matrix | Intent/ACK/reported state/sensor quality/isolation | No mechanical verification without capability/evidence | R; mismatch/unknown links W13 |
-| W10.stop-abort / Stop #ID, Abort All | Buttons | Operation-specific STOP, global ABORT_ALL -> W11 | STOP cancels remaining campaign/subdoses, no automatic resume | S; pending display then observed terminal/isolation |
+| W10.stop-abort / Shared STOP | Shell safety action | ABORT_ALL -> W11, no exact-operation web Stop or duplicate Abort | Cancels owned campaigns/subdoses/queue, automatic suspension latch | S; pending then observed terminal/isolation, never ACK as physical proof |
 | W10.queue / Queue rows, Open, Cancel #ID | List/links/buttons | Pure live FIFO, separate active row/capacity, original deadline/window and observation provenance; no countdown | Explicit queued-only review binds unchecked acknowledgement to exact fresh row/authority/run/boot | R/N/S; stale/hidden/changed row invalidates review; active race refused without STOP fallback; ambiguous commit blocks queued mutations, reads only |
 | W10.fault / Associated fault | Link | W13 exact scope/evidence | Valid reference | N; unavailable record says retention expired |
 | W10.result / Terminal and isolation result | Text/link | End outcome, residual-flow confidence -> W16 evidence | Distinguish stopped command versus verified path safe | R; unknown isolation remains prominent |
 
 ### W11. Abort And Re-enable
+
+Abort status opens immediately after shared STOP; deliberate re-enable is
+hosted in Configuration Common Configuration. Closing this status, setting ON,
+acknowledging a fault, reconnecting or successful firmware update never re-arms.
 
 ```text
 +-------------------------------------------------------------+
@@ -476,7 +567,8 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | Automatic watering SUSPENDED - explicit re-enable required    |
 | Active #812: stopping | Queue cleared: verified / unknown     |
 | Isolation: unverified | Follow manual isolation guidance      |
-| [Retry same Abort All] [Operation detail] [Fault evidence]     |
+| Shared STOP retries same abort intent; [Operation detail]     |
+| [Fault evidence]                                             |
 | Re-enable readiness checklist: time/tank/path/config/faults    |
 | [Review and re-enable automatic watering] [Keep suspended]     |
 +-------------------------------------------------------------+
@@ -486,7 +578,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | --- | --- | --- | --- | --- |
 | W11.abort-state / Requested, accepted, observed, queue, isolation | Status | Global stop and suspension projection | Each item needs own evidence; transport loss does not clear latch | R; unsafe/uncertain never "all safe" |
 | W11.guide / Manual isolation guidance | Text | Fault/path-specific operator instructions | Never claim power removal prevents siphon; no invented hardware | R; lack of browser connectivity points to local controls |
-| W11.retry / Retry same Abort All | Button | Same global stop intent, no ordinary START | Independent of clock/draft/readiness | S; failed delivery remains explicit |
+| W11.retry / Retry same global intent | Shared STOP | Reuses global stop scope/identity, no second web stop button | Independent of clock/draft/readiness | S; failed delivery remains explicit |
 | W11.details / Operation detail, Fault evidence | Links | W10/W13 | Preserve stop context | N |
 | W11.gates / Re-enable checklist | Status list | Authoritative prerequisites and prior affected zones | Acknowledgement alone is insufficient | R; missing gate blocks re-enable |
 | W11.enable / Review and re-enable automatic watering | Action | W23 scope/next-occurrence review, explicit re-arm | Current verified gates/config, no replay of aborted work | A/C; unsupported recovery endpoint cannot be simulated |
@@ -496,7 +588,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 
 ```text
 +---------------------------------------------------------------+
-| Diagnostics > Faults | Active [x] Unacknowledged [x] All [ ]     |
+| Debug > Faults | Active [x] Unacknowledged [x] All [ ]           |
 | Scope [All v] Severity [All v]                                 |
 | Critical | Shared line2 | residual flow | active / unack [Open] |
 | Warning  | VC-A sensor  | stale reading | active / ack   [Open] |
@@ -540,6 +632,12 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 
 ### W14. Tank And Maintenance Setup
 
+Hosted by Configuration04 Common Configuration/maintenance. Water flushing is
+a distinct supported procedure from priming and from air blow-out; labels do
+not invent equivalent endpoints. Review exact paths, maximum water/runtime,
+physical preparation and accounting before any hydraulic effect. Unsupported
+flushing stays unavailable with a reason. Air runtime is never irrigation water.
+
 ```text
 +---------------------------------------------------------------+
 | Maintenance | Tank capacity 5 L | usable reserve ...           |
@@ -557,7 +655,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | --- | --- | --- | --- | --- |
 | W14.tank / Capacity, reserve, inventory, available, reserved, uncertainty | Values | One authoritative tank ledger and measurement basis | Exact volume units; estimated vs measured; not lifetime consumption | R; unknown inventory not full on reboot |
 | W14.reconcile / Last reconcile and source | Text/link | Confirmed refill/reconcile record | Date validity, entered versus sensor-measured labeled | R/N |
-| W14.choose / Prime lines, Air blow-out, Record tank refill | Action selectors | Choose exclusive workflow with UI-D10 naming caveat | Capability/actual plumbing support; no pump command yet | E; busy reason/current owner shown |
+| W14.choose / Prime lines, Water flushing, Air blow-out, Record tank refill | Action selectors | Choose distinct exclusive supported workflow; no name-to-endpoint guess | Capability/actual plumbing, bounds and stop contract; no pump command yet | E; unsupported/busy reason/current owner visible |
 | W14.target-limits / Paths, water volume, air runtime | Selects/numbers | Explicit scope and bounds of chosen operation | Compatible units; water budget for prime; air not water dose | E; service enforces maximums |
 | W14.setup / Inlet, filter, hose/drain/air checklist | Checkboxes | Operator physical preparation acknowledgement | Required applicable checklist items, not preselected | E; not evidence that hardware sensed preparation |
 | W14.refill / Added amount versus measured inventory, value | Radio/number | Explicit reconciliation basis | Positive added amount or valid measured current inventory; capacity/uncertainty checked | E; never reset lifetime use |
@@ -574,7 +672,7 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | Pump off evidence ... | residual flow ... | state commit ...    |
 | Ready for power-off: NOT VERIFIED / reason ...                 |
 | External PC supply remains operator responsibility             |
-| [Stop maintenance] [Abort All] [Retry status] [Fault detail]     |
+| [Retry status] [Fault detail] | shared global STOP available    |
 | If verified: "Safe to remove applicable power" [Return]         |
 +---------------------------------------------------------------+
 ```
@@ -585,39 +683,53 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | W15.amount / Water, air runtime, bounds | Values | Maintenance ledger separate water/air accounting | Correct quantity/unit and remaining bound | R; no air volume counted as irrigation water |
 | W15.evidence / Pump, flow/isolation, commit | Matrix | Actual stop/isolation and durable flush evidence | Independent states; no storage wait before emergency stop | R; failed commit != safe power-off |
 | W15.ready / Ready for power-off and supply scope | Prominent text | Acknowledged handshake and manual actions | External PC source cannot be switched by WC assertion | R; disconnect alone never proves readiness |
-| W15.stop-abort / Stop maintenance, Abort All | Buttons | Cancel owned job and/or global stop intent | Same stop evidence semantics as W10 | S; cancellation remains stopping until verified |
+| W15.stop-abort / Shared STOP | Shell safety action | Global ABORT_ALL covers owned maintenance/delivery effects according to service safety contract | No separate maintenance Stop button; retain observed isolation/persistence distinction | S; cancellation remains stopping until verified |
 | W15.retry-fault / Retry status, Fault detail | Button/link | Read/reconcile existing ID; W13 | Does not restart maintenance or cut power | A/N; unsupported status no invented ready |
 | W15.return / Return | Link | Dashboard with retained operation banner if nonterminal | No effect on ongoing bounded job | N |
 
 ### W16. History, Usage And Export
 
+This retained-record contract spans two approved screens: **Logs 05** owns
+events, retained irrigation-operation records/details and qualified usage;
+**History 06 > Operations** owns operation filters and CSV/JSON export.
+History's Telemetry view remains separate. Switching between Logs records and
+History Operations preserves canonical filter/query scope and return context,
+not an unbounded client copy. No export button is added to the Logs event list.
+
 ```text
 +----------------------------------------------------------------+
-| History [Watering] [Events] [Checks]                             |
-| Range [start] [end] Zone [all] Trigger [all] Outcome [all] [Apply] |
-| Coverage ... -> ... | retention gaps ... | timezone ...          |
-| time | op | zone/old serial | requested | common meter | outcome |
-| ... [Open record]                                               |
-| [Load older]  Summary of filtered retained coverage: total/count |
-| [CSV export] [JSON export] [Telemetry chart]                      |
+| Logs05: [Events] [Retained irrigation records / usage]           |
+| Coverage/source/gaps | time/op/old target/requested/meter/outcome |
+| [Open record] [Load older] [Filters / export -> History]          |
+| Known usage subtotal ... | unknown/excluded contributions ...    |
+| History06 > Operations: range/zone/trigger/outcome [Apply]        |
+| Matched count/coverage [View records in Logs] [CSV] [JSON]        |
 +----------------------------------------------------------------+
 ```
 
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
-| W16.filters / Channel, time range, zone, trigger, outcome, Apply | Filters/button | Query retained records; preserve URL state | Valid ordered range; explicit timezone, invalid-clock inclusion; supported filters only | E/A; failed query retains previous results labeled previous filter |
+| W16.filters / Operation range, zone, trigger, outcome, Apply | History06 Operations filters | Canonical retained-record query shared with Logs, URL/return context retained | Ordered half-open UTC bounds, explicit display offset, supported filters, unknown-time inclusion explicit | E/A; failed query preserves previous evidence labeled prior scope |
 | W16.coverage / Coverage, gaps, retention, timezone | Text | Actual storage range/truncation/snapshot/eviction | No promised 100 days without proven storage; clocks invalid labeled | R; degraded SD/hot ring explicit |
 | W16.rows / Records, Open record | Table/links | Typed operation/event/check records -> W10/W13/W19 detail | Requested/metered/estimated/uncertain volumes and historic bindings retained | R/N; scalar legacy record not fabricated into full operation |
-| W16.more / Load older | Button | Cursor continuation under UI-T-001 | Stop at null/exhausted cursor; eviction explicit restart offer | A; no duplicate/drop at boundaries; failed page retry safe |
-| W16.summary / Usage summary | Values | Filtered retained watering aggregation | Scope/coverage and excluded maintenance water explicit | R; not lifetime total unless separately sourced |
-| W16.export / CSV, JSON export | Download actions | Same filter/coverage snapshot plus units/schema/quality | Bounded streaming/pages; formula-safe CSV, safe filename | A; partial download marked, no silent complete claim |
+| W16.more / Load older | Logs button | Cursor continuation under UI-T-001; bounded loaded-row retention | Query exhaustion != complete lifetime history; source/ring order and clock-invalid tie-breaks explicit | A; no duplicate/drop; eviction offers restart, failed retry safe |
+| W16.summary / Usage summary | Logs values | Canonical retained operation contribution ledger, distinct known run/test IDs | Never count lifecycle events as separate runs or sum repeated cumulative values; unknown amounts excluded with visible incompleteness | R; scope/coverage/excluded maintenance explicit, no lifetime claim |
+| W16.export / Operation CSV, JSON | History06 Operations download | Freeze applied filter, authority/generation/high-water when format selected; validate all pages before offering file | Exact decimal-string wide IDs/amounts, canonical schema/units, formula-safe CSV, safe names | A; conflict/failed/partial assembly discarded, no file; legitimate retained gaps disclosed |
 | W16.chart / Telemetry chart | Link | W18 with current scope/range | Units/sensor compatibility | N |
 
 ### W17. Diagnostics And Device Detail
 
+Status03 owns the normal component inventory and its peripheral health list;
+Debug07 owns advanced evidence, fault/retained-ID inspection and resettable
+diagnostic statistics. Components use OK/WRN/FAIL/UNK with fresh declared-child
+aggregation FAIL > WRN > UNK > OK. Freshness/unsupported capability are separate
+dimensions: disconnect never diagnoses a device failure and last-known values
+are explicitly stale, not current aggregate evidence. No resource percentage
+is invented without source, unit, denominator/model and service/reset epoch.
+
 ```text
 +----------------------------------------------------------------+
-| Diagnostics | [Inventory v] [Device PC-01 v] [Refresh]             |
+| Debug > Advanced evidence [Inventory] [Device PC-01] [Refresh]     |
 | Role / serial / hardware / firmware / reset reason / restart count|
 | Link: RECONCILING | last valid response ... | address ...         |
 | Frames ... CRC ... retries ... timeout ... lease/ACK ...         |
@@ -643,36 +755,54 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 
 ### W18. Telemetry History
 
+History06 offers separate Telemetry and Operations contexts. Within Telemetry,
+the view panel retains Now/History, start/stop display acquisition, range scale,
+series selection and visible-scope download. These affect observation only,
+never irrigation. Graph/Table selects graph versus current-values table; a
+separate equivalent **Chart Data** representation preserves historical buckets
+and gaps. Current Values is not a substitute for historical chart accessibility.
+
 ```text
 +---------------------------------------------------------------+
-| Telemetry | Device [VC-A] Sensor [Soil] Range [...] [Apply]      |
+| History [Telemetry] [Operations]                               |
+| Telemetry [Now / History] [Start/stop display] [Graph / Table]   |
+| Scale ... | selected series ... [Add / remove] [Download]       |
 | Unit relative % | calibration rev... | bucket width...         |
 |  value                                                       |
 |    |  ..__     GAP      __..   (invalid samples not connected)  |
 |    +------------------------ time                             |
-| [Zoom range] [Reset range] [Show table] [Export]                |
+| [Zoom range] [Reset range] [Chart Data]                         |
 | Time/bucket | min | mean | max | valid count | quality/gaps     |
 +---------------------------------------------------------------+
 ```
 
 | ID / label | Type | Source / action / purpose | Validation | Enabled / failure |
 | --- | --- | --- | --- | --- |
-| W18.query / Device, sensor, range, Apply | Selects/date inputs | Typed telemetry series | Compatible units; retained coverage; no fake aggregate across devices | E/A; unsupported series clearly unavailable |
+| W18.query / View, range/scale, series, acquisition | View controls | Now vs retained History, Start/stop display, multiple stable device/parameter series; retained catalog includes offline/retired devices | Exact quantity dimension and canonical unit; conversion declared, percentages/counts not automatically compatible | E/A; no actuation, unsupported series explained |
 | W18.meta / Unit, calibration, bucket, quality | Text | Retention/query metadata | Revision changes marked rather than smoothed into one calibrated curve | R |
 | W18.graph / History graph | Accessible chart | Bucketed min/mean/max and sample counts; visible gaps | No interpolation over invalid/missing readings; scales labeled, no color-only legends | R; empty/no data vs query failure distinct |
 | W18.range / Zoom range, Reset range | Buttons/keyboard controls | Requery visible range; pointer not required | Bounded points/requests; keep query scope | E/A; range unavailable explained |
-| W18.table / Show table, bucket rows | Disclosure/table | Equivalent chart values and gaps | Same query and precision | N/R; always keyboard-readable |
-| W18.export / Export | Action | W16 export with current series/range metadata | Supported typed export and bounded transfer | A; not mislabeled irrigation export |
+| W18.table / Current Values and Chart Data | Distinct table presentations | Current Values shows one latest observation per series; Chart Data mirrors visible historical/recent buckets including min/mean/max/count/quality/gaps | Same historical query/precision for Chart Data, calibration boundaries retained | N/R; keyboard access, current snapshots never presented as historical equivalent |
+| W18.export / Telemetry download | CSV/JSON menu | Format selection freezes visible historical range, Now recent window or current snapshot, series/query revision and known data | Declare buckets vs raw, schema/unit/calibration/source/time/coverage; bounded, formula-safe CSV | A; failed/incomplete transfer not complete file; distinct from atomic W16 operation export |
+
+Rolling ranges use declared durations (for example Day = trailing 24 hours),
+one end anchor across selected series and half-open UTC bounds, with controller
+offset for display. Calendar Month/Year policy must be explicit, not silently
+treated as fixed duration. Requested extent and actual retained coverage are
+distinct; gaps/eviction never move the requested start without disclosure.
 
 ### W19. System Checks
 
+Hosted by Status03 > Detailed system checks, including return context from
+Configuration setup/Scan or Debug. A check preset is selection, not execution.
+
 ```text
 +---------------------------------------------------------------+
-| System Checks | [Minimal] [Medium] [Maximum] [Custom]           |
+| Status > Detailed checks | [Minimal] [Medium] [Maximum] [Custom] |
 | Selected checks: WC electronics [x], sensors [x], bus [x],      |
 | hydraulics [ ] | target paths [...] | maximum water ...        |
 | [ ] I prepared the physical system for hydraulic effects       |
-| [Review and run] [Cancel run #...]                             |
+| [Review and run] | global STOP remains in shared shell         |
 | Run c-9: Electronics/power PASS | sensors UNSUPPORTED           |
 | Communication RUNNING | hydraulics NOT RUN                    |
 | Evidence / timing / affected paths [Open detail] [History]     |
@@ -685,11 +815,14 @@ Mobile schematic (menu is a sheet, not a tenth product section):
 | W19.list / Check selection, path and water bound | Checkboxes/select/number | Exact checklist/targets and water/runtime limits | Current capability/inventory, cap/arbiter constraints; bus load has timing warning | E; no hidden hydraulic side effects |
 | W19.consent / Hydraulic preparation acknowledgement | Checkbox | Explicit authorization for output/water use | Unchecked each new hazardous request; not required for pure reads | E; boot never starts hydraulics |
 | W19.run / Review and run | Action | W23 -> bounded exclusive check-run ID | Current gates, consent, safe setup | A/C; busy identifies existing owner |
-| W19.cancel / Cancel run #ID | Button | Cancels exact run, then stop/isolation verification | Service safety semantics; not mere browser cancellation | S; remains cancelling/uncertain until evidence |
+| W19.cancel / Stop running checks | Shared STOP contract | Global ABORT_ALL handles owned physical check effects; no exact-run web stop button | Service must provide bounded stop/isolation evidence, not browser cancellation | S; stopping/uncertain until observed; unsupported safety contract blocks hydraulic start |
 | W19.results / Stage result matrix, Open detail | Table/disclosure | PASS/FAIL/UNSUPPORTED/SKIPPED/INCOMPLETE, running/not-run distinct; reason/evidence | Persisted incomplete across reboot; skipped not PASS | R/N; link loss does not complete test |
-| W19.history / History | Link | W16 check-run records | Run/scope filters | N |
+| W19.history / Check records | Link | W16 records in Logs05, filter/export controls in History06 | Run/scope context preserved | N |
 
 ### W20. Firmware Update
+
+Hosted by Debug07 > Firmware updates, with separate WC-CCU and WC-PSU actual
+targets. Not a Configuration item or an additional bottom destination.
 
 ```text
 +----------------------------------------------------------------+
@@ -809,18 +942,21 @@ HELP / CONNECTION                  DISCARD DRAFT
 
 ## 4. Navigation, Layout And Accessibility
 
-Top-level destinations remain the nine named source sections. Setup is a Configuration
-subroute surfaced automatically when uncommissioned, not a replacement for Dashboard.
-Fault inbox is reachable through the persistent header and Diagnostics. Operation
-detail is reachable from global active strip, queue, dashboard and history. Watering
-owns policy/schedule/moisture; Configuration owns topology, advanced settings and
-backup. There is no second hidden global schedule that overrides a zone policy.
+Top-level destinations are the six approved bottom links, with Home01 reached
+through the brand. Setup is under Configuration Common Configuration; an
+uncommissioned notice links there without replacing Home. Status owns detailed
+checks; Debug owns faults/advanced diagnostics and firmware; Logs owns retained
+operations/usage; History owns operation filters/export as well as telemetry.
+Configuration owns topology, enablement, policy/schedule/moisture, maintenance,
+advanced settings, backup and explicit re-arm. There is no hidden global schedule
+that overrides a zone policy. Deep links, Back/Forward, target and return context
+work across these secondary workflows. Historical W IDs are not navigation tabs.
 
 Wide layouts use the source's bordered industrial status cards, sans-serif text,
 clear units and restrained green/yellow/red/non-green-unknown status accents.
-Dashboard uses overview/active-operation columns; topology uses tree/detail columns;
+Home uses status/weather/events panels; topology uses tree/detail columns;
 history/diagnostics uses tables. Tablet wraps cards without hiding labels. Mobile
-uses single-column cards, menu sheet, full-height detail/review views and labeled
+uses compact readable panels, persistent bottom navigation, full-height detail/review views and labeled
 stacked table rows or a clearly scrollable data region. Device path and critical
 numbers are not ellipsized without a full accessible label. No mandatory horizontal
 page scroll at 320 CSS px; wide data tables get their own named scroll region and
@@ -852,9 +988,9 @@ Planned web acceptance target is WCAG 2.2 AA, verified rather than claimed compl
 
 | Action | Before dispatch | After dispatch / failure |
 | --- | --- | --- |
-| Manual start or actuator/hydraulic check | Target/path, amount/runtime, gates and physical-effects review W23 | Accepted/queued distinct from running; request ID retained; never replay START on timeout. |
-| STOP | No confirmation, no form or storage prerequisite | Dispatch immediate safety intent; show pending/accepted then terminal and isolation evidence. Wrong target never stops a different current operation. |
-| Queued-only cancel | Separate exact fresh-row review and unchecked acknowledgement; never blocks STOP/ABORT_ALL | Durable cancellation is not physical isolation; active race refuses with no STOP fallback. Ambiguous outcome requires readback, not automatic POST replay. |
+| Manual IRG or actuator/hydraulic check | Stable target/binding, configured manual dose/runtime or explicit check bounds, gates and effects review W23 | Accepted/queued != running; request ID retained; no implicit moisture campaign or START replay. |
+| Shared Web UI STOP | No confirmation, form or storage prerequisite; dispatch ABORT_ALL | Global owned work/queue stopped or stopping with automatic suspension; show observed results/isolation. No operation-specific Web UI Stop. |
+| Queued-only cancel | Separate exact fresh-row review and unchecked acknowledgement; never blocks shared STOP | Not an active-operation stop; active race refuses without converting to scoped STOP. Ambiguous outcome reconciles by reads, no POST replay. |
 | ABORT_ALL | Immediate, no blocking modal | Show W11 suspension latch and observation. Re-enable separate reviewed action. No safety-rated hardware E-stop claim. |
 | Topology retype/replace/reassign/remove | Explicit impact diff, stop/disarm impacted path, revision validation | Keep history/old admitted identity; requalification/re-arm required. Unknown commit is reconciled before retry. |
 | Mode/power/advanced setting change | Explicit authority/supply/affected scopes; hard limits immutable | No casual raw rail switch while running. Unsupported safe-power contract means read-only, not direct raw write. |
@@ -891,13 +1027,13 @@ Each scenario specifies normal and alternate behavior; tests are planned, not ru
 | Daily/weekday/N-day/monthly schedule | W06 target/policy/basis -> W07 recurrence and explicit times -> server preview -> W23 reviewed save -> durable/effective readback. | No weekday selected, invalid date/time/overflow or conflict prevents save. Preview includes midnight window, short February, anchor and queue conflict. Missing clock shows no valid next occurrence rather than browser guess. |
 | Suspend/season/weather | W07 sets scoped expiry, season/percentage or separately enabled outdoor weather policy, reviews effect and resulting next event. | Queued affected events cancel without catch-up; resumption is future-only and readiness-gated. Stale weather follows explicit chosen policy, never automatic blow-out. |
 | Moisture campaign | W08 calibrates own sensor with known references, thresholds, bounded subdose/soak/campaign -> W07 eligibility window -> reviewed save; W10 shows deliver/soak/re-evaluate and cap. | Stale/failed/warming sensor blocks release; fallback only if explicitly commissioned. Midnight or browser disconnect does not erase soak or cap. Abort cancels remaining subdoses. |
-| Manual delivery | W05 Run or W09 -> explicit target/volume/runtime -> review -> acceptance/queue ID -> W10 observed running -> completed evidence in W16. | Double-click or timeout does not create second operation; reconcile original key/ID. Insufficient tank, unsupported route, occupied shared path or cap produces actionable rejection/queue result. |
-| Stop one versus all | W10 Stop #812 immediately targets #812, cancels remaining doses. Global Abort All immediately stops all owned deliveries/clears queue and latches automatic suspension; W11 shows outcomes. | Wrong-target STOP does not affect #813. Lost acknowledgement is uncertain, not "stopped". Re-enable requires gates and explicit review; acknowledge fault does not re-enable. |
+| Manual delivery | Control02 target IRG -> configured manual basis/total/runtime review -> acceptance/queue ID -> W10 observed lifecycle -> Logs05 record; History06 filters/export. | Missing manual policy blocks Start even in moisture mode; no invented dose/campaign. Double-click/timeout reconcile same key; caps/busy/unsupported explicit. |
+| Global web stop | Shared STOP dispatches ABORT_ALL, stops owned work/clears queue and latches suspension; W11 shows evidence. Exact-ID stop remains backend/local only. | Lost ACK is uncertain, not stopped. ON, dismiss, acknowledge, reconnect and firmware update never clear latch; Configuration explicit reviewed re-arm. |
 | Fault handling | W12 priority inbox -> W13 evidence/scope -> acknowledge if appropriate -> perform physical remedy -> authorized recheck -> confirmed clearance -> explicit re-arm. | Persisting condition cannot be cleared by repeated acknowledgement; uncertain residual flow inhibits shared path. Unsupported checks remain UNSUPPORTED, not PASS. |
-| History investigation | W16 filter by zone/operation/range -> open historic record W10 -> W18 typed sensor series -> chart table -> export same coverage. | Invalid time remains labeled; retention eviction/SD gaps/truncation explicit. New replacement identity does not rewrite old record. Partial export not called complete. |
+| History investigation | History06 Operations filters -> Logs05 matched retained records/usage -> W10 historic detail; Operations CSV/JSON uses same pinned scope. Telemetry W18 offers graph/Chart Data/current values and separate download. | Invalid time/gaps/coverage explicit; replacement preserves old identity. Failed operation export assembly offers no file; retained subset is not lifetime completeness. |
 | Advanced configuration | W21 selects real device/setting group -> diagnostic edit intent -> bounded draft -> validate -> review -> commit/readback effective revision. | Second browser change yields conflict with draft preserved; active-run dependencies reject/stage. Write-fenced storage shows uncertainty, blocks blind retry. |
 | Maintenance/shutdown | W14 choose explicit prime/refill/air workflow and acknowledge setup -> review -> W15 bounded progress; safe power-off stops/isolates/flushes then displays readiness only on evidence. | Busy current owner identified; water vs air accounting distinct. Persistence/isolation failure shows not-ready/manual action; externally powered PC supply not falsely switched. |
-| Firmware update | W20 select actual target/compatible image -> verify gate/recovery -> staged bounded ACKed upload -> integrity result -> separate activate review -> reconnect -> observed running version. | Wrong role/oversize rejects before actuation. Failed upload reconciles session; cancel only supported phases. Old version after reboot is incomplete/recovery, not success. |
+| Firmware update | Debug07 W20 actual target/image -> gate/recovery -> bounded ACKed staging -> integrity -> separate activation review -> reconnect -> observed running version. | Wrong role/oversize rejects; session reconciles, cancellation only supported staging phases. Old version is incomplete/recovery, not success or automatic re-arm. |
 | Backup/import/reset | W22 export config without secrets/logs; choose backup -> full validation/diff -> import while disarmed -> verify mapping/calibration -> explicit re-arm. Network-only reset uses separate reviewed scope. | Corrupt/foreign/incompatible backup never partially publishes. Lifetime counters/history preserved. Network reset gives reconnect guidance, not irrigation wipe. |
 | Mobile/keyboard/local fallback | Access same stable route with stacked cards or keyboard; review returns focus, edits retained; local L03/L04 operates supported bounded run/stop independent of browser. | Browser suspension invalidates freshness on resume; display fault not hidden by stale green; physical local controls are not claimed if drivers not qualified. |
 
@@ -1198,23 +1334,29 @@ Evidence remains empty until implemented and verified on the real service/target
 | Label | Acceptance coverage |
 | --- | --- |
 | UI-AC-01 | Visit W00-W23 through every entry/back/deep-link route; every table element is present, sourced or capability-explained; simulator controls absent from product firmware. |
-| UI-AC-02 | Desktop, tablet and 320 CSS px mobile, portrait/landscape, zoom 200%/400%, onscreen keyboard; no hidden stop/target/stale warning, all nine sections reachable. |
+| UI-AC-02 | Desktop, tablet and 320 CSS px mobile, portrait/landscape, zoom 200%/400%, keyboard; all six destinations and Home reachable, no hidden STOP/target/stale warning. |
 | UI-AC-03 | Keyboard-only and screen-reader operation, focus dialogs/errors/menu/tree/table, contrast, reduced motion and non-color states; English/Russian safety labels and safe fallback. |
 | UI-AC-04 | Empty-cache/no-Internet asset load; uncommissioned boot, AP access, URL/QR equality, absent WiFi, invalid clock, secret preserve/replace/clear, reconnect and partial setup persistence. |
 | UI-AC-05 | Pyramid/trunk mapping, duplicate/unsupported/capacity topology, retype/replace/reassign/remove with active/queued work; stable history, no virtual creation, conflict and re-arm gates. |
 | UI-AC-06 | Daily/weekdays/N-day anchor/multiple times/monthly31/February/cross-midnight/clock change; correct effective preview, suspension/season scale, no catch-up. |
 | UI-AC-07 | Calibration reversed/identical/invalid refs, own-zone sensor, warm-up/stale/failure, explicit fallback, bounded subdose/soak/cap and midnight behavior. |
-| UI-AC-08 | Manual target/bounds/cap validation, double-click and lost START ACK, queue full/busy, operation identity reconciliation, STOP exact target and wrong-target isolation. |
+| UI-AC-08 | Fixed configured manual target/bounds/caps, missing manual policy, double-click/lost START ACK, queue full/busy, identity reconciliation and global Web UI STOP. Backend/local exact-target STOP independently qualified. |
 | UI-AC-09 | ACK versus observed actuator and hydraulic evidence, stop timeout/residual flow, ABORT_ALL latch, no re-enable on acknowledgement/back/reload, uncertain shared path. |
 | UI-AC-10 | SSE loss/gap/out-of-order/reconnect/new boot, frozen browser and clock jumps, stale source despite connected transport; bounded retry and no mutation replay. |
 | UI-AC-11 | Prime/refill/air setup, tank unknown/conservative ledger, exclusive busy, bounded cancellation, water/air accounting and shutdown with isolation/storage failure/external PC. |
 | UI-AC-12 | Multi-page history during eviction, retained scope/invalid time/gaps, typed chart/table, changed calibration, filtered aggregate, bounded partial export and CSV untrusted text. |
-| UI-AC-13 | Minimal/medium/maximum/custom check scope, explicit hydraulic authorization, unsupported/skipped/incomplete, cancellation verified and reboot persisted result. |
+| UI-AC-13 | Status03 minimal/medium/maximum/custom checks, hydraulic authorization, unsupported/skipped/incomplete, global STOP evidence and persisted incomplete reboot results. |
 | UI-AC-14 | Wrong role/device/hardware, oversize/chunk bounds, integrity mismatch, interrupted/second upload, actual cancel support, activation versus observed version, recovery no false success. |
 | UI-AC-15 | Advanced settings whole-candidate validation, hard limits, two-browser revision conflict, live draft retention, pending/effective and write-fenced ambiguity. |
 | UI-AC-16 | Valid/corrupt/foreign/oversize backup, secret exclusion, complete import preview/atomicity/disarm, network-only vs irrigation reset, protected counter/history preservation. |
 | UI-AC-17 | Actual 320x240 and 240x320 panel evaluation, font/QR memory and clipping, seven-key debounce/repeat/idle behavior, approved stop mapping across all screens/overlays, I2C faults. |
 | UI-AC-18 | Local L00-L08 readability, localization, key-only workflows, readiness/WiFi separation, source LED/BUZ patterns versus approved final codes and failure priority. |
+| UI-AC-19 | Approved shell: Home01 brand/no active tab; six ordered destinations02-07; only brand interactive header; compact 320px labels/time, pinned global STOP across dialogs/keyboard; secondary workflow ownership/deep-link return. |
+| UI-AC-20 | Four-line topology per actual PC, stable/grouped targets and replacement, child configured vs inherited effective OFF, scoped OFF stop/cancel readback, ON no re-arm; fixed manual dose/runtime independent automatic mode, missing policy and grouped duplicate prevention. |
+| UI-AC-21 | Status03 component aggregation and separate freshness, no hardware FAIL inferred from disconnect, qualified metric epochs/models, detailed checks consent/bounds/identity/busy/results and global STOP. |
+| UI-AC-22 | Logs05 distinct operation/test contributions, unknown consumption subtotal, bounded cursor/source coverage; History06 Operations filter handoff and atomic exact CSV/JSON under unchanged authority, failed partial assembly produces no file. |
+| UI-AC-23 | History06 multiple stable/offline/retired series, quantity/unit compatibility, rolling range/coverage, current values vs equivalent historical buckets, calibration/gaps, frozen visible-scope telemetry downloads distinct from operation exports. |
+| UI-AC-24 | Debug07 diagnostics no safety bypass/simulator controls; actual WC-CCU/PSU/PC/VC firmware targets, negotiated staging, supported cancel phases, separate activation and observed post-reboot version, no automatic re-arm. |
 
 Implementation is intentionally outside this change. API/service gaps, hardware
 qualification and unresolved policy choices must be resolved before any affected

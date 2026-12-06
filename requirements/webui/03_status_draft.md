@@ -1,4 +1,4 @@
-# 03. Status Screen — Indices And System Components (Draft)
+# 03. Status Screen — Indices, System Components And Checks (Draft)
 
 Status: **draft design, not implementation evidence**. This document is a
 per-screen UI draft that elaborates the product web UI at the control level. It
@@ -14,12 +14,15 @@ button (`S01.NAV.STATUS`). It reuses the same top status bar (`S01.HDR`) and
 bottom navigation (`S01.NAV`) as screen 01; those shared shell regions are
 defined in `01_main_draft.md` and are not redefined here.
 
-The main content has two parts:
+The main content has three parts:
 
 1. a compact one-line summary of the three status indices (`S03.IDX`): on-time,
    water tank, and accumulator/power;
 2. a scrollable **system component list** (`S03.CMP`): each connected PC, the
-   WC, and each connected VC, with the status of every peripheral.
+    WC, and each connected VC, with the status of every peripheral;
+3. detailed **system checks** (`S03.CHECK`): explicit scope, review, bounded
+   execution and recorded phase results. Checks refine `W19` and do not start
+   merely by visiting Status.
 
 Traceability: the summary indices are the detailed form of the main screen's
 status panel (`S01.STS`) and refine `W05.gauges`; the component list refines the
@@ -101,7 +104,7 @@ for components; the top-bar system status keeps its own vocabulary from screen
 
 ```text
 +-----------------------------------------------------------------------------+
-| 🌿 TIS   🖥 ✔ Connected   🤖 ✔ OK   🕒 2026-12-06 05:41:35                  |
+| 🌿 TIS   🖥 ✔ Connected   🤖 ⚠ WARN 🕒 2026-12-06 05:41:35                  |
 +-----------------------------------------------------------------------------+
 |  ◷ On time         |  🛢 Water tank        |  🔋 Accumulator                |
 |  15:03:24:51       |  ██████░░░░  62%       |  ████████░░  78%               |
@@ -109,7 +112,7 @@ for components; the top-bar system status keeps its own vocabulary from screen
 +-----------------------------------------------------------------------------+
 |  System components                                              (scroll)    |
 +-----------------------------------------------------------------------------+
-|  🖥 PC  addr 0x10                                   ✔ OK                    |
+|  🖥 PC  addr 0x10                                   ⚠ WRN                   |
 |  Main software                ✔ OK     15d 03h       —                     |
 |  Pump main                    ✔ OK     12d 04h     38%                      |
 |  Pump second                  ✔ OK      0d 00h      1%                      |
@@ -181,7 +184,9 @@ Long peripheral names are abbreviated in the schematic; the full names are in
 ```
 
 - **Role icon**: WC, PC, or VC.
-- **Address/identity**: RS-485 address for PCs and VCs; `local` for the WC.
+- **Address/identity**: stable source/device identity with current RS-485 address
+  for PCs and VCs; identified WC owner with `local` as location, not identity.
+  Address reuse, replacement and reboot must not merge unrelated counters.
 - **Summary status**: aggregate of the block's peripheral statuses.
 - **Peripheral row**: name, status icon + word, on-time, consumed resource %.
 - The EEPROM row replaces on-time with a write-cycle count.
@@ -211,9 +216,9 @@ state matters.
 | `S03.IDX.POWER.EXT` | External power | Text | External-power state |
 | `S03.IDX.POWER.CHARGE` | Time to full | Text | Charge time estimate |
 | `S03.CMP` | System component list | Region | Scrollable PC / WC / VC blocks |
-| `S03.CMP.PC` | PC block | Repeated block | One connected PC; identity by address |
+| `S03.CMP.PC` | PC block | Repeated block | One PC; stable device/binding identity, address is display metadata |
 | `S03.CMP.WC` | WC block | Block | The WC component |
-| `S03.CMP.VC` | VC block | Repeated block | One connected VC; identity by address |
+| `S03.CMP.VC` | VC block | Repeated block | One VC; stable device/binding identity, address is display metadata |
 | `S03.CMP.HDR` | Component header | Row | Role icon, address, summary status |
 | `S03.CMP.HDR.ICON` | Role icon | Icon | WC / PC / VC glyph |
 | `S03.CMP.HDR.ADDR` | Address/identity | Text | RS-485 address or `local` |
@@ -233,6 +238,17 @@ state matters.
 | `S03.CMP.PC.RS485.TX_PACKETS` | Sent packets | Value | Packets sent |
 | `S03.CMP.PC.RS485.RX_ERRORS` | Receive-packet errors | Value | Corrupt/rejected packets |
 | `S03.CMP.PC.RS485.TIMEOUTS` | Timeouts | Value | Timeout counter |
+| `S03.CHECK` | Detailed system checks | Region | Setup, review, progress and retained results |
+| `S03.CHECK.PRESET` | Check scope preset | Select | Minimal / medium / maximum / custom; no implicit start |
+| `S03.CHECK.LIST` | Exact checklist | Checkboxes | Service check IDs, supported effects and reasons |
+| `S03.CHECK.PATH` | Target path | Select | Stable target/binding identity and current route |
+| `S03.CHECK.VOLUME` | Maximum water | Number + unit | Service-supported water bound |
+| `S03.CHECK.RUNTIME` | Maximum runtime | Number + unit | Service-supported duration bound |
+| `S03.CHECK.CONSENT` | Physical-effects consent | Checkbox | Initially unchecked for each hazardous request |
+| `S03.CHECK.RUN` | Review and run | Button | Reviewed, bounded, exclusive admission |
+| `S03.CHECK.OPERATION` | Run identity and phase | Status | Request/check-run/operation IDs and observed phase |
+| `S03.CHECK.RESULTS` | Phase results | Table/disclosure | Result, reason, readings, units and evidence |
+| `S03.CHECK.HISTORY` | Retained check history | Link | Read-only recorded results in Logs/History |
 
 WC and VC statistics use the same six counter suffixes under
 `S03.CMP.WC.RS485` and `S03.CMP.VC.RS485`.
@@ -257,6 +273,10 @@ identifiers behave as defined in `01_main_draft.md`.
 | `S03.CMP.F5` | EEPROM write cycles | Per-row update | Shows write cycles instead of on-time for `Configuration EEPROM` |
 | `S03.CMP.F6` | RS-485 statistics | PC/WC/VC block update | Shows RX/TX bytes, RX/TX packets, receive-packet errors and timeouts |
 | `S03.CMP.F7` | Missing device / read-only | Inventory update | Distinguishes "none connected" from unknown; rows never issue commands |
+| `S03.CHECK.F1` | Scope and bounds | Preset/custom edit | Expands exact service checks, paths, water and runtime bounds; unsupported checks explained |
+| `S03.CHECK.F2` | Reviewed admission | Review and run | Fresh eligibility, explicit physical-effects consent and exclusive owner admission; no duplicate start |
+| `S03.CHECK.F3` | Run evidence | Progress/result update | Keeps operation identity and observed phases/results; ACK is not physical proof |
+| `S03.CHECK.F4` | Stop and interruption | Global STOP / disconnect / reboot | Only shell ABORT_ALL stops; pending/uncertain/incomplete remains until authoritative readback |
 
 ### 3.3 Status Index Cards Detail
 
@@ -269,8 +289,10 @@ identifiers behave as defined in `01_main_draft.md`.
 Card details:
 
 - **On time** (`S03.IDX.UPTIME`) — the value is a duration (days/hours/minutes/
-  seconds) derived from the system's own uptime counter, not from when the page
-  was opened. A restart resets it. The "since" line is the last start time when
+  seconds) derived from the identified WC/CCU owner's monotonic uptime counter
+  and boot epoch, not page age or subtraction of civil timestamps. Other device
+  uptime is separate; reconnect does not reset uptime. A confirmed owner restart
+  resets its epoch. Missing owner/epoch evidence is unknown. The "since" line is the last start time when
   the clock is valid; otherwise it is omitted or marked unknown.
 - **Water tank** (`S03.IDX.TANK`) — percent and absolute amount come from the
   tank source; the bar is a level indicator, not a history. `≈` marks the
@@ -285,6 +307,11 @@ All three cards sit on one horizontal row; keep each value short so the row
 fits a phone width. The cards are read-only. They do not issue actuator
 commands, do not navigate on their own in this draft, and do not claim a
 physical state that the source has not reported.
+
+External power alone does not establish charging: show source-reported charging,
+discharging, full or idle independently. Render time-to-full only for a qualified
+charging estimate. Unknown tank/charge bars are explicitly unavailable, not an
+empty bar implying a measured zero.
 
 ### 3.4 System Component List Detail
 
@@ -379,19 +406,80 @@ cumulative counters from each device's RS-485 channel, shown as numbers with no
 inferred health claim beyond that device's `rs485` peripheral status (where
 present).
 
-### 3.5 Open Points
+#### 3.4.5 Counter and resource qualification
+
+Every counter identifies its source, stable device/binding, unit, counter scope
+(powered, active, cumulative or since service), and boot/reset/service epoch.
+Counter decreases or source replacement are discontinuities, not negative use.
+The resource bases in the peripheral tables are possible source meanings, not
+assertions that all devices expose service-life models. Show a percentage only
+when a qualified source supplies its basis, numerator/denominator or rated limit,
+relevant calibration/service revision, scope and epoch. Never infer life consumed
+from uptime, error counts or an invented sensor/link allowance. Missing basis is
+`unavailable`/`unsupported`, not 0%. EEPROM write endurance needs a qualified
+write-count definition and rated limit. Illustrative percentages assume those
+qualified sources; they do not prove installed support.
+
+Aggregate only fresh authoritative peripheral states: FAIL, then WRN, then UNK,
+then OK. An all-OK set is required for OK; a WRN child makes the header WRN.
+A browser disconnect invalidates freshness, not hardware: keep last evidence
+explicitly stale or show UNK. Do not invent Wi-Fi or RS-485 FAIL from transport
+loss. A separately fresh hardware FAIL remains a FAIL with its own provenance.
+
+### 3.5 Detailed System Checks
+
+`S03.CHECK` is the approved Status home for detailed checks, separate from the
+read-only indices/components. Presets `Minimal`, `Medium`, `Maximum`, `Custom`
+expand into an exact, inspectable checklist using service-supported check IDs.
+Show electronic/read-only versus bus-load, actuator and hydraulic effects per
+check; a maximum preset does not imply all hardware exists or all tests pass.
+Unsupported items remain visible with reasons. The UI defines no test algorithm,
+threshold, preset membership or endpoint not supplied by the qualified service.
+
+Before submission show stable device/path bindings, check IDs, configuration and
+calibration revisions, requested maximum water volume and maximum runtime with
+units and service bounds. Pure reads need no hydraulic consent. Any physical
+output/water use requires fresh, initially unchecked consent to the displayed
+effects and preparation; scope/revision changes invalidate that consent. Review
+must identify exclusivity and the current operation owner. Busy/rejected admission
+preserves the draft and reason; unsafe/unknown eligibility inhibits affected
+checks, not unrelated supported read-only diagnostics.
+
+Admission returns request, check-run and operation identities as provided by the
+service. Pending admission prevents duplicate starts; an ambiguous timeout means
+`Outcome unknown` and read-only identity reconciliation, never blind replay.
+Display observed phase, target, limits and phase-result matrix. Results are
+`PASS`, `FAIL`, `UNSUPPORTED`, `SKIPPED`, `INCOMPLETE`; running and not-run are
+distinct transient states, not PASS. Each result includes reason, readings/units,
+timestamps/time basis, source and threshold/calibration provenance when present.
+ACK/accepted proves only its documented electrical/command stage, not water
+delivery, hydraulic isolation or mechanical closure. Retain incomplete/check
+records across interruptions/reboot where the service supports retention; missing
+retention remains explicit rather than reconstructed as success.
+
+The shared shell `S01.NAV.STOP` dispatches global `ABORT_ALL` and remains reachable
+during review, progress, overlays and mobile keyboard use under the shell contract.
+There is no exact-operation Stop or separate Cancel-as-stop in this screen.
+Closing an unsubmitted review discards only the draft; navigation/closing progress
+does not stop a run. STOP shows pending/accepted/observed termination and isolation
+evidence; disconnect or missing completion leaves uncertainty/INCOMPLETE, not a
+fabricated terminal result. Retained details are read-only and grant no permission
+to rerun, recover or bypass current admission gates.
+
+### 3.6 Open Points
 
 | Label | Question | Tentative treatment |
 | --- | --- | --- |
-| 03-OP1 | What exactly does "3 index" mean — the three status indices carried over from `S01.STS` (on-time, tank, power), three irrigation-line indices, or another set? | Build the summary as the three status indices (on-time, tank, power); confirm before implementation. |
+| 03-OP1 | Resolved: three summary indices | The shared quantitative indices are WC/CCU monotonic uptime, tank and accumulator; not three irrigation lines. |
 | 03-OP2 | Card layout on a phone: one three-across row vs stacked cards; whether any card is tappable to a detail page. | One three-across row per the latest request; read-only cards in this draft; confirm readability at 320 CSS px and any detail navigation. |
 | 03-OP3 | Exact units/format for tank amount (ml vs L) and charge time, and whether the tank/power indices may be unsupported on some configurations. | Use source units with explicit unit text; capability-gate each index and show unknown when unsupported; confirm formats. |
 | 03-OP4 | WC rows 6 (`Accumulator temperature`) and 7 (`Accumulator temperature sensors`) look related; is row 6 a temperature value and row 7 the sensor-health row, or are both health rows? | Keep both rows with distinct IDs; clarify what row 6 reports before implementation. |
 | 03-OP5 | WC and VC also expose RS-485 statistics; confirm they use the same six counters as the PC and whether the WC's own channel is the master side. | Use the same six counters under `S03.CMP.WC.RS485` and `S03.CMP.VC.RS485`; confirm semantics. |
-| 03-OP6 | Peripheral palette uses `OK`/`WRN`/`FAIL`/`UNK`, while the top-bar system status uses `OK`/`WARN`/`ERR`/`IRR`/`UNK`. Should the words be unified? | Keep the specified peripheral palette for the component list; confirm alignment with the shell vocabulary before implementation. |
+| 03-OP6 | Resolved: typed domain vocabularies | Preserve peripheral OK/WRN/FAIL/UNK separately from system summary, link, readiness, sample quality and operation/check results; use explicit mappings, not one shared enum. |
 | 03-OP7 | Exact meaning and source of "resource consumed %" per peripheral (service life, calibration allowance, error budget, write endurance), and the EEPROM write-cycle limit. | Take the percentage from the source model; never infer it from on-time alone; confirm each basis and the EEPROM endurance. |
 | 03-OP8 | Component ordering (PCs first, then WC, then VCs), ordering within PCs/VCs, empty-state wording, and whether blocks collapse/expand. | PCs, then WC, then VCs; by address within a role; "none connected" distinct from unknown; confirm ordering and any collapsing. |
 | 03-OP9 | Definition of each peripheral's on-time (powered vs active vs since last reset/service) and the PC/VC summary aggregation rule. | Use the source's own on-time counter; aggregate summary worst-first (FAIL, WRN, UNK, OK); confirm. |
+| 03-OP10 | Detailed checks location and stop behavior. | Approved: Status owns detailed checks per §3.5; shared global ABORT_ALL is the only web stop; no exact-operation Stop or Cancel-as-stop. Service preset contents, limits and evidence remain capability dependencies. |
 
 ## 4. Full Screen Examples
 
@@ -400,11 +488,11 @@ status index cards (`S03.IDX`), the system component list (`S03.CMP`), and the
 shared bottom navigation (`S01.NAV`) with its emergency-stop control and the
 `status` button active. Icons and frame alignment are illustrative.
 
-### 4.1 Normal operation — connected, OK, external power
+### 4.1 Connected — peripheral warning, external power
 
 ```text
 +-----------------------------------------------------------------------------+
-| 🌿 TIS   🖥 ✔ Connected   🤖 ✔ OK   🕒 2026-12-06 05:41:35                  |
+| 🌿 TIS   🖥 ✔ Connected   🤖 ⚠ WARN 🕒 2026-12-06 05:41:35                  |
 +-----------------------------------------------------------------------------+
 |  ◷ On time         |  🛢 Water tank        |  🔋 Accumulator                |
 |  15:03:24:51       |  ██████░░░░  62%       |  ████████░░  78%               |
@@ -412,7 +500,7 @@ shared bottom navigation (`S01.NAV`) with its emergency-stop control and the
 +-----------------------------------------------------------------------------+
 |  System components                                              (scroll)    |
 +-----------------------------------------------------------------------------+
-|  🖥 PC  addr 0x10                                   ✔ OK                    |
+|  🖥 PC  addr 0x10                                   ⚠ WRN                   |
 |  Main software                ✔ OK     15d 03h       —                     |
 |  Pump main                    ✔ OK     12d 04h     38%                      |
 |  Pump second                  ✔ OK      0d 00h      1%                      |
@@ -480,7 +568,7 @@ shared bottom navigation (`S01.NAV`) with its emergency-stop control and the
 |  Valve line 4                 ❓ UNK     —          —                       |
 |  Water flow sensor            ❓ UNK     —          —                       |
 |  Atmospheric P/H/T sensor     ❓ UNK     —          —                       |
-|  RS-485 connection            ✖ FAIL     —          —                       |
+|  RS-485 connection            ❓ UNK     —          —                       |
 |  Configuration EEPROM         ❓ UNK     —          —                       |
 |  Water leak sensor            ❓ UNK     —          —                       |
 |  Water pressure sensor        ❓ UNK     —          —                       |
@@ -498,7 +586,7 @@ shared bottom navigation (`S01.NAV`) with its emergency-stop control and the
 |  Accumulator temperature      ⚠ UNK     —          —                       |
 |  Accumulator temp. sensors    ⚠ UNK     —          —                       |
 |  Accumulator                  ⚠ UNK     —          —                       |
-|  Wi-Fi                        ✖ FAIL    —          —                       |
+|  Wi-Fi                        ❓ UNK     —          —                       |
 |  RS-485: RX — · TX — · RX — pkt · TX — pkt                                 |
 |          RX errors — · timeouts —                                           |
 +-----------------------------------------------------------------------------+
@@ -519,3 +607,25 @@ shared bottom navigation (`S01.NAV`) with its emergency-stop control and the
 In example 4.2 the blocks keep their last known structure but mark values
 unknown or stale; they never show stale values as if fresh and never substitute
 zero. The top bar's connection and system state are authoritative for freshness.
+
+### 4.3 Detailed checks — reviewed scope and incomplete run
+
+```text
+Status: Indices | Components | System checks
+Preset: [Custom]  Exact checks: [electronic] [pressure check]
+Path: PC stable-id / line 1 / binding revision (source reported)
+Water maximum: [source-supported ml]  Runtime maximum: [source-supported s]
+[ ] I acknowledge the displayed physical effects and preparation
+[Review and run] (disabled until current gates and consent are satisfied)
+Run check-41 / operation 812: observed phase pressure check
+electronic       PASS          reported evidence available
+pressure check   INCOMPLETE    link lost; completion unknown
+other sensor     UNSUPPORTED   absent capability
+dependent phase  SKIPPED       prerequisite incomplete
+Prior run phase  FAIL          recorded threshold failure; open details
+[Retained results]                  [global STOP: ABORT_ALL]
+```
+
+Bounds and IDs above are illustrative source values, not commissioning defaults.
+Global STOP remains available under the shell's connection rules; no response
+while disconnected is presented as delivery or physical-stop proof.

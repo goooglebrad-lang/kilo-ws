@@ -4,6 +4,9 @@ Scope: user-visible behavior of the product Web UI ("TIS Web FrontEnd"), served 
 `sim_wc_server` on port 8080 from `webui/`. Sources: `requirements/input_documents/webui.md`,
 `webui2.md` (supersedes `webui.md`), `ui_draft.md` + `web ui draft.pdf` (screen sketches),
 reconciled against the implemented `webui/` (9 sections, S17/S24/S37) and `docs/API.md`.
+The current general UI requirements are the seven `01_main_draft.md` through
+`07_debug_draft.md` screen descriptions and the approved 2026-12-06 decisions.
+Older sources remain behavioral/safety context, not competing navigation designs.
 
 The detailed **planned** product and fixed-hardware local UI design is in
 [screen-specification.md](screen-specification.md), including the screen inventory,
@@ -12,14 +15,17 @@ UI-F-014 onward extends the historical implementation baseline below; it does no
 certify that the existing host UI or firmware already meets the target design.
 In particular, source-required product commissioning is not simulator world editing.
 
-Information architecture (single-page app, top navigation):
+Approved target information architecture (single-page app):
 
 ```
-Dashboard · Control · Watering · Diagnostics · Configuration · Maintenance · History · System Checks · Updates
+Brand -> Home01
+Bottom: Control02 | Status03 | Cfg04 | Logs05 | History06 | Debug07 | STOP
 ```
 
-The cross-cutting requirements (UI-F-001…004) state the *target* UX; UI-F-005…013
-record the original section baseline and explicitly planned refinements. Historical
+Only the brand is interactive in the header. Home has no active bottom destination;
+STOP is a global action, not a destination. UI-F-026 defines the normative shell.
+UI-F-004 records the superseded nine-section implementation baseline; UI-F-005…025
+retain their IDs and functionality under the approved destinations. Historical
 component evidence does not certify the complete screen interaction contract.
 Dependencies are recorded in the deferred table and extended planned blocks below.
 
@@ -63,9 +69,14 @@ Local fault and maintenance notifications shall be durable and rate-limited, and
 - **Evidence:** —
 - **Deprecated by:** —
 
-### UI-F-004 — Nine-section product UI  [priority: M · status: implemented] {NEW}
+### UI-F-004 — Nine-section product UI (historical baseline)  [priority: M · status: implemented] {NEW}
 
-The product UI shall expose nine sections (Dashboard through Updates) with per-zone irrigation cards, manual start/stop/abort, controller settings, and zone editing for add/remove/retype/replace/reassign. Supporting routes shall publish settings, zones, watering control, pump/power/stats, and network faults and exchange statistics.
+The historical implementation exposed nine sections (Dashboard through Updates),
+per-zone irrigation cards, manual start/stop/abort, controller settings, zone editing
+for add/remove/retype/replace/reassign, and supporting settings, zones, watering,
+pump/power/stats and network-fault/exchange routes. This is implementation history,
+not the target navigation or permission to expose exact-operation web STOP controls.
+UI-F-026 supersedes its navigation; UI-F-018 supersedes its web stop interaction.
 
 - **Origin:** S37
 - **Added:** 2026-11-07 · **Changed:** —
@@ -73,22 +84,35 @@ The product UI shall expose nine sections (Dashboard through Updates) with per-z
 - **Verify:** test_wc_api
 - **Task:** —
 - **Evidence:** test_wc_api
-- **Deprecated by:** —
+- **Deprecated by:** UI-F-026 (navigation) · UI-F-018 (web stop interaction); baseline evidence retained
 
 ---
 
-## Section requirements (S17/S24/S37 baseline and planned refinements)
+## Relocated requirements (S17/S24/S37 baseline and planned refinements)
+
+The boxed sketches below are abbreviated illustrations, revised for approved target
+placement where applicable, not complete target layouts or authorization contracts.
+Target prose and approved screen specifications supersede residual historical layout
+and illustrative values. Relocation changes were reconciled on 2026-12-06; earlier
+per-block dates/test milestones remain the historical baseline record.
+All existing test names/counts below are historical component evidence only; they
+do not qualify the new design. UI-AC-19 through UI-AC-24 are planned acceptance.
 
 ### UI-F-005 — Dashboard (status overview, gauges, log)  [priority: M · status: planned] {CHANGED:2026-11-14}
 
-The Dashboard shall show system/device health and browser connection separately,
-including unknown/stale states, uptime, supported battery and tank values, flow,
-supported pressure, illuminance and ambient temperature with source/quality/age,
-plus a cursor-paged irrigation/event log and Diagnostics navigation. It shall not
+Home01 shall show system summary and browser connection separately, with three
+quantitative indices: WC/CCU monotonic uptime, tank and one accumulator. Its weather
+panel shall show supported air pressure, illuminance, ambient relative humidity and
+temperature with source/quality/age; ambient pressure is not hydraulic pressure.
+Recent irrigation events remain on Home; detailed cursor-paged events, retained
+operations and usage belong to Logs05. Supported hydraulic flow/pressure evidence
+remains in Status03/Debug07 and selectable History telemetry, not invented weather
+measurements. Any summary shall preserve unknown/stale/unsupported distinctions.
+It shall not
 duplicate one battery reading into two draft gauges or infer days of reserve without
 a qualified estimate. Flow and pressure shall remain separate labeled quantities;
 unsupported VC pressure shall not be presented as a measurement. Missing readings
-shall render unknown, not fabricated zero or stale green. The detailed target is W05.
+shall render unknown, not fabricated zero or stale green. Home01 is the target landing screen.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -97,8 +121,8 @@ shall render unknown, not fabricated zero or stale green. The detailed target is
 │ Connection: ⇔ normal · ⇔⚠ warning · ⇔✕ error    Device: ✔OK ⚠Wrn ✕Err │
 ├──────────────────────────────────────────────────────────────────────┤
 │  Health / freshness │ Uptime │ Battery (if supported)                 │
-│  Flow ml/min │ Pressure (capability-gated) │ Tank ml / quality          │
-│  Light lux / source │ Temperature / source │ No duplicate gauges        │
+│  Weather: air pressure hPa · illuminance lx · humidity %RH · temp C     │
+│  Source / quality / age · no inferred hydraulic/weather measurements   │
 ├──────────────────────────────────────────────────────────────────────┤
 │ LOG                                                                  │
 │  20/07/23 18:00  Lane #1              250 ml   OK                    │
@@ -106,7 +130,7 @@ shall render unknown, not fabricated zero or stale green. The detailed target is
 │  20/07/23 18:08  Lane #4 (1,2,3,4…)   326 ml   OK                    │
 │  [scrollable — cursor paging]                                        │
 ├──────────────────────────────────────────────────────────────────────┤
-│  [⚙ Change setting → Configuration]  [📄⚙ Extended debug → Diagnostics]│
+│  Bottom: control · status · cfg · logs · history · debug · STOP        │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -120,15 +144,23 @@ shall render unknown, not fabricated zero or stale green. The detailed target is
 
 ### UI-F-006 — Control (mode, pump, valves, run state)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
-The Control section shall select `AUTO`/`SLAVE`/`TEST` via `control/mode`, run/stop the pump via `control/pump` (showing `running`/`available`), open/close per-line valves via `control/valves` (showing `open`/`available`), and show the live watering run state (active, accounted volume, released doses) from `watering/status`.
+Control02 shall show the commissioned PC/line/VC hierarchy, effective enable state,
+bounded IRG action and live operation/queue state (including accounted volume and
+released doses). Legacy `AUTO`/`SLAVE`/`TEST` owner-mode selection and supported
+pump preferences belong to reviewed Configuration settings; Debug07 exposes
+service evidence and links to bounded pump/valve checks in Status03, not direct
+unbounded run/open controls. Existing `control/mode`, `control/pump`,
+`control/valves` and `watering/status` routes are historical context, not target
+authority. All web stopping uses global STOP/ABORT_ALL; no pump/per-operation Stop
+button shall be retained. Line OFF and queued-only cancellation obey UI-F-018/027.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ CONTROL                                                              │
-│  Mode:        (●) AUTO   ( ) SLAVE   ( ) TEST                        │
-│  Pump:        [Run] [Stop]          state: running  available: yes   │
-│  Valves:      Line1 [Open/Close] · Line2 [Open/Close] · …            │
-│  Run state:   active: yes · accounted 120 ml · doses 2               │
+│ CONTROL02                                                            │
+│  PC / Line / VC: configured enable + effective enable + reason         │
+│  Line ON/OFF state · VC [IRG: configured bounded manual dose]          │
+│  Start disabled if manual policy or required evidence is missing       │
+│  Run/queue: exact identity, lifecycle, volume · global STOP in shell    │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -142,7 +174,16 @@ The Control section shall select `AUTO`/`SLAVE`/`TEST` via `control/mode`, run/s
 
 ### UI-F-007 — Watering configuration (modes, schedule, lane/VC cards)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
-The Watering section shall select a mutually exclusive watering mode — humidity-maintenance (editable `humidity_target_pct` 0–100) or portion (editable `portion_ml`, plant count) — via `config/watering`; configure schedule period/time/frequency via `config/schedule`; and show per-line cards with one sub-card per VC valve (quantity, scheduled time, plant count) backed by `config/lanes` and the discovered `config/zones` tree. Contextual help popovers shall explain each mode and field.
+Cfg04 shall retain watering policy selection: moisture maintenance (validated
+`humidity_target_pct` 0-100) or scheduled portion (validated `portion_ml`, dose basis
+and plant count), and the complete schedule editor of UI-F-016, including monthly
+days and multiple starts. The PC/line/VC configuration tree shall preserve stable
+zone mappings and grouped outlets; Control02 summarizes saved/effective policy,
+quantity, scheduled time and plant count without becoming an amount editor.
+Legacy `config/watering`, `config/schedule`, `config/lanes` and `config/zones` are
+route context, not proof of complete target capability. Contextual help shall explain
+each mode and field. Cfg04 also owns the independent bounded manual-dose policy
+required by UI-F-018; automatic mode shall not implicitly supply that policy.
 
 Owner policy editing shall provide separate explicit validation of the exact
 unsaved draft/loaded CAS revision and explanation of the selected saved/effective
@@ -153,7 +194,7 @@ explicit/omitted/inherited presence shall remain unsupported when not recorded.
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
-│ WATERING TYPES                            │ [ AUTO ]  (valve icon)     │
+│ CFG04: POLICY / COMPLETE SCHEDULE          │ Saved/effective summary   │
 │  ○ Humidity-maintenance watering          │  Line#1          [HELP ❓] │
 │      [ 40% ]  — maintain 40% humidity     │   ┌─────────────────────┐ │
 │  ● Portion watering — volume per flower   │   │ [40%]  ⏲   V01      │ │
@@ -177,10 +218,11 @@ explicit/omitted/inherited presence shall remain unsupported when not recorded.
 
 ### UI-F-008 — Diagnostics (inventory, RS-485, sensors, faults, logs)  [priority: M · status: planned] {CHANGED:2026-12-01}
 
-Diagnostics shall show device inventory/counts, per-device RS-485 link state
+Status03 shall show device inventory/counts, per-device RS-485 link state
 (UNKNOWN/ONLINE/SUSPECT/LOST/RECONCILING), exchange statistics and response age,
 scoped WC/CCU/PSU/PC/VC faults, and supported sensor readings with identity, units,
-validity and age, plus event logs and bucketed history. Fixed VC hardware has no
+validity and age. Logs05 owns event logs; History06 owns bucketed history; Debug07
+retains advanced diagnostic tools and resettable exchange statistics. Fixed VC hardware has no
 pressure sensor: simulator location pressure shall not appear as measured VC
 telemetry or a VC pressure-sensor fault. Actual supported PC pressure and model-only
 hydraulic truth shall be clearly distinct. See W12-W13 and W17-W18.
@@ -194,7 +236,7 @@ inspection shall submit reads only, never arm/clear/recover/resume automatically
 Acquisition shall not start new follow-up requests or publish newly healthy
 evidence after the document becomes hidden.
 
-Diagnostics shall offer an explicit retained-operation-ID lookup using GET
+Debug07 diagnostics shall offer an explicit retained-operation-ID lookup using GET
 authority, GET record, GET authority and History's shared strict validator and
 renderer. It shall require matching nonzero typed authority even for a typed
 404 absence; 503/failed/malformed evidence shall remain unknown. Reads shall be
@@ -204,13 +246,13 @@ nor change readiness, mutate control or imply live isolation/recovery permission
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ DIAGNOSTICS                                                          │
+│ STATUS03: DETAILED DEVICE EVIDENCE                                    │
 │  Devices:        PC 1 · VC 2      Bus: ok                            │
 │  RS-485:         VC-0001  ONLINE  (crc 0 · retries 0 · age 12 ms)    │
 │  Faults:         WC: rs485 ✕ · PC: — · VC1: —                        │
 │  Sensors:        VC1  light 400 lk · temp 21°C · moist 30%           │
-│  Error log:      18:05  VC-0001  SENSOR fault                        │
-│  Telemetry chart: [bucketed history]                                 │
+│  Events: Logs05 · Telemetry: History06 · Advanced tools: Debug07        │
+│  Detailed checks: presets / reviewed scope / per-check results          │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -224,7 +266,9 @@ nor change readiness, mutate control or imply live isolation/recovery permission
 
 ### UI-F-009 — Configuration (zones tree, per-VC, settings)  [priority: M · status: planned] {CHANGED:2026-11-14}
 
-Configuration shall show discovered inventory and commissioned stable zone mappings,
+Cfg04 shall include first setup in Common Configuration (access/WiFi, time,
+discovery, mapping, calibration, bounded qualification and deliberate arming), not
+a lost or separate top-level setup destination. It shall show discovered inventory and commissioned stable zone mappings,
 support source-required logical network/type/mapping edits and real VC replacement/
 reassignment with reviewed impact and requalification, and expose supported sensor
 calibration/threshold and controller timing settings. Lifetime valve/service counters
@@ -235,7 +279,7 @@ planned product behavior; the old read-only-only scope is no longer the target.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ CONFIGURATION                                                        │
+│ CFG04: COMMON CONFIGURATION / ZONES / MAINTENANCE                      │
 │  Zones:  Line1 ─ VC-0001 (online, open) · VC-0002                    │
 │          Line2 ─ VC-0003                                             │
 │  Per-VC: serial VC-0001 · calib_gain 1.0 · tolerance 5% · alarm 10%  │
@@ -253,7 +297,12 @@ planned product behavior; the old read-only-only scope is no longer the target.
 
 ### UI-F-010 — Maintenance (tank card, fill/blow-out/load)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
-Maintenance shall show tank status from `maintenance` (`capacity_ul`, `available_ul`, `commissioned_ul`, current op, `ready_for_power_off`, `empty_tank_fault`) and drive the exclusive bounded operations fill (`maintenance/fill`), blow-out (`maintenance/blowout`) and load (`maintenance/load`), returning `409` when busy.
+Cfg04 maintenance secondary views shall retain tank status from `maintenance`
+(`capacity_ul`, `available_ul`, `commissioned_ul`, current op, `ready_for_power_off`,
+`empty_tank_fault`) and exclusive bounded fill (`maintenance/fill`), blow-out
+(`maintenance/blowout`), line load (`maintenance/load`) and safe shutdown workflows,
+returning `409` when busy. Debug07 may expose service diagnostics, but relocation
+shall not drop maintenance functions or bypass their safety contracts.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -274,7 +323,14 @@ Maintenance shall show tank status from `maintenance` (`capacity_ul`, `available
 
 ### UI-F-011 — History (irrigation, usage, export)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
-History shall show irrigation records from `history/logs?channel=watering` (per-operation requested vs measured volume and outcome), water usage statistics from `history/usage` (`total_ml`, `count`, `min/max/mean_ml`), event logs, the telemetry history chart, and CSV/JSON export from `history/export` bounded to the retained ring.
+Logs05 shall retain irrigation records from `history/logs?channel=watering`
+(per-operation requested vs measured volume and outcome), water usage statistics
+from `history/usage` (`total_ml`, `count`, `min/max/mean_ml`) and events. History06
+shall provide a distinct Operations view with operation filters, retained-ID details
+and CSV/JSON export, in addition to its telemetry graph, current-values table and
+telemetry download. Logs05 shall hand off operation identity and applicable filters
+to that view. Operations and telemetry are distinct data/export contracts; telemetry
+downloads shall not replace operation exports. All remain bounded to actual retention.
 
 Owner recent-operation export shall validate every page under one exact authority,
 generation and high-water before offering any CSV/JSON file. Wide identities and
@@ -298,11 +354,11 @@ state, lifetime completeness or admission/recovery permission.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ HISTORY                                                              │
+│ LOGS05: IRRIGATION / USAGE / EVENTS                                   │
 │  Irrigation:  18:00  Zone1  250 ml (requested 250)  done            │
 │               18:05  Zone2  326 ml (requested 330)  done            │
 │  Usage:       total 576 ml · count 2 · mean 288 ml                   │
-│  Export:      [CSV] [JSON]        (bounded to retained ring)         │
+│  Handoff: History06 Operations [filters / details / CSV / JSON]         │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -316,12 +372,18 @@ state, lifetime completeness or admission/recovery permission.
 
 ### UI-F-012 — System Checks (self-test)  [priority: M · status: planned] {CHANGED:2026-12-05}
 
-System Checks shall run the self-test scenarios (`check-runs` with a chosen check list, minimal/medium/maximum presets), show per-check status (`run_id`, `status`, `planned`, results with `pass/skipped/supported`) from `check-runs`, and cancel an in-flight run via `check-runs/cancel`, mapping each stage to a check id and a result matrix (electronics/power, electronics/sensors, communication, hydraulics).
+Status03 shall retain detailed System Checks: chosen check lists, minimal/medium/
+maximum presets, `run_id`, `status`, `planned`, per-check pass/skipped/supported
+evidence and electronics/power, sensors, communication and hydraulics result matrix.
+Legacy `check-runs` and `check-runs/cancel` are route context. Check cancellation
+that stops active physical work shall use the global STOP/ABORT_ALL web action;
+there shall be no exact-run stop button. Backend/local cancellation contracts remain
+unchanged. Hydraulic checks require reviewed authorization and observed stop evidence.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ SYSTEM CHECKS                                                        │
-│  Presets:   [Minimal]  [Medium]  [Maximum]   [Run]  [Cancel]         │
+│ STATUS03: SYSTEM CHECKS                                              │
+│  Presets: [Minimal] [Medium] [Maximum] [Run] · global STOP in shell      │
 │  Results:   electronics/power: pass · sensors: pass                  │
 │             communication: skipped · hydraulics: not run             │
 └──────────────────────────────────────────────────────────────────────┘
@@ -337,7 +399,7 @@ System Checks shall run the self-test scenarios (`check-runs` with a chosen chec
 
 ### UI-F-013 — Updates (firmware role picker, upload, activate)  [priority: M · status: planned] {CHANGED:2026-11-14}
 
-Updates shall drive supported firmware staging/verification/activation for an explicit
+Debug07 shall retain firmware Updates and drive supported staging/verification/activation for an explicit
 role and actual hardware target. WC comprises separate CCU and PSU firmware targets;
 the UI shall distinguish them and show unsupported PSU transport/recovery explicitly,
 not send a CCU image to the PSU or imply the legacy WC role updates both. PC/VC
@@ -348,7 +410,7 @@ cancel/resume/recovery only where actually supported. Legacy `updates/begin`,
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ UPDATES                                                              │
+│ DEBUG07: FIRMWARE UPDATES                                             │
 │  Target: WC-CCU / WC-PSU / PC / VC, actual device and capability     │
 │  [Choose file] Bytes ACKed / total | Integrity verified separately   │
 │  [Activate verified image] [Cancel if supported] | Running version ? │
@@ -382,9 +444,11 @@ physical driver qualification remains outside the Web UI implementation scope.
 
 ### UI-F-014 — Complete screen and interaction contract  [priority: M · status: planned] {NEW}
 
-The product shall expose the nine existing sections and their setup, zone, operation,
-fault, confirmation, recovery and configuration subwindows as specified in
-`screen-specification.md` W00-W23. Every visible element shall have the documented
+The product shall expose Home01 and the six bottom destinations in UI-F-026,
+retaining the existing setup, zone, operation, fault, confirmation, recovery and
+configuration workflows as secondary views under their specified new owners.
+Legacy `screen-specification.md` W00-W23 workflow IDs remain trace references,
+not a requirement for nine top-level tabs. Every visible element shall have the documented
 purpose, data/action source, validation, availability and failure behavior. Mobile,
 tablet and desktop shall offer equivalent safe functions without simulator controls.
 
@@ -398,7 +462,7 @@ tablet and desktop shall offer equivalent safe functions without simulator contr
 
 ### UI-F-015 — Passwordless onboarding and topology commissioning  [priority: M · status: planned] {NEW}
 
-The product shall guide local access, WiFi provisioning, time validity, real device
+Cfg04 Common Configuration shall guide first setup: local access, WiFi provisioning, time validity, real device
 discovery, hydraulic mapping, calibration, bounded checks and explicit arming in
 W01-W04. It shall distinguish discovered serial identities from commissioned stable
 zone identities, permit supported network add/remove/retype and VC replacement or
@@ -417,7 +481,7 @@ having a WC-hosted website or local display.
 
 ### UI-F-016 — Zone policy and complete schedule editor  [priority: M · status: planned] {NEW}
 
-W05-W07 shall edit each explicitly selected zone's OFF, scheduled-volume or
+Cfg04 (legacy W05-W07 workflows) shall edit each explicitly selected zone's OFF, scheduled-volume or
 moisture-campaign policy with dose basis, plant count, hard limits and a server-derived
 effective preview. Daily, selected weekdays, anchored every-N-days, multiple start
 times and monthly day shall use human-readable controls, not raw bitmasks. Moisture
@@ -435,7 +499,7 @@ Unsaved, accepted, durable, pending and effective configurations shall remain di
 
 ### UI-F-017 — Soil moisture calibration and campaign explanation  [priority: M · status: planned] {NEW}
 
-W08 shall show the selected zone's own soil sensor, calibration basis, sample age,
+Cfg04 calibration (legacy W08) shall show the selected zone's own soil sensor, calibration basis, sample age,
 validity, hysteresis, subdose, soak, remaining campaign allowance and stop reason.
 Calibration shall validate dry/wet references and direction; ambient humidity and
 uncalibrated raw percentage shall not be presented as volumetric soil water content.
@@ -451,11 +515,21 @@ Sensor fallback shall be separately enabled and conspicuous, never implicit.
 
 ### UI-F-018 — Manual delivery, STOP and ABORT_ALL  [priority: M · status: planned] {NEW}
 
-W09-W11 shall require an explicit commissioned target and bounded volume/duration
-for manual start, share automatic safety gates and budgets, show operation identity
-and lifecycle, and keep STOP(operation_id) separate from ABORT_ALL. STOP shall not
-wait for confirmation or form validity; ABORT_ALL shall not wait for a modal and
-shall explain its automatic-suspension latch after dispatch. Neither an HTTP success
+Control02 IRG shall request exactly one configured bounded manual dose for an
+explicit commissioned target, independent of automatic mode, including moisture
+maintenance. It shall have no amount editor. Cfg04 shall explicitly configure the
+manual amount, amount basis and maximum runtime; Start shall remain disabled with
+a reason when this policy or required safety/readiness evidence is missing/invalid.
+Manual starts share automatic safety gates and budgets, idempotency, exact target
+binding and lifecycle evidence; acceptance shall not imply running or delivery.
+
+The only web stop action shall be persistent global STOP dispatching ABORT_ALL;
+no exact-operation STOP(operation_id), pump Stop or equivalent secondary stop button
+shall be exposed. Backend exact-operation STOP and fixed-hardware local STOP remain
+unchanged. Global STOP shall not wait for confirmation, form validity, navigation
+or a queued-cancel review, and shall explain its automatic-suspension latch after
+dispatch. A disconnected browser shall show dispatch uncertainty, not success.
+Neither an HTTP success
 nor an actuator command echo shall be labeled physically stopped, closed or isolated.
 Re-enable shall be a separate deliberate readiness-gated action, not a side effect of
 acknowledging a fault or dismissing a dialog.
@@ -469,7 +543,8 @@ the exact fresh waiting row and authority; changed provenance/row, hidden view o
 expiry shall invalidate it. If that operation became active, cancellation shall be
 refused, never converted to STOP. Ambiguous outcomes shall block further queued
 mutations in that view and reconcile by reads only, without replay or re-enable.
-The review shall not obstruct immediate STOP or ABORT_ALL.
+The review shall not obstruct immediate global STOP/ABORT_ALL. This queued-only,
+non-stop action remains separate; it shall not be renamed or converted into a stop.
 
 - **Origin:** new · webui2.md §4.2 · system.md §§4-6
 - **Added:** 2026-11-14 · **Changed:** 2026-12-02
@@ -481,7 +556,8 @@ The review shall not obstruct immediate STOP or ABORT_ALL.
 
 ### UI-F-019 — Fault inbox and uncertainty-aware recovery  [priority: M · status: planned] {NEW}
 
-W12-W13 shall show durable scoped fault evidence, first/last occurrence, affected
+Debug07 fault inbox/detail views (legacy W12-W13), linked from Status03 health
+and inhibit summaries, shall show durable scoped evidence, first/last occurrence, affected
 paths, inhibit reasons and required manual actions, with acknowledgement, condition
 clearance, requalification and re-arm independently visible. Missing data shall be
 unknown; expired data shall be stale, not green. Browser reconnection shall reconcile
@@ -498,7 +574,7 @@ unconfirmed mutation automatically.
 
 ### UI-F-020 — Maintenance, tank reconciliation and shutdown  [priority: M · status: planned] {NEW}
 
-W14-W15 shall distinguish priming/loading lines, entering measured tank refill,
+Cfg04 maintenance (legacy W14-W15) shall distinguish priming/loading lines, entering measured tank refill,
 bounded air blow-out and safe power-off. They shall show setup prerequisites,
 exclusive ownership, water versus air accounting, phase progress, stop access,
 inventory uncertainty and observed readiness. They shall never infer a full tank
@@ -515,13 +591,16 @@ request acceptance with safe removal of power.
 
 ### UI-F-021 — History, telemetry and diagnostic evidence  [priority: M · status: planned] {NEW}
 
-W16-W18 shall show operation attribution, requested/common-meter/estimated and
-uncertain destination volumes, outcomes and isolation quality separately. History
+Logs05 and History06 Operations (legacy W16) shall show operation attribution, requested/common-meter/estimated and
+uncertain destination volumes, outcomes and isolation quality separately. History06
 filters, cursor paging, chart tables and export shall report actual retained coverage,
 gaps, clock validity and calibration revisions. Device diagnostics shall distinguish
 link health from hydraulic evidence and expose unavailable sensors as unsupported,
 not fabricated measurements. Resettable diagnostic statistics shall be separate
-from lifetime safety and service counters.
+from lifetime safety and service counters. History06 telemetry shall offer typed
+multi-series graphs, current values and downloads, plus a separate accessible
+historical bucket table equivalent to the graph query, precision, gaps and coverage.
+The current-values table is not that historical alternative (UI-T-013).
 
 Recent and retained-ID operation views and CSV/JSON exports shall preserve and
 strictly validate recorded rejection (integer 0..12), effective revision (canonical
@@ -545,9 +624,9 @@ read; historical evidence shall not promote readiness or authorize actuation.
 
 ### UI-F-022 — System checks and verified firmware result  [priority: M · status: planned] {NEW}
 
-W19-W20 shall show check scope and physical effects before execution, require explicit
+Status03 checks (legacy W19) shall show scope and physical effects before execution, require explicit
 hydraulic consent, preserve PASS/FAIL/UNSUPPORTED/SKIPPED/INCOMPLETE and verify stop
-after cancellation. Firmware selection shall identify role and actual device/hardware,
+after global STOP/ABORT_ALL. Debug07 firmware (legacy W20) selection shall identify role and actual device/hardware,
 compatibility, power and recovery support; staged bytes, integrity verified, activation
 accepted and new version observed after reboot shall be separate states. Unsupported
 cancel, resume, rollback or update targets shall not be represented as functional.
@@ -562,7 +641,8 @@ cancel, resume, rollback or update targets shall not be represented as functiona
 
 ### UI-F-023 — Diagnostic settings, backup and reset review  [priority: M · status: planned] {NEW}
 
-W21-W23 shall show bounded setting edits with units, immutable hard limits, config
+Cfg04 settings/backup/reset (legacy W21-W23), with advanced diagnostics in Debug07,
+shall show bounded setting edits with units, immutable hard limits, config
 revision and effective readback, plus backup export, validated import preview and
 explicit network-only versus irrigation reset. Import and reset shall disarm affected
 watering, preserve protected counters and historical identity, exclude WiFi secrets
@@ -610,5 +690,58 @@ STOP, active operation identity or stale-state warnings.
 - **Trace:** UI-F-003 · UI-T-005
 - **Verify:** UI-AC-02 · UI-AC-03 · UI-AC-18 (planned)
 - **Task:** GP-29/GP-35
+- **Evidence:** —
+- **Deprecated by:** —
+
+### UI-F-026 — Approved shell and retained workflow ownership  [priority: M · status: planned] {NEW}
+
+The brand shall navigate to Home01 and be the only interactive header element.
+The bottom shell shall expose Control02, Status03, Cfg04, Logs05, History06 and
+Debug07 plus always-accessible global STOP/ABORT_ALL. Home shall select no bottom
+destination; each other destination shall select exactly one. Compact layouts shall
+retain every destination and STOP without overlap or reliance on hover.
+
+Home owns overview; Control owns bounded IRG, read-only effective enable hierarchy and live operations;
+Status owns detailed health, readiness and checks, with links to Debug fault
+inbox/details; Cfg owns Common
+Configuration/first setup, topology, automatic/manual policy, full schedule,
+calibration, maintenance/shutdown, settings, backup/import/reset; Logs owns retained
+irrigation/usage/events; History owns Operations filtering/detail/export and distinct
+telemetry graph/current/download; Debug owns advanced owner/service diagnostics and
+firmware transfer/update. Secondary routes shall preserve legacy functionality,
+safety, exact data/export semantics and accessibility, not silently remove features.
+
+- **Origin:** approved IA and workflow relocation
+- **Added:** 2026-12-06 · **Changed:** —
+- **Trace:** UI-F-004 · UI-F-005 · UI-F-014 · UI-F-018 · UI-F-025
+- **Verify:** UI-AC-19 · UI-AC-21 · UI-AC-22 · UI-AC-24 (planned)
+- **Task:** GP-29/GP-35
+- **Evidence:** —
+- **Deprecated by:** —
+
+### UI-F-027 — Hierarchical enable and bounded manual policy  [priority: M · status: planned] {NEW}
+
+The commissioned tree shall retain stable zone binding and grouped PC outlets,
+with exactly four line slots per actual PC, never four synthetic global lines.
+Discovery/display of multiple PCs shall not imply multi-PC execution support;
+unsupported execution shall be unavailable with its capability reason.
+
+Line OFF shall be an effective override for every descendant VC while preserving
+each child's configured enable flag and policy. The reviewed scoped transition
+shall stop active and cancel queued work belonging to that line, not unrelated work;
+this enable mutation is not an exact-operation stop button or queued-cancel shortcut.
+Its target/revision, impact, command acceptance, persisted setting and observed
+quiescence shall remain distinct, including uncertain failure reconciliation.
+Line ON shall only remove that override subject to readiness; it shall not directly
+dispatch work, rearm automation, clear the ABORT_ALL latch or overwrite child flags.
+VC enable and manual admission shall respect all ancestor overrides and safety gates.
+IRG shall obey UI-F-018's separately configured amount/basis/runtime policy, with
+no inheritance inferred from automatic moisture/portion mode and no inline editor.
+
+- **Origin:** approved topology, enable and IRG semantics
+- **Added:** 2026-12-06 · **Changed:** —
+- **Trace:** UI-F-006 · UI-F-007 · UI-F-009 · UI-F-015 · UI-F-016 · UI-F-018 · UI-T-011
+- **Verify:** UI-AC-20 (planned)
+- **Task:** GP-09/GP-25/GP-29
 - **Evidence:** —
 - **Deprecated by:** —

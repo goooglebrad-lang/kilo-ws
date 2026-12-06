@@ -49,7 +49,10 @@ navigation** (`S01.NAV`) as screen 01, unchanged:
 - Navigation, offline behavior and the emergency stop behave exactly as on
   screen 01. `S01.NAV.STOP` immediately dispatches `ABORT_ALL` without
   pre-confirmation and is not blocked by this screen, its review sheet, or an
-  offline link. This screen adds no shell behavior.
+  offline link. STOP attempts safety dispatch even offline and reports delivery
+  as pending/unknown until reconciled; it never claims that an unreachable
+  controller has stopped. Ordinary offline writes remain disabled. Modal focus
+  containment must retain keyboard and assistive-technology access to STOP.
 
 The control screen is a section destination, not a replacement for the main
 home screen (screen 01). The brand still returns to the home screen.
@@ -62,6 +65,8 @@ read-only control view of the device hierarchy:
 
 - **PC** (`S02.TREE.PC`) — the root, identified by address/identity; it has
   exactly **four hydraulic lines**, `Line 1` … `Line 4` (`S02.TREE.LINE`).
+  Repeat this group for each actual commissioned PC, never invent additional
+  PCs or lines; multi-PC execution is gated by reported controller capability.
 - **Hydraulic line** — a line is used in exactly one of two ways:
   **irrigating flowers directly** (flower-fed) or **feeding connected VCs**
   (VC-fed). It is never both; a line with neither is empty.
@@ -93,6 +98,13 @@ the line carries IRG; a VC-fed line row has no IRG, but each of its VCs does.
 The PC never carries IRG: irrigating "everything" is not offered on this
 screen.
 
+A commissioned zone may group multiple PC outlets/lines. Show the shared-zone
+reference and full outlet set, with one canonical flower-bearing group IRG
+entry; participating line rows do not gain independent or duplicate starts.
+Resolve the exact stable zone/binding revision at review. This is separate
+from grouping flowers into a count, and never implies independent actuation of
+each physical outlet. Unassigned/conflicting targets remain visible but blocked.
+
 A tree row shows, as applicable: role icon; name/address; mode and options;
 flower count; ON/OFF **as a state word**, not a button; irrigation state when
 active (`IRRIGATING`); and the IRG button when the item has flowers. The tree
@@ -111,15 +123,19 @@ sheet (`S02.IRG`). The sheet is the decision point and shows:
 
 - the target and its hardware path (line/VC, PC);
 - the flower count;
-- the dose basis and the controller-computed requested amount;
+- the configured fixed manual dose, controller-computed amount and runtime cap;
 - the current admission gates;
-- an explicit warning that water starts and that the schedule is not changed;
+- an explicit warning that an accepted request may queue before water starts
+  and that the schedule is not changed;
 - `Start irrigation` (`S02.IRG.START`) and `Cancel` (`S02.IRG.CANCEL`).
 
 The manual run:
 
-- requests irrigation of **the target's flowers** using the target's configured
-  dose policy; it does not invent a dose;
+- requests irrigation of **the commissioned target's flowers** using a
+  configured fixed, bounded manual dose, independent of its automatic mode;
+  it does not start a humidity campaign or use the automatic dose as a fallback;
+- has no amount editor; configure the manual dose and maximum runtime in cfg;
+  missing/invalid dose or runtime bound inhibits `START`;
 - does **not** change the schedule, mode, flower count, or ON/OFF state;
 - is one logical request per press; a double press, timeout, or browser retry
   must not create two runs (request identity/idempotency);
@@ -129,15 +145,18 @@ The manual run:
   on an unrelated field starts water.
 
 After `START`, the sheet shows the request's accepted/queued/running status and
-then the completed/failed result with the reason. `Close` (`S02.IRG.CLOSE`)
+then the terminal outcome with the reason. `Close` (`S02.IRG.CLOSE`)
 dismisses the sheet and **does not stop** the operation. The shared STOP
-(`S01.NAV.STOP`) remains the only emergency stop; this screen never adds a
-second stop control or retargets STOP.
+(`S01.NAV.STOP`) dispatches `ABORT_ALL` and is the only web stop control,
+including operation detail: no active-operation stop/cancel button is offered.
+The separately guarded cancellation of an exact fresh queued-only row remains
+available in queue detail; it refuses an active race without converting to STOP.
 
 IRG is disabled, with the reason kept visible, when:
 
 - the connection is offline or the data is stale;
-- the target is OFF (a manual run does not enable it);
+- the target is effectively OFF, including a VC under an OFF parent line (a
+  manual run does not enable it);
 - the target is already `IRRIGATING` (queue admission is an open point).
 
 A missing dose basis, failed gate, or unknown admission does not hide the
@@ -150,12 +169,13 @@ item without flowers.
 - **Loading** — skeleton rows; never fake devices or fabricated counts.
 - **No PC / no lines** — a tree-level empty state, distinct from unknown.
 - **Stale/offline** — the last-known tree stays visible and is marked stale;
-  every IRG is disabled; no controller command is dispatched.
+  every IRG and ordinary write is disabled; safety `ABORT_ALL` dispatch remains
+  available with delivery/result uncertainty shown.
 - **OFF item** — the state is shown; IRG stays visible but disabled.
 - **Busy/irrigating** — the target row shows `IRRIGATING`; IRG is disabled;
   progress is never fabricated, and a missing phase is unknown.
-- **Review open** — only the review's controls are active inside the sheet;
-  navigation and STOP follow the shared shell rules and stay available.
+- **Review open** — review focus guards accidental starts; navigation follows
+  the shared shell rules and STOP remains reachable outside modal containment.
 - **Dispatch failure/unknown** — shown honestly with retry guidance; never
   presented as "watering started".
 - **Unknown is not zero** — a missing amount, flower count, mode, or state is
@@ -209,7 +229,7 @@ cannot show the dimming.
 | PC row | Root identity; groups the four lines; no actuator |
 | Line row | Usage (`flower-fed`, `VC-fed`, or `empty`), mode/options, counts, ON/OFF state |
 | Flower count | Number of direct flowers (line) or flowers of a VC; a count, not a target |
-| ON/OFF | Read-only state word; an OFF target cannot be irrigated |
+| ON/OFF | Configured and effective state; parent OFF inhibits every connected VC without overwriting child enablement |
 | IRG | Manual-run entry; only on a flower-fed line or a VC |
 | `IRRIGATING` | Operation state on the target row when a run is active |
 
@@ -225,11 +245,11 @@ child rows. The owning line or VC row is the target for IRG.
 +-----------------------------------------------------------------------------+
 |  Target     Line 1 · PC-01 · flower-fed · by-time daily 06:30               |
 |  Flowers    12                                                              |
-|  Basis      12 flowers × 50 ml/plant                                        |
+|  Basis      configured fixed manual dose; runtime cap 120 s                 |
 |  Amount     ≈ 600 ml (controller-computed)                                  |
 |  Gates      ✔ connected · ✔ ON · ✔ ready · tank 4.2 L                      |
 |                                                                             |
-|  ⚠ Starts water flow now. The schedule is not changed.                     |
+|  ⚠ Requests bounded irrigation; may queue. Schedule unchanged.              |
 +-----------------------------------------------------------------------------+
 |  [Cancel]                                          [Start irrigation]       |
 +-----------------------------------------------------------------------------+
@@ -276,18 +296,18 @@ the run. `Cancel` on the review closes it without dispatching anything.
 | `S02.VIW` | Control view content | Region | Between the shared shell bands |
 | `S02.TREE` | Control device tree | Region (scroll) | Read-only PC / line / VC hierarchy |
 | `S02.TREE.PC` | PC root row | Row | Address/identity; exactly four lines |
-| `S02.TREE.LINE` | Hydraulic line row | Repeated row | Stable identity `[line-1]` … `[line-4]` |
+| `S02.TREE.LINE` | Hydraulic line row | Repeated row | Stable commissioned PC/line identity; local label `line-1` … `line-4` |
 | `S02.TREE.LINE.NAME` | Line name | Text | `Line 1` … `Line 4` |
 | `S02.TREE.LINE.MODE` | Line usage/mode | Text | `by-time` summary; `VC-fed`; `(empty)` |
 | `S02.TREE.LINE.FLOWERS` | Direct flower count | Text | `N flowers` on a flower-fed line |
 | `S02.TREE.LINE.ONOFF` | Line ON/OFF state | Status text | `ON` / `OFF`; not a button |
-| `S02.TREE.LINE.IRG` | Line IRG button | Button | Flower-fed line only; identity `[irg-line-<n>]` |
-| `S02.TREE.VC` | VC row | Repeated row | Under a VC-fed line; identity by address |
+| `S02.TREE.LINE.IRG` | Line IRG button | Button | Flower-fed line only; instance identity includes commissioned PC and zone |
+| `S02.TREE.VC` | VC row | Repeated row | Under a VC-fed line; stable commissioned zone/binding identity, address is a label |
 | `S02.TREE.VC.ADDR` | VC address/identity | Text | e.g. `VC-A · 0x21` |
 | `S02.TREE.VC.MODE` | VC mode/options | Text | `by-time` or `by-humidity` summary |
 | `S02.TREE.VC.FLOWERS` | VC flower count | Text | 1..N |
 | `S02.TREE.VC.ONOFF` | VC ON/OFF state | Status text | `ON` / `OFF`; not a button |
-| `S02.TREE.VC.IRG` | VC IRG button | Button | Identity `[irg-vc-<addr>]` |
+| `S02.TREE.VC.IRG` | VC IRG button | Button | Instance identity includes commissioned PC, zone and binding, not address alone |
 | `S02.TREE.IRG` | IRG buttons (all) | Repeated button | Generic role; one per flower-bearing item |
 | `S02.TREE.IRRIGATING` | Irrigating state | Status text | On the target row; sourced from the operation |
 | `S02.TREE.STATE` | Tree state banner | Banner | Stale/offline/loading/empty |
@@ -295,14 +315,14 @@ the run. `Cancel` on the review closes it without dispatching anything.
 | `S02.IRG` | Irrigate review sheet | Dialog/sheet | Manual-run review for one target |
 | `S02.IRG.TARGET` | Target summary | Text | Line/VC, PC, usage, mode |
 | `S02.IRG.FLOWERS` | Flower count | Text | Number of flowers in the target |
-| `S02.IRG.BASIS` | Dose basis | Text | Flowers × configured per-plant dose |
+| `S02.IRG.BASIS` | Dose basis | Text | Configured fixed manual dose and runtime cap; independent of automatic mode |
 | `S02.IRG.AMOUNT` | Requested amount | Text | Controller-computed; unknown allowed |
 | `S02.IRG.GATES` | Admission gates | Status list | Connection, ON, readiness, tank/budget |
-| `S02.IRG.WARN` | Effect warning | Text | Starts water; schedule unchanged |
+| `S02.IRG.WARN` | Effect warning | Text | Requests irrigation; may queue; schedule unchanged |
 | `S02.IRG.START` | Start irrigation | Button | Disabled unless gates pass; no double dispatch |
 | `S02.IRG.CANCEL` | Cancel | Button | Default focus; dispatch-free |
 | `S02.IRG.PROGRESS` | Progress | Status | Accepted / queued / running |
-| `S02.IRG.RESULT` | Result | Status | Completed / failed / unknown, with reason |
+| `S02.IRG.RESULT` | Result | Status | Completed / rejected / cancelled / aborted / expired / skipped / failed; unknown pending reconciliation |
 | `S02.IRG.CLOSE` | Close | Button | Dismisses; does not stop |
 | `S02.IRG.ERROR` | Dispatch error | Text | Failure/unknown, with retry guidance |
 
@@ -321,7 +341,7 @@ the run. `Cancel` on the review closes it without dispatching anything.
 | `S02.IRG.F1` | Review summary | Sheet open | Shows target, flowers, dose basis, amount, gates and warning |
 | `S02.IRG.F2` | Gate enforcement | Gate update | `START` enabled only when all required gates are known to pass |
 | `S02.IRG.F3` | One logical start | START click/retry | Idempotent request; double press or retry does not create a second run |
-| `S02.IRG.F4` | Progress/result | Operation update | Shows accepted/queued/running then completed/failed/unknown |
+| `S02.IRG.F4` | Progress/result | Operation update | Shows accepted/queued/running and all terminal outcomes; unknown stays pending reconciliation |
 | `S02.IRG.F5` | Cancel/close | Cancel or Close | Cancel dispatches nothing; Close dismisses and does not stop |
 | `S02.IRG.F6` | No configuration change | Any IRG flow | Never changes schedule, mode, flower count, ON/OFF or binding |
 
@@ -339,15 +359,22 @@ the run. `Cancel` on the review closes it without dispatching anything.
   options, 1..N flowers, ON/OFF state, and `S02.TREE.VC.IRG`.
 - **Flower counts** — a number on the owning line/VC. There are no per-flower
   nodes and no per-flower settings; a count is not a target and has no IRG.
-- **ON/OFF** — read-only state. ON means the line/VC is enabled; OFF means it
-  is disabled and cannot be irrigated. This screen never toggles it.
-- **IRG** — one button per flower-bearing item. It requests a manual run for
-  that item's flowers only; it does not include sibling lines/VCs.
+- **ON/OFF** — read-only configured enablement and effective eligibility. A VC
+  is effectively OFF whenever its parent line is OFF, while its configured
+  enablement is preserved and shown separately (for example `configured ON,
+  effective OFF: parent line OFF`). OFF stops active affected work and cancels
+  queued affected work; ON never clears abort/fault, rearms, or directly
+  dispatches a run. This screen never toggles it.
+- **IRG** — one canonical button per commissioned flower-bearing target. It
+  requests that zone's flowers and complete bound outlet set, not unrelated
+  siblings. Grouped lines reference the one shared target rather than gaining
+  independent starts.
 - **No PC-wide or line-wide "irrigate all"** — a VC-fed line row and the PC
   have no IRG. This avoids an unintended cascade across VCs/lines.
 - **Ordering and identity** — lines keep the controller's `Line 1` … `Line 4`
-  order; VCs are ordered by address; targets keep their stable line number or
-  VC address across re-renders and sorting.
+  order; VCs are ordered by address. Commands use stable commissioned zone and
+  binding identities including the owning PC, not row indices or mutable
+  addresses alone; rebinding is a reviewed cfg edit, never a discovery effect.
 - **Scrolling** — the tree scrolls independently; the shell stays fixed. Long
   line/VC labels are truncated visibly with the full value in the accessible
   label, never silently hidden.
@@ -362,32 +389,53 @@ the run. `Cancel` on the review closes it without dispatching anything.
 | `S02.TREE.LINE.IRG` | `[💧 IRG]` | Manual-run entry for a flower-fed line | Enabled / disabled | Opens the review | Disabled offline/stale/OFF/irrigating; opens when gates/dose fail to show the reason |
 | `S02.TREE.VC.IRG` | `[💧 IRG]` | Manual-run entry for a VC | Enabled / disabled | Opens the review | Disabled offline/stale/OFF/irrigating; opens when gates/dose fail to show the reason |
 | `S02.IRG.TARGET` | `Line 1 · PC-01 · flower-fed` | Stable target identity and path | Text | States what will be irrigated | Never inferred from the current row index |
-| `S02.IRG.FLOWERS` | `12` | Flower count of the target | Number or unknown | Basis for the dose | Unknown blocks `START` |
-| `S02.IRG.BASIS` | `12 flowers × 50 ml/plant` | Configured dose policy | Text or unknown | Shows the calculation | No silent default dose |
+| `S02.IRG.FLOWERS` | `12` | Flower/plant count of the target, not number of grouped PC outlets | Number or unknown | Dose basis where manual policy is per-plant; outlet set shown separately in target path | Unknown required basis blocks `START` |
+| `S02.IRG.BASIS` | `fixed manual dose; cap 120 s` | Manual policy independent of automatic mode | Text or unknown | Shows fixed bounded dose and runtime cap, no editor | Missing/invalid dose or cap blocks START |
 | `S02.IRG.AMOUNT` | `≈ 600 ml` | Controller-computed request | Known / unknown | Shows the bounded requested volume | Unknown blocks `START` |
 | `S02.IRG.GATES` | `✔ connected · ✔ ON · ✔ ready` | Admission summary | Pass / fail / unknown | Explains admission | Any fail/unknown disables `START` |
-| `S02.IRG.WARN` | `⚠ Starts water flow now...` | Effect warning | Static | Prevents accidental start | Always shown before `START` |
+| `S02.IRG.WARN` | `Requests irrigation; may queue` | Effect warning | Static | Acceptance is not water flow | Always shown before `START` |
 | `S02.IRG.START` | `[Start irrigation]` | Dispatch the manual run | Enabled / disabled | Sends one idempotent request | Only when gates and amount are known to pass |
 | `S02.IRG.CANCEL` | `[Cancel]` | Dismiss | Enabled | Closes without dispatch | Default focus; no side effect |
 | `S02.IRG.PROGRESS` | `accepted` / `running` | Operation phase | Accepted / queued / running | Tracks the request | Missing phase is unknown |
-| `S02.IRG.RESULT` | `completed` / `failed` | Operation outcome | Completed / failed / unknown | Reports the result and reason | Never claims physical delivery from dispatch alone |
+| `S02.IRG.RESULT` | `completed` / `aborted` | Operation outcome | Completed / rejected / cancelled / aborted / expired / skipped / failed; unknown pending | Reports reason and evidence | Never claims physical delivery from dispatch alone |
 | `S02.IRG.CLOSE` | `[Close]` | Dismiss | Enabled | Closes the sheet | Does not stop the operation |
 | `S02.IRG.ERROR` | `dispatch failed` | Failure/unknown | Error | Explains retry/safety guidance | No automatic retry loop |
 
-### 3.5 Open Points
+### 3.5 Resolved Decisions And Request Lifecycle
+
+The fixed manual-dose policy, review-before-start, parent OFF gating, preserved
+child enablement, and global `ABORT_ALL`-only web stop are approved requirements,
+not open alternatives. Manual admission is independent of automatic mode but
+does not bypass effective OFF, disarmed authority, latched abort/fault, tank,
+budget, freshness, mapping or hardware safety gates. Four lines belong to each
+actual PC; grouped outlets retain their commissioned zone/binding identity.
+
+Every Start carries one request identity, target/binding identity, configuration
+revision, fixed dose and runtime bound. The controller revalidates admission at
+dispatch and execution. Accepted/queued does not mean running or water delivered.
+Report all controller terminal outcomes, including completed, rejected,
+cancelled, aborted, expired, skipped and failed, with reasons; transport unknown
+is not a terminal outcome. Keep unresolved requests pending across close/reopen,
+reconnect and reload; reconcile by request/operation
+identity before retrying. Any retry of that logical request reuses its identity;
+never automatically enqueue a new run after timeout or reconnect. Cancel before
+Start is dispatch-free; Close after Start only dismisses. STOP remains accessible
+through every review/progress/error state, even offline, with no local stop.
+
+### 3.6 Open Points
 
 | Label | Question | Tentative treatment |
 | --- | --- | --- |
-| 02-OP1 | Should IRG start water directly, or open a review first? | Use the review sheet (this draft); starting water without a review is unsafe and conflicts with the `W23` review expectation. Confirm the desired one-press behavior. |
-| 02-OP2 | What exactly is the manual-run dose for a line/VC — configured per-plant dose × flowers, a fixed manual amount, or an operator-entered amount? | Show the controller-computed dose from the configured policy (flowers × per-plant dose); unknown blocks start; confirm whether an amount field is ever needed on this screen. |
-| 02-OP3 | Can a manual IRG run when the target is OFF, or when automatic irrigation is suspended/armed? | Disable IRG when the target is OFF; treat suspension/authority as a gate; confirm whether manual runs may override either. |
-| 02-OP4 | May IRG queue behind an active run, or is it one manual request at a time? | Disable IRG on the active target and show `IRRIGATING`; confirm queue admission for other targets and whether multiple manual runs may coexist. |
-| 02-OP5 | Should the PC or a VC-fed line ever have an "irrigate all" button? | No; only flower-bearing items get IRG. Confirm that no whole-line or whole-system shortcut is required. |
+| 02-OP1 | Resolved: review before start. | IRG opens the review; no direct start. |
+| 02-OP2 | Resolved: manual dose. | Fixed bounded configured manual dose independent of automatic mode; no amount editor; missing dose/runtime inhibits Start. |
+| 02-OP3 | Resolved: manual authority. | No effective-OFF or safety/arming override; automatic mode does not select the manual policy. |
+| 02-OP4 | Controller queue/concurrency capacity for other targets. | Disable IRG on the active target; other targets use explicit controller admission/capability gates. If accepted/queued, show that phase, not running; unknown capacity never authorizes speculative dispatch. |
+| 02-OP5 | Resolved: IRG placement. | Only flower-bearing line/VC targets have IRG, not PC or VC-fed line. |
 | 02-OP6 | Does "IRG" need a full word (for example `Irrigate`) for clarity/localization? | Use the compact `IRG` label with the water icon and an accessible "Irrigate flowers of <target>" name; confirm the label and translation. |
-| 02-OP7 | Should the review offer a per-operation stop link (as `W10`) in addition to the shared STOP? | Keep only the shared STOP on this screen; a per-operation detail/stop link is a possible follow-up, not a second emergency stop. |
-| 02-OP8 | Should the control tree show the cfg-only `Valve`, `Settings`, and `Flowers (N)` child rows? | Hide them in this draft to keep the target rows compact; show flower counts inline. Confirm the desired tree depth. |
-| 02-OP9 | How are operation progress and result sourced, and how long is a completed result retained? | Use the `W10` operation record; label phases as reported; do not infer completion from elapsed time. |
-| 02-OP10 | Is the screen numbering map 01 main, 02 control, 03 status, 04 cfg, 05 logs, 06 history correct? | Use this map; the control screen is 02 and the status draft (`03_status_draft.md`) is screen 03. Confirm before implementation. |
+| 02-OP7 | Resolved: web stop scope. | Shared STOP dispatching ABORT_ALL is the only web stop; operation details have no exact-operation stop button. |
+| 02-OP8 | Resolved: control tree depth. | Hide cfg-only Valve/Settings/Flowers child rows; counts stay inline. |
+| 02-OP9 | Operation API, reconciliation storage and retention details. | Use the W10 record and lifecycle in §3.5; implementation must supply identity lookup and retained outcomes, never infer completion from elapsed time. |
+| 02-OP10 | Resolved: numbering. | 01 main, 02 control, 03 status, 04 cfg, 05 logs, 06 history. |
 
 ## 4. Full Screen Examples
 
@@ -428,11 +476,11 @@ no IRG.
 +-----------------------------------------------------------------------------+
 |  Target     Line 1 · PC-01 · flower-fed · by-time daily 06:30               |
 |  Flowers    12                                                              |
-|  Basis      12 flowers × 50 ml/plant                                        |
+|  Basis      configured fixed manual dose; runtime cap 120 s                 |
 |  Amount     ≈ 600 ml (controller-computed)                                  |
 |  Gates      ✔ connected · ✔ ON · ✔ ready · tank 4.2 L                      |
 |                                                                             |
-|  ⚠ Starts water flow now. The schedule is not changed.                     |
+|  ⚠ Requests bounded irrigation; may queue. Schedule unchanged.              |
 +-----------------------------------------------------------------------------+
 |  [Cancel]                                          [Start irrigation]       |
 +-----------------------------------------------------------------------------+
@@ -488,5 +536,6 @@ available.
 ```
 
 While Line 1 is irrigating, its IRG is disabled to prevent a duplicate run.
-Other targets remain visible; their admission while a run is active is an open
-point. The shared STOP is the only stop control here.
+Other targets remain visible; their admission while a run is active depends on
+reported controller queue/concurrency capability. Unknown admission blocks Start.
+The shared STOP is the only web stop control.

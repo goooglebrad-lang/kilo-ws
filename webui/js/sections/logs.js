@@ -160,7 +160,7 @@ function renderCanonicalEventList(el, entries, opts) {
   if (!entries || entries.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 8;
+    td.colSpan = 9;
     td.textContent = t("log_events_empty");
     tr.appendChild(td);
     tbody.appendChild(tr);

@@ -20,7 +20,7 @@ jobs:
           sudo apt-get install -y cmake gcc g++ make
 
       - name: Configure
-        run: cmake -S . -B build/host -G "${{ matrix.generator }}" -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        run: cmake -S . -B build/host -G "${{ matrix.generator }}" -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DIRR_BUILD_TARGET=OFF
 
       - name: Build
         run: cmake --build build/host --parallel
@@ -46,7 +46,7 @@ jobs:
           sudo apt-get install -y cmake gcc g++ make doxygen graphviz
 
       - name: Configure (docs enabled)
-        run: cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_BUILD_DOCS=ON
+        run: cmake -S . -B build/host -DCMAKE_BUILD_TYPE=Debug -DIRR_BUILD_DOCS=ON -DIRR_BUILD_TARGET=OFF
 
       - name: Generate Doxygen documentation
         run: cmake --build build/host --target docs

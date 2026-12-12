@@ -113,6 +113,7 @@ function activate(event) {
   }
   if (name !== "control") leaveControl();
   if (name !== "history") leaveHistory();
+  if (name !== "logs") leaveLogs();
   if (name !== "diagnostics") leaveDiagnostics();
   if (name !== "system-checks") leaveSystemChecks();
   if (name !== "watering") leaveWatering();

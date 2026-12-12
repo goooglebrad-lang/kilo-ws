@@ -18,7 +18,9 @@ test("WiFi preserves an untouched secret and requires an explicit clear", async 
   await page.evaluate(() => {
     window.postJson = async (url, body) => {
       window.calls.push({ url, body });
-      return { ssid: body.ssid, passphrase_set: body.passphrase !== "", revision: body.expected_revision + 1 };
+      return { ssid: body.ssid, passphrase_set: body.passphrase !== "", revision: body.expected_revision + 1,
+        persistence_scope: "ephemeral", write_fenced: false, system_fault: false,
+        state: "connected", status: "disconnected", url: "" };
     };
     renderProvisioning(document.querySelector("#root"), { ssid: "old", passphrase_set: true, revision: 7 });
   });
@@ -49,7 +51,9 @@ test("WiFi requires a revision; unknown credential state still preserves the sec
   await page.evaluate(() => {
     window.postJson = async (url, body) => {
       window.calls.push({ url, body });
-      return { ssid: body.ssid, revision: body.expected_revision + 1 };
+      return { ssid: body.ssid, revision: body.expected_revision + 1, passphrase_set: true,
+        persistence_scope: "ephemeral", write_fenced: false, system_fault: false,
+        state: "connected", status: "disconnected", url: "" };
     };
     renderProvisioning(document.querySelector("#root"), { ssid: "network", revision: 3 });
   });

@@ -26,7 +26,8 @@ static irr_moisture_config_t g_cfg = {
     300, /* dry_threshold_permille */
     600, /* wet_threshold_permille */
     30,  /* soak_minutes */
-    INT64_C(10000000), 0, 100000, 100
+    INT64_C(10000000), 0, 100000, 100,
+    0 /* campaign_max_elapsed_s: disabled */
 };
 
 static irr_telemetry_t moist(int32_t value)
@@ -55,6 +56,14 @@ static void update(irr_moisture_t *m, int64_t now, int32_t value,
 {
     irr_moisture_inputs_t i = in(now, value, window);
     irr_moisture_update(m, &i, o);
+}
+
+static void update_civil(irr_moisture_t *m, int64_t now, int32_t value,
+                         bool window, int64_t civil_now_s, bool civil_valid,
+                         irr_moisture_outputs_t *o)
+{
+    irr_moisture_inputs_t i = in(now, value, window);
+    irr_moisture_update_civil(m, &i, civil_now_s, civil_valid, o);
 }
 
 static void test_dry_doses_in_window(void)
@@ -409,6 +418,7 @@ static void test_reconfigure_preserves_soak_and_restrictions(void)
     TEST_ASSERT_FALSE(irr_moisture_reconfigure(&m, &cfg, INT64_C(3600000000)));
     TEST_ASSERT_EQUAL_MEMORY(&before, &m, sizeof(m));
     TEST_ASSERT_FALSE(irr_moisture_rearm(&m, 1));
+    before.campaign_age_known = false;
     TEST_ASSERT_EQUAL_MEMORY(&before, &m, sizeof(m));
 }
 
@@ -418,7 +428,10 @@ static void test_restore_terminal_and_evidence(void)
     irr_moisture_outputs_t o;
     irr_moisture_init(&m, &g_cfg);
     TEST_ASSERT_TRUE(restore(&m, 5000, 1, 10000, 2, IRR_MOISTURE_LIMIT_REACHED, 100));
-    update(&m, 1, 100, true, &o); TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    update(&m, 1, 100, true, &o); TEST_ASSERT_EQUAL(IRR_MOISTURE_AWAITING_SOAK, o.state);
+    TEST_ASSERT_FALSE(o.dose_now);
+    TEST_ASSERT_FALSE(irr_moisture_rearm(&m, INT64_C(1000000)));
+    update(&m, 1801, 100, true, &o); TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
     TEST_ASSERT_FALSE(o.dose_now);
     irr_moisture_init(&m, &g_cfg);
     TEST_ASSERT_TRUE(restore(&m, 5000, 1, 0, 0, IRR_MOISTURE_IDLE, 0));
@@ -426,6 +439,60 @@ static void test_restore_terminal_and_evidence(void)
     TEST_ASSERT_FALSE(irr_moisture_rearm(&m, 0));
     irr_moisture_init(&m, &g_cfg);
     TEST_ASSERT_FALSE(restore(&m, 1, 1, 2, UINT32_MAX, IRR_MOISTURE_IDLE, 0));
+}
+
+static void test_recovered_limits_require_soak_and_post_soak_sample_before_rearm(void)
+{
+    for (unsigned reason = 0; reason < 4; ++reason) {
+        for (unsigned wet = 0; wet < 2; ++wet) {
+            irr_moisture_config_t cfg = g_cfg;
+            cfg.soak_minutes = 1;
+            if (reason == 1) cfg.campaign_cap_ul = 5000;
+            if (reason == 2) cfg.max_campaign_doses = 1;
+            if (reason == 3) cfg.campaign_max_elapsed_s = 120;
+            irr_moisture_recovery_t evidence = {
+                .reserved_ul = 5000, .doses_reserved = 1,
+                .campaign_ul = 5000, .campaign_doses = 1,
+                .state = reason == 0 ? IRR_MOISTURE_LIMIT_REACHED : IRR_MOISTURE_AWAITING_SOAK,
+                .soak_duration_us = INT64_C(120000000),
+            };
+            irr_moisture_t m;
+            irr_moisture_init(&m, &cfg);
+            TEST_ASSERT_TRUE(irr_moisture_restore(&m, &evidence, 100));
+            TEST_ASSERT_EQUAL(IRR_MOISTURE_AWAITING_SOAK, m.state);
+            TEST_ASSERT_EQUAL_INT64(INT64_C(120000000), m.soak_duration_us);
+            TEST_ASSERT_FALSE(irr_moisture_rearm(&m, 100));
+            irr_moisture_inputs_t i = in(0, wet ? 700 : 100, true);
+            irr_moisture_outputs_t o;
+            i.now_us = INT64_C(120000099); i.moisture.timestamp_us = i.now_us;
+            irr_moisture_update_civil(&m, &i, 1000, true, &o);
+            TEST_ASSERT_EQUAL(IRR_MOISTURE_AWAITING_SOAK, o.state);
+            TEST_ASSERT_FALSE(o.dose_now);
+            TEST_ASSERT_FALSE(irr_moisture_rearm(&m, i.now_us));
+            i.now_us++;
+            /* Even a fresh acquisition one microsecond before soak expiry is insufficient. */
+            irr_moisture_update_civil(&m, &i, 1000, true, &o);
+            TEST_ASSERT_EQUAL(IRR_MOISTURE_AWAITING_SOAK, o.state);
+            TEST_ASSERT_FALSE(o.dose_now);
+            i.moisture.timestamp_us = i.now_us;
+            i.moisture.quality = IRR_QUALITY_INVALID;
+            irr_moisture_update_civil(&m, &i, 1000, true, &o);
+            TEST_ASSERT_EQUAL(IRR_MOISTURE_AWAITING_SOAK, o.state);
+            TEST_ASSERT_FALSE(irr_moisture_rearm(&m, i.now_us));
+            i.moisture.quality = IRR_QUALITY_VALID;
+            irr_moisture_update_civil(&m, &i, 1000, true, &o);
+            /* A wet post-soak sample wins over unknown elapsed age unless a
+             * previously latched terminal/volume/count limit is pending. */
+            TEST_ASSERT_EQUAL(reason == 3 && wet ? IRR_MOISTURE_TARGET_REACHED :
+                              IRR_MOISTURE_LIMIT_REACHED, o.state);
+            TEST_ASSERT_FALSE(o.dose_now);
+            if (reason == 3 && !wet) TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_ELAPSED, o.limit_reason);
+            TEST_ASSERT_EQUAL_UINT64(5000, m.campaign_ul);
+            TEST_ASSERT_TRUE(irr_moisture_rearm(&m, i.now_us));
+            TEST_ASSERT_EQUAL_UINT64(0, m.campaign_ul);
+            TEST_ASSERT_EQUAL_UINT64(5000, m.reserved_ul);
+        }
+    }
 }
 
 static void test_new_config_validation_and_restore_warmup(void)
@@ -568,9 +635,269 @@ static void test_soak_requires_an_acquisition_after_held_or_restored_wait(void)
     }
 }
 
+static void test_elapsed_cap_validation_boundaries(void)
+{
+    irr_moisture_config_t cfg = g_cfg; /* soak 30 min = 1800 s */
+    cfg.campaign_max_elapsed_s = 0;
+    TEST_ASSERT_TRUE(irr_moisture_config_valid(&cfg)); /* disabled */
+    cfg.campaign_max_elapsed_s = 1800;
+    TEST_ASSERT_TRUE(irr_moisture_config_valid(&cfg)); /* equal to soak */
+    cfg.campaign_max_elapsed_s = 1799;
+    TEST_ASSERT_FALSE(irr_moisture_config_valid(&cfg)); /* below soak */
+    cfg.campaign_max_elapsed_s = UINT32_MAX - 2u;
+    TEST_ASSERT_TRUE(irr_moisture_config_valid(&cfg));
+    cfg.campaign_max_elapsed_s = UINT32_MAX - 1u;
+    TEST_ASSERT_FALSE(irr_moisture_config_valid(&cfg));
+    cfg.campaign_max_elapsed_s = UINT32_MAX;
+    TEST_ASSERT_FALSE(irr_moisture_config_valid(&cfg));
+    cfg = g_cfg; cfg.soak_minutes = 0; cfg.campaign_max_elapsed_s = 1;
+    TEST_ASSERT_TRUE(irr_moisture_config_valid(&cfg));
+}
+
+static void test_elapsed_cap_starts_on_first_dose_and_rearms(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.soak_minutes = 0;
+    cfg.campaign_max_elapsed_s = 3600;
+    irr_moisture_t m;
+    irr_moisture_init(&m, &cfg);
+    irr_moisture_outputs_t o;
+    update_civil(&m, 0, 100, true, INT64_C(1000), true, &o);
+    TEST_ASSERT_TRUE(o.dose_now);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, o.dose_ul, 0, INT64_C(1000), true));
+    TEST_ASSERT_EQUAL_INT64(1000, m.campaign_start_epoch_s);
+    /* A later dose preserves the original start. */
+    update_civil(&m, 1, 100, true, INT64_C(1200), true, &o);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, o.dose_ul, INT64_C(1000000),
+                                                    INT64_C(1200), true));
+    TEST_ASSERT_EQUAL_INT64(1000, m.campaign_start_epoch_s);
+    /* Re-arm clears both counters and the durable start. */
+    m.state = IRR_MOISTURE_LIMIT_REACHED;
+    TEST_ASSERT_TRUE(irr_moisture_rearm(&m, INT64_C(2000000)));
+    TEST_ASSERT_EQUAL_INT64(0, m.campaign_start_epoch_s);
+    TEST_ASSERT_EQUAL_UINT32(0, m.campaign_doses);
+}
+
+static void test_elapsed_cap_boundaries_and_saturating_limit(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.soak_minutes = 0;
+    cfg.campaign_max_elapsed_s = 100;
+    irr_moisture_t m;
+    irr_moisture_init(&m, &cfg);
+    irr_moisture_outputs_t o;
+    update_civil(&m, 0, 100, true, INT64_C(1000), true, &o);
+    TEST_ASSERT_TRUE(o.dose_now);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, o.dose_ul, 0, INT64_C(1000), true));
+    /* cap-1: not yet limited (elapsed evidence is exposed). */
+    update_civil(&m, 99, 100, true, INT64_C(1), true, &o);
+    TEST_ASSERT_NOT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_NONE, o.limit_reason);
+    TEST_ASSERT_TRUE(o.elapsed_known);
+    TEST_ASSERT_EQUAL_INT64(99, o.elapsed_s);
+    TEST_ASSERT_EQUAL_UINT32(100, o.cap_s);
+    /* cap: terminates before another dose. */
+    update_civil(&m, 100, 100, true, INT64_C(200000), true, &o);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_ELAPSED, o.limit_reason);
+    TEST_ASSERT_EQUAL_INT64(100, o.elapsed_s);
+    TEST_ASSERT_FALSE(o.dose_now);
+
+}
+
+static void test_elapsed_toggle_recovery_and_invalid_time(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.soak_minutes = 0;
+    irr_moisture_t m;
+    irr_moisture_outputs_t o;
+    irr_moisture_init(&m, &cfg);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose(&m, 5000, 1000000));
+    cfg.campaign_max_elapsed_s = 10;
+    TEST_ASSERT_TRUE(irr_moisture_reconfigure(&m, &cfg, 2000000));
+    update_civil(&m, 10, 100, true, 500, true, &o);
+    TEST_ASSERT_TRUE(o.dose_now);
+    TEST_ASSERT_EQUAL_INT64(9, o.elapsed_s);
+    cfg.campaign_max_elapsed_s = 0;
+    TEST_ASSERT_TRUE(irr_moisture_reconfigure(&m, &cfg, 10000000));
+    cfg.campaign_max_elapsed_s = 10;
+    TEST_ASSERT_TRUE(irr_moisture_reconfigure(&m, &cfg, 11000000));
+    update_civil(&m, 11, 100, true, 999999, true, &o);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_TRUE(irr_moisture_rearm(&m, 11000000));
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, 5000, 11000000, 50, true));
+    TEST_ASSERT_EQUAL_INT64(11000000, m.campaign_start_us);
+
+    irr_moisture_t before = m;
+    TEST_ASSERT_FALSE(irr_moisture_record_dose_civil(&m, 5000, 1, 50, true));
+    TEST_ASSERT_FALSE(irr_moisture_rearm(&m, IRR_TIME_NEVER));
+    before.campaign_age_known = false;
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m, sizeof(m));
+    update_civil(&m, 12, 100, true, 50, true, &o);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+
+    irr_moisture_init(&m, &cfg);
+    TEST_ASSERT_TRUE(restore(&m, 5000, 1, 5000, 1, IRR_MOISTURE_IDLE, 0));
+    update_civil(&m, 1, 100, true, 1000, true, &o);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_FALSE(o.dose_now);
+    TEST_ASSERT_EQUAL_UINT64(5000, m.campaign_ul);
+    TEST_ASSERT_TRUE(irr_moisture_rearm(&m, 1000000));
+}
+
+static void test_elapsed_cap_requires_valid_civil_clock(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.soak_minutes = 0;
+    cfg.campaign_max_elapsed_s = 3600;
+    irr_moisture_t m;
+    irr_moisture_init(&m, &cfg);
+    irr_moisture_outputs_t o;
+    update_civil(&m, 0, 100, true, 0, false, &o);
+    TEST_ASSERT_FALSE(o.dose_now);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_CLOCK_UNAVAILABLE, o.limit_reason);
+    TEST_ASSERT_FALSE(irr_moisture_record_dose_civil(&m, 5000, 0, 0, false));
+    TEST_ASSERT_EQUAL_UINT32(0, m.campaign_doses);
+    TEST_ASSERT_EQUAL_INT64(0, m.campaign_start_epoch_s);
+    /* Once civil time is valid the campaign may start. */
+    update_civil(&m, 0, 100, true, INT64_C(2000), true, &o);
+    TEST_ASSERT_TRUE(o.dose_now);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, o.dose_ul, 0, INT64_C(2000), true));
+    TEST_ASSERT_EQUAL_INT64(2000, m.campaign_start_epoch_s);
+    /* Losing the clock after the start still blocks any further dose. */
+    update_civil(&m, 1, 100, true, 0, false, &o);
+    TEST_ASSERT_FALSE(o.dose_now);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_CLOCK_UNAVAILABLE, o.limit_reason);
+}
+
+static void test_no_elapsed_cap_ignores_civil_clock(void)
+{
+    irr_moisture_t m;
+    irr_moisture_init(&m, &g_cfg); /* cap 0 */
+    irr_moisture_outputs_t o;
+    update_civil(&m, 0, 100, true, 0, false, &o);
+    TEST_ASSERT_TRUE(o.dose_now);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_NONE, o.limit_reason);
+    TEST_ASSERT_FALSE(o.elapsed_known);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, o.dose_ul, 0, 0, false));
+    TEST_ASSERT_EQUAL_INT64(0, m.campaign_start_epoch_s);
+}
+
+static void test_restore_validates_and_preserves_campaign_start(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.campaign_max_elapsed_s = 3600;
+    irr_moisture_t m;
+    irr_moisture_init(&m, &cfg);
+    irr_moisture_recovery_t e = {
+        .reserved_ul = 5000, .doses_reserved = 1,
+        .campaign_ul = 5000, .campaign_doses = 1,
+        .campaign_start_epoch_s = INT64_C(1234),
+        .state = IRR_MOISTURE_IDLE,
+    };
+    TEST_ASSERT_TRUE(irr_moisture_restore(&m, &e, 0));
+    TEST_ASSERT_EQUAL_INT64(1234, m.campaign_start_epoch_s);
+    /* A start cannot exist without a campaign counter. */
+    irr_moisture_init(&m, &cfg);
+    e.campaign_ul = 0; e.campaign_doses = 0; e.reserved_ul = 0; e.doses_reserved = 0;
+    TEST_ASSERT_FALSE(irr_moisture_restore(&m, &e, 0));
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_INHIBITED, m.state);
+    /* Out-of-calendar start evidence is rejected. */
+    irr_moisture_init(&m, &cfg);
+    e.campaign_ul = 5000; e.campaign_doses = 1; e.reserved_ul = 5000; e.doses_reserved = 1;
+    e.campaign_start_epoch_s = IRR_MOISTURE_EPOCH_MAX + 1;
+    TEST_ASSERT_FALSE(irr_moisture_restore(&m, &e, 0));
+    /* Legacy policy/evidence decodes with 0 and remains accepted. */
+    irr_moisture_init(&m, &cfg);
+    e.campaign_start_epoch_s = 0;
+    TEST_ASSERT_TRUE(irr_moisture_restore(&m, &e, 0));
+    TEST_ASSERT_EQUAL_INT64(0, m.campaign_start_epoch_s);
+}
+
+static void test_elapsed_observation_is_pure(void)
+{
+    irr_moisture_t m, before;
+    irr_moisture_init(&m, &g_cfg);
+    int64_t elapsed = -1;
+    TEST_ASSERT_FALSE(irr_moisture_elapsed(&m, 100, true, &elapsed));
+    m.campaign_start_epoch_s = 100;
+    before = m;
+    TEST_ASSERT_FALSE(irr_moisture_elapsed(&m, 110, false, &elapsed));
+    TEST_ASSERT_TRUE(irr_moisture_elapsed(&m, 90, true, &elapsed));
+    TEST_ASSERT_EQUAL_INT64(0, elapsed);
+    TEST_ASSERT_TRUE(irr_moisture_elapsed(&m, 125, true, &elapsed));
+    TEST_ASSERT_EQUAL_INT64(25, elapsed);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m, sizeof(m));
+}
+
+static void test_elapsed_cap_microsecond_boundary_and_clock_changes(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.soak_minutes = 0;
+    cfg.campaign_max_elapsed_s = 10;
+    irr_moisture_t m;
+    irr_moisture_init(&m, &cfg);
+    TEST_ASSERT_TRUE(irr_moisture_record_dose_civil(&m, 5000, 123, 1000, true));
+    irr_moisture_inputs_t i = in(0, 100, true);
+    irr_moisture_outputs_t o;
+    i.now_us = 10000122; i.moisture.timestamp_us = i.now_us;
+    irr_moisture_update_civil(&m, &i, 1, true, &o);
+    TEST_ASSERT_TRUE(o.dose_now);
+    TEST_ASSERT_TRUE(o.elapsed_known);
+    TEST_ASSERT_EQUAL_INT64(9, o.elapsed_s);
+    i.now_us++; i.moisture.timestamp_us = i.now_us;
+    TEST_ASSERT_FALSE(irr_moisture_record_dose_civil(&m, 5000, i.now_us, 200000, true));
+    irr_moisture_update_civil(&m, &i, 200000, true, &o);
+    TEST_ASSERT_FALSE(o.dose_now);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_ELAPSED, o.limit_reason);
+    TEST_ASSERT_EQUAL_INT64(10, o.elapsed_s);
+}
+
+static void test_unknown_recovered_age_cannot_be_reset_by_cap_toggle(void)
+{
+    irr_moisture_config_t cfg = g_cfg;
+    cfg.soak_minutes = 0;
+    irr_moisture_t m;
+    irr_moisture_init(&m, &cfg);
+    irr_moisture_recovery_t evidence = {
+        .reserved_ul = 5000, .doses_reserved = 1,
+        .campaign_ul = 5000, .campaign_doses = 1,
+        .campaign_start_epoch_s = 1000, .state = IRR_MOISTURE_IDLE,
+    };
+    TEST_ASSERT_TRUE(irr_moisture_restore(&m, &evidence, 0));
+    TEST_ASSERT_FALSE(m.campaign_age_known);
+    irr_moisture_outputs_t o;
+    update_civil(&m, 1, 100, true, 1001, true, &o);
+    TEST_ASSERT_TRUE(o.dose_now); /* disabled cap retains the unknown age */
+    cfg.campaign_max_elapsed_s = 100;
+    TEST_ASSERT_TRUE(irr_moisture_reconfigure(&m, &cfg, 1000000));
+    TEST_ASSERT_FALSE(irr_moisture_record_dose_civil(&m, 5000, 1000000, 1001, true));
+    update_civil(&m, 1, 100, true, 1001, true, &o);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_ELAPSED, o.limit_reason);
+    TEST_ASSERT_FALSE(o.elapsed_known);
+    cfg.campaign_max_elapsed_s = 0;
+    TEST_ASSERT_TRUE(irr_moisture_reconfigure(&m, &cfg, 1000000));
+    update_civil(&m, 2, 100, true, 0, false, &o);
+    TEST_ASSERT_FALSE(o.dose_now);
+    TEST_ASSERT_EQUAL(IRR_MOISTURE_LIMIT_REACHED, o.state);
+    TEST_ASSERT_EQUAL_UINT64(5000, m.campaign_ul);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_elapsed_cap_microsecond_boundary_and_clock_changes);
+    RUN_TEST(test_unknown_recovered_age_cannot_be_reset_by_cap_toggle);
+    RUN_TEST(test_elapsed_observation_is_pure);
+    RUN_TEST(test_elapsed_cap_validation_boundaries);
+    RUN_TEST(test_elapsed_toggle_recovery_and_invalid_time);
+    RUN_TEST(test_elapsed_cap_starts_on_first_dose_and_rearms);
+    RUN_TEST(test_elapsed_cap_boundaries_and_saturating_limit);
+    RUN_TEST(test_elapsed_cap_requires_valid_civil_clock);
+    RUN_TEST(test_no_elapsed_cap_ignores_civil_clock);
+    RUN_TEST(test_restore_validates_and_preserves_campaign_start);
     RUN_TEST(test_dry_doses_in_window);
     RUN_TEST(test_target_reached_after_soak);
     RUN_TEST(test_no_premature_repeat_during_soak);
@@ -591,6 +918,7 @@ int main(void)
     RUN_TEST(test_count_limit_survives_day_and_raise);
     RUN_TEST(test_reconfigure_preserves_soak_and_restrictions);
     RUN_TEST(test_restore_terminal_and_evidence);
+    RUN_TEST(test_recovered_limits_require_soak_and_post_soak_sample_before_rearm);
     RUN_TEST(test_new_config_validation_and_restore_warmup);
     RUN_TEST(test_recovery_preserves_prior_longer_waits_and_pending_limit);
     RUN_TEST(test_restore_cannot_erase_a_live_campaign);

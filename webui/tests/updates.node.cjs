@@ -20,7 +20,7 @@ function harness(overrides = {}) {
     "/updates/chunk": options => ({ received: received += options.body.length }),
     "/updates/activate": { status: "active" }, ...overrides,
   };
-  const context = vm.createContext({ console, Uint8Array, t: key => key,
+  const context = vm.createContext({ console, Uint8Array,
     document: { getElementById: () => el, createElement: tag => new Element(tag) },
     fetch: async (url, options) => {
       calls.push({ url, options });
@@ -31,7 +31,7 @@ function harness(overrides = {}) {
       return { ok: !value.httpStatus, status: value.httpStatus || 200, json: async () => value };
     },
   });
-  for (const file of ["api.js", "sections/updates.js"]) vm.runInContext(
+  for (const file of ["i18n.js", "api.js", "sections/updates.js"]) vm.runInContext(
     fs.readFileSync(path.join(__dirname, "..", "js", file), "utf8"), context, { filename: file });
   const run = text => vm.runInContext(text, context);
   run("loadUpdates()");
@@ -132,7 +132,7 @@ test("busy controls and function guards prevent duplicate or changed transfers",
 test("cancellation is visibly unsupported and has no handler or reset side effect", async () => {
   const h = harness(); h.prepare(); await h.upload();
   const all = node => [node, ...node.children.flatMap(all)];
-  const cancel = all(h.el).find(node => node.textContent === "diagnostics_cancel");
+  const cancel = all(h.el).find(node => node.textContent === "Cancel run");
   assert.equal(cancel.disabled, true); assert.equal(cancel.listeners.click, undefined);
   assert.equal(h.run("typeof resetUpdate"), "undefined");
   assert.ok(all(h.el).some(node => /Cancellation is unsupported/.test(node.textContent || "")));

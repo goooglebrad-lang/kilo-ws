@@ -2,6 +2,8 @@
 
 let diagnosticsGeneration = 0;
 let diagnosticsDispose = () => {};
+let diagnosticsChecksContext = null;
+let diagnosticsChecksFocus = null;
 const DIAGNOSTICS_TTL = 6000;
 const diagnosticsFlags = ["store_ready", "configuration_ready", "boot_checks_passed", "run_owned",
   "run_frozen", "run_revoked", "control_suspended", "budget_configured", "budget_known",
@@ -9,6 +11,42 @@ const diagnosticsFlags = ["store_ready", "configuration_ready", "boot_checks_pas
   "recovery_commands_pending", "pending_hazards", "busy", "global_ready", "eligibility_complete", "admission_eligible"];
 const diagnosticsZoneFlags = ["exists", "commissioned", "enabled", "configured", "armed", "reachable"];
 const diagnosticsDecimal = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+const diagnosticsAckSources = ["wc", "pc", "vc"];
+const diagnosticsAckKey = (source, serial, code) => source + "\u0000" + serial + "\u0000" + code;
+const diagnosticsAckSeparate = () => ({ available: false, map: new Map() });
+// A cancelled or lost POST can still commit. Keep its key fenced across routes.
+const diagnosticsAckUncertain = new Set();
+let diagnosticsAckSequence = 0;
+
+function diagnosticsFaultAcks(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.acks)) return diagnosticsAckSeparate();
+  const map = new Map();
+  for (const entry of body.acks) {
+    if (!entry || typeof entry !== "object" || !diagnosticsAckSources.includes(entry.source) ||
+        typeof entry.code !== "string" || entry.code.length < 1 || entry.code.length > 48) return diagnosticsAckSeparate();
+    let serial = "";
+    if (entry.source === "wc") {
+      if (!(entry.serial === undefined || entry.serial === null || entry.serial === "")) return diagnosticsAckSeparate();
+    } else {
+      if (typeof entry.serial !== "string" || !entry.serial.length) return diagnosticsAckSeparate();
+      serial = entry.serial;
+    }
+    const key = diagnosticsAckKey(entry.source, serial, entry.code);
+    if (map.has(key)) return diagnosticsAckSeparate();
+    map.set(key, { source: entry.source, serial, code: entry.code,
+      acked_us: diagnosticsDecimal(entry.acked_us) ? entry.acked_us : null });
+  }
+  return { available: true, map };
+}
+
+function diagnosticsAckErrorText(error) {
+  const status = error && error.status;
+  const base = status === 400 ? t("diagnostics_fault_ack_error_request")
+    : status === 409 ? t("diagnostics_fault_ack_error_conflict")
+      : status === 503 ? t("diagnostics_fault_ack_error_unavailable")
+        : t("diagnostics_fault_ack_error");
+  return base + (status ? " (HTTP " + status + ")" : "");
+}
 
 function leaveDiagnostics() {
   ++diagnosticsGeneration;
@@ -18,6 +56,9 @@ function leaveDiagnostics() {
 
 async function loadDiagnostics() {
   leaveDiagnostics();
+  const restored = diagnosticsChecksContext && diagnosticsChecksContext.stage === "checks" &&
+    diagnosticsChecksContext.url === location.pathname + location.search ? diagnosticsChecksContext : null;
+  diagnosticsChecksContext = null;
   const generation = diagnosticsGeneration;
   const el = document.getElementById("diagnostics-content");
   el.innerHTML = "";
@@ -29,7 +70,7 @@ async function loadDiagnostics() {
   let mode = "unknown", receivedAt = -Infinity, sourceSample = null, sourceAt = -Infinity;
   let lastSnapshot = state.snapshot;
   const requests = new Set();
-  const current = () => !disposed && generation === diagnosticsGeneration;
+  const current = () => !disposed && generation === diagnosticsGeneration && location.hash === "#diagnostics";
   // Race the entire JSON read as well as aborting fetch: even a stalled body is bounded.
   const read = async (path, signal) => {
     if (!current() || document.hidden) throw new Error(t("status_unavailable"));
@@ -48,6 +89,21 @@ async function loadDiagnostics() {
       clearTimeout(deadline); requests.delete(cancel);
       if (signal) signal.removeEventListener("abort", cancel);
     }
+  };
+  const requestAck = async body => {
+    if (!current() || document.hidden) throw new Error(t("status_unavailable"));
+    const request = new AbortController();
+    let deadline, rejectRead;
+    const cancelled = new Promise((resolve, reject) => { rejectRead = reject; });
+    const cancel = () => { request.abort(); rejectRead(new Error(t("status_unavailable"))); };
+    requests.add(cancel);
+    deadline = setTimeout(cancel, 3000);
+    try {
+      const response = await Promise.race([fetch(API + "/diagnostics/fault-acks/ack", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: request.signal }), cancelled]);
+      return await Promise.race([apiResult(response), cancelled]);
+    } finally { clearTimeout(deadline); requests.delete(cancel); }
   };
   const add = (parent, tag, text, className) => {
     const node = document.createElement(tag);
@@ -68,10 +124,17 @@ async function loadDiagnostics() {
   label.appendChild(selection);
   const empty = document.createElement("option");
   empty.value = ""; empty.textContent = t("diagnostics_global_scope"); selection.appendChild(empty);
-  selection.value = "";
+  if (restored && restored.zone) {
+    const pending = document.createElement("option");
+    pending.value = restored.zone; pending.textContent = t("watering_owner_zone") + " " + restored.zone;
+    selection.appendChild(pending);
+  }
+  selection.value = restored ? restored.zone : "";
   const refresh = add(ownerPanel, "button", t("diagnostics_refresh"));
   refresh.type = "button";
   const detail = add(ownerPanel, "div", "");
+  const checksLink = add(ownerPanel, "a", t("diagnostics_open_checks"));
+  checksLink.setAttribute("href", "#system-checks");
   const lookupPanel = add(el, "div", "", "panel");
   add(lookupPanel, "h3", t("diagnostics_lookup_title"));
   add(lookupPanel, "p", t("diagnostics_lookup_note"));
@@ -82,6 +145,13 @@ async function loadDiagnostics() {
   const lookupInput = add(lookupLabel, "input", "");
   lookupInput.type = "text"; lookupInput.inputMode = "numeric"; lookupInput.maxLength = 20;
   lookupInput.id = "diagnostics-lookup-id";
+  if (restored) lookupInput.value = restored.lookup;
+  checksLink.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    diagnosticsChecksContext = { zone: selection.value, lookup: lookupInput.value,
+      url: location.pathname + location.search, stage: "outbound" };
+    diagnosticsChecksFocus = "system-checks";
+  });
   const lookupButton = add(lookupForm, "button", t("history_lookup_read")); lookupButton.type = "submit";
   const lookupNotice = add(lookupPanel, "p", ""); lookupNotice.setAttribute("role", "status");
   const lookupResult = add(lookupPanel, "div", ""); lookupResult.id = "diagnostics-lookup-result";
@@ -135,7 +205,6 @@ async function loadDiagnostics() {
   const lookupVisibility = () => { if (document.hidden) clearLookup(); else lookupButton.disabled = !lookupAvailable(); };
   lookupForm.addEventListener("submit", lookupOperation);
   lookupInput.addEventListener("input", clearLookup); lookupInput.addEventListener("change", clearLookup);
-  document.addEventListener("visibilitychange", lookupVisibility);
   const fresh = () => readiness && performance.now() >= receivedAt && performance.now() - receivedAt < DIAGNOSTICS_TTL;
   const update = () => {
     if (!current()) return;
@@ -246,30 +315,124 @@ async function loadDiagnostics() {
       if (!busy && !fresh()) refreshOwner();
     }
   });
+  let sensorSequence = 0, sensorController = null, sensorExpiry, sensorView = null;
+  let topologySequence = 0, topologyController = null, topologyExpiry;
+  const clearTopology = (render = true) => {
+    ++topologySequence;
+    if (topologyController) topologyController.abort();
+    topologyController = null;
+    clearTimeout(topologyExpiry);
+    if (sensorView && sensorView.ack) sensorView.ack.state = diagnosticsAckSeparate();
+    if (render && sensorView) {
+      renderDiagnosticsTopology(sensorView, null);
+      sensorView.topologyButton.disabled = document.hidden;
+    }
+  };
+  const refreshTopology = async () => {
+    if (!current() || document.hidden || !sensorView) return;
+    clearTopology();
+    const seq = topologySequence, controller = new AbortController(), started = performance.now();
+    topologyController = controller;
+    sensorView.topologyButton.disabled = true;
+    const live = () => current() && !document.hidden && seq === topologySequence && !controller.signal.aborted;
+    try {
+      const body = await read("/network", controller.signal);
+      const now = performance.now();
+      if (!live() || !Number.isFinite(started) || !Number.isFinite(now) || now < started || now - started >= DIAGNOSTICS_TTL) return;
+      renderDiagnosticsTopology(sensorView, body);
+      topologyExpiry = setTimeout(() => { if (live()) clearTopology(); }, DIAGNOSTICS_TTL - (now - started));
+      const ackSequence = diagnosticsAckSequence;
+      try {
+        const observed = diagnosticsFaultAcks(await read("/diagnostics/fault-acks", controller.signal));
+        const observedAt = performance.now();
+        if (live() && ackSequence === diagnosticsAckSequence && Number.isFinite(observedAt) &&
+            observedAt >= started && observedAt - started < DIAGNOSTICS_TTL) {
+          sensorView.ack.state = observed;
+          sensorView.ack.redraw();
+        }
+      } catch (error) {
+        if (live()) { sensorView.ack.state = diagnosticsAckSeparate(); sensorView.ack.redraw(); }
+      }
+      if (!live()) return;
+    } catch (error) {
+      if (live()) renderDiagnosticsTopology(sensorView, null);
+    } finally {
+      if (live()) { topologyController = null; sensorView.topologyButton.disabled = false; }
+    }
+  };
+  const clearSensors = (render = true) => {
+    ++sensorSequence;
+    if (sensorController) sensorController.abort();
+    sensorController = null;
+    clearTimeout(sensorExpiry);
+    if (render && sensorView) {
+      renderDiagnosticsSensors(sensorView.list, null);
+      sensorView.button.disabled = document.hidden;
+    }
+  };
+  const refreshSensors = async () => {
+    if (!current() || document.hidden || !sensorView) return;
+    clearSensors();
+    const seq = sensorSequence, controller = new AbortController(), started = performance.now();
+    sensorController = controller;
+    sensorView.button.disabled = true;
+    const live = () => current() && !document.hidden && seq === sensorSequence && !controller.signal.aborted;
+    try {
+      const body = await read("/telemetry/devices", controller.signal);
+      const now = performance.now();
+      if (!live() || !Number.isFinite(started) || !Number.isFinite(now) || now < started || now - started >= DIAGNOSTICS_TTL) return;
+      renderDiagnosticsSensors(sensorView.list, body);
+      sensorExpiry = setTimeout(() => { if (live()) clearSensors(); }, DIAGNOSTICS_TTL - (now - started));
+    } catch (error) {
+      if (live()) renderDiagnosticsSensors(sensorView.list, null);
+    } finally {
+      if (live()) { sensorController = null; sensorView.button.disabled = false; }
+    }
+  };
+  const sensorVisibility = () => {
+    lookupVisibility();
+    if (document.hidden) { clearSensors(); clearTopology(); }
+    else if (current()) { refreshSensors(); refreshTopology(); }
+  };
+  document.addEventListener("visibilitychange", sensorVisibility);
   diagnosticsDispose = () => {
     clearLookup();
+    clearSensors(false);
+    clearTopology(false);
     disposed = true; ++sequence; clearTimeout(expiry); unsubscribe();
     requests.forEach(cancel => cancel());
     selection.removeEventListener("change", refreshOwner);
     refresh.removeEventListener("click", refreshOwner);
     lookupForm.removeEventListener("submit", lookupOperation);
     lookupInput.removeEventListener("input", clearLookup); lookupInput.removeEventListener("change", clearLookup);
-    document.removeEventListener("visibilitychange", lookupVisibility);
+    document.removeEventListener("visibilitychange", sensorVisibility);
   };
   update();
   const ownerRead = refreshOwner();
-  const paths = ["/status", "/devices", "/network", "/history/logs?channel=event&limit=20", "/telemetry/devices"];
+  const paths = ["/status", "/devices",
+    "/history/logs?channel=event&limit=20"];
   const results = await Promise.allSettled(paths.map(path => read(path)));
   if (!current()) return;
   const data = {};
-  ["status", "devices", "network", "events", "telemetryDevices"].forEach((key, index) => {
-    data[key] = results[index].status === "fulfilled" ? results[index].value : null;
+  ["status", "devices", "events"].forEach((key, index) => {
+    if (key !== null) data[key] = results[index].status === "fulfilled" ? results[index].value : null;
   });
-  renderDiagnostics(legacyPanel, data);
+  sensorView = renderDiagnostics(legacyPanel, data, {
+    current,
+    inFlight: new Set(),
+    errors: new Map(),
+    state: diagnosticsAckSeparate(),
+    post: requestAck,
+    reconcile: refreshTopology,
+  });
+  sensorView.button.addEventListener("click", refreshSensors);
+  sensorView.topologyButton.addEventListener("click", refreshTopology);
+  if (!document.hidden) await Promise.all([refreshTopology(), refreshSensors()]);
+  else { clearTopology(); clearSensors(); }
   await ownerRead;
 }
 
-function renderDiagnostics(el, data) {
+function renderDiagnostics(el, data, ack) {
   el.innerHTML = "";
 
   /* Health overview. */
@@ -284,28 +447,37 @@ function renderDiagnostics(el, data) {
   stateLine.className = degraded ? "status-warn" : "";
   health.appendChild(stateLine);
 
-  const ul = document.createElement("ul");
-  for (const d of (data.devices && data.devices.devices) || []) {
-    const li = document.createElement("li");
-    li.textContent = d.id + ": " + (d.online ? t("status_online") : t("status_offline"));
-    li.className = d.online ? "status-ok" : "status-warn";
-    ul.appendChild(li);
-  }
-  health.appendChild(ul);
+  // /devices has an online=true fallback without an explicit source-availability flag.
+  const unavailable = document.createElement("p");
+  unavailable.textContent = t("status_unavailable");
+  health.appendChild(unavailable);
   el.appendChild(health);
 
   /* RS-485 network + link state. */
   const net = document.createElement("div");
   net.className = "panel";
-  if (data.network) renderNetwork(net, data.network);
-  else net.appendChild(errorText(t("status_unavailable")));
+  const topologyButton = document.createElement("button");
+  topologyButton.type = "button";
+  topologyButton.textContent = t("diagnostics_refresh");
+  const topologyNotice = document.createElement("p");
+  topologyNotice.textContent = t("diagnostics_topology_freshness");
+  const topologyContent = document.createElement("div");
+  net.appendChild(topologyButton);
+  net.appendChild(topologyNotice);
+  net.appendChild(topologyContent);
   el.appendChild(net);
 
   /* Active fault list (WC/PC/VC fault flags). */
   const faults = document.createElement("div");
   faults.className = "panel";
-  renderFaultList(faults, data);
   el.appendChild(faults);
+  const topologyView = { topologyContent, faults, topologyButton, ack };
+  if (ack) ack.redraw = () => {
+    ack.revision = (ack.revision || 0) + 1;
+    topologyView.faults.innerHTML = "";
+    renderFaultList(topologyView.faults, { network: topologyView.network }, ack);
+  };
+  renderDiagnosticsTopology(topologyView, data.network);
 
   /* Per-device sensor readings. */
   const sensors = document.createElement("div");
@@ -313,38 +485,89 @@ function renderDiagnostics(el, data) {
   const sensorsTitle = document.createElement("h3");
   sensorsTitle.textContent = t("diagnostics_sensors");
   sensors.appendChild(sensorsTitle);
-  const sensorList = document.createElement("ul");
-  for (const vc of (data.telemetryDevices && data.telemetryDevices.devices) || []) {
-    const li = document.createElement("li");
-    const parts = [
-      vc.serial,
-      t("sensor_light") + ": " + (vc.valid && vc.valid.light ? vc.light_lux + " lx" : t("status_unavailable")),
-      t("sensor_temp") + ": " + (vc.valid && vc.valid.temp ? (vc.temp_mc / 1000).toFixed(2) + " \u00b0C" : t("status_unavailable")),
-      t("sensor_moisture") + ": " + (vc.valid && vc.valid.moisture ? vc.moisture_pct + "%" : t("status_unavailable")),
-    ];
-    li.textContent = parts.join(" \u2014 ");
-    sensorList.appendChild(li);
-  }
-  if (!(data.telemetryDevices && data.telemetryDevices.devices || []).length) {
-    const empty = document.createElement("li");
-    empty.textContent = t("log_no_entries");
-    sensorList.appendChild(empty);
-  }
-  sensors.appendChild(sensorList);
+  const sensorNotice = document.createElement("p");
+  sensorNotice.textContent = t("diagnostics_sensors_freshness");
+  sensors.appendChild(sensorNotice);
+  const sensorButton = document.createElement("button");
+  sensorButton.type = "button";
+  sensorButton.textContent = t("diagnostics_sensors_refresh");
+  sensors.appendChild(sensorButton);
+  const sensorContent = document.createElement("div");
+  sensors.appendChild(sensorContent);
+  renderDiagnosticsSensors(sensorContent, data.telemetryDevices);
   el.appendChild(sensors);
 
-  /* Error logs. */
+  /* Retained event-channel scalars, not classified error or canonical events. */
   const logs = document.createElement("div");
   logs.className = "panel";
   const logsTitle = document.createElement("h3");
-  logsTitle.textContent = t("diagnostics_error_logs");
+  logsTitle.textContent = t("log_title");
   logs.appendChild(logsTitle);
   el.appendChild(logs);
   if (data.events && Array.isArray(data.events.entries)) renderLogList(logs, data.events.entries, { nextCursor: null });
   else logs.appendChild(errorText(t("status_unavailable")));
+  topologyView.list = sensorContent;
+  topologyView.button = sensorButton;
+  return topologyView;
 }
 
-function renderFaultList(el, data) {
+function renderDiagnosticsTopology(view, network) {
+  view.network = network;
+  if (view.ack) view.ack.revision = (view.ack.revision || 0) + 1;
+  view.topologyContent.innerHTML = "";
+  view.faults.innerHTML = "";
+  const entries = list => Array.isArray(list) && list.every(item => item && typeof item === "object" &&
+    !Array.isArray(item) && typeof item.serial === "string" && !!item.serial.trim() && typeof item.online === "boolean");
+  if (network && diagnosticsFaultsValid(network) && ["ok", "degraded", "fault"].includes(network.bus) &&
+      entries(network.pcs) && entries(network.vcs)) {
+    renderNetwork(view.topologyContent, network);
+    // A recent HTTP receipt does not establish source observation freshness.
+    if (view.topologyContent.querySelectorAll) {
+      view.topologyContent.querySelectorAll(".status-online, .network-bus-ok").forEach(node => {
+        node.classList.remove("status-online", "network-bus-ok");
+      });
+    }
+  } else {
+    const unavailable = document.createElement("p");
+    unavailable.textContent = t("status_unavailable");
+    view.topologyContent.appendChild(unavailable);
+  }
+  renderFaultList(view.faults, { network }, view.ack);
+}
+
+function renderDiagnosticsSensors(container, telemetryDevices) {
+  container.innerHTML = "";
+  const sensorList = document.createElement("ul");
+  const devices = telemetryDevices && telemetryDevices.devices;
+  for (const vc of Array.isArray(devices) ? devices : []) {
+    const li = document.createElement("li");
+    if (!vc || typeof vc !== "object" || Array.isArray(vc)) {
+      li.textContent = t("status_unavailable");
+      sensorList.appendChild(li);
+      continue;
+    }
+    const reading = (flag, value, format, inRange = () => true) => vc.online === true && vc.valid &&
+      typeof vc.valid === "object" && !Array.isArray(vc.valid) && vc.valid[flag] === true &&
+      Number.isSafeInteger(value) && inRange(value) ? format(value) : t("status_unavailable");
+    const parts = [
+      typeof vc.serial === "string" && vc.serial.trim() ? vc.serial : t("status_unavailable"),
+      typeof vc.online === "boolean" ? t(vc.online ? "status_online" : "status_offline") : t("status_unavailable"),
+      t("sensor_light") + ": " + reading("light", vc.light_lux, value => value + " lx", value => value >= 0),
+      t("sensor_temp") + ": " + reading("temp", vc.temp_mc, value => (value / 1000).toFixed(2) + " \u00b0C", value => value >= -273150),
+      t("sensor_moisture") + ": " + reading("moisture", vc.moisture_pct, value => value + "%", value => value >= 0 && value <= 100),
+    ];
+    li.textContent = parts.join(" \u2014 ");
+    sensorList.appendChild(li);
+  }
+  if (!Array.isArray(devices) || !devices.length) {
+    const empty = document.createElement("li");
+    empty.textContent = t(Array.isArray(devices) ? "diagnostics_sensors_empty" : "status_unavailable");
+    sensorList.appendChild(empty);
+  }
+  container.appendChild(sensorList);
+}
+
+function renderFaultList(el, data, ack) {
   const title = document.createElement("h3");
   title.textContent = t("diagnostics_faults");
   el.appendChild(title);
@@ -352,7 +575,7 @@ function renderFaultList(el, data) {
   const faults = collectFaults(data);
   if (!faults.length) {
     const p = document.createElement("p");
-    p.textContent = t(data.network ? "diagnostics_no_reported_faults" : "status_unavailable");
+    p.textContent = t(diagnosticsFaultsValid(data.network) ? "diagnostics_no_reported_faults" : "status_unavailable");
     el.appendChild(p);
     return;
   }
@@ -364,32 +587,169 @@ function renderFaultList(el, data) {
     ul.appendChild(li);
   }
   el.appendChild(ul);
+  const details = collectFaultDetails(data);
+  renderFaultDetails(el, details, diagnosticsFaultsValid(data.network) ? ack : null);
+  if (details.length && ack) {
+    const note = document.createElement("p");
+    note.textContent = t(ack.state.available ? "diagnostics_fault_ack_notice" : "diagnostics_fault_ack_unavailable");
+    if (!ack.state.available) note.className = "status-warn";
+    el.appendChild(note);
+  }
+  if (!diagnosticsFaultsValid(data.network)) {
+    const unavailable = document.createElement("p");
+    unavailable.textContent = t("status_unavailable");
+    el.appendChild(unavailable);
+  }
+}
+
+function renderFaultDetails(el, details, ack) {
+  if (!details.length) return;
+  const title = document.createElement("h4");
+  title.textContent = t("diagnostics_fault_details");
+  el.appendChild(title);
+  const list = document.createElement("ul");
+  for (const fault of details) {
+    const li = document.createElement("li");
+    li.className = fault.offline ? "status-warn" : "status-err";
+    const parts = [
+      t("diagnostics_fault_source") + ": " + fault.source,
+      t("diagnostics_fault_kind") + ": " + t(fault.offline ? "diagnostics_fault_kind_offline" : "diagnostics_fault_kind_fault"),
+    ];
+    if (fault.code !== null) parts.push(t("diagnostics_fault_code") + ": " + fault.code);
+    parts.push(t("diagnostics_fault_device") + ": " + (fault.identity === null
+      ? t("diagnostics_fault_identity_unavailable") : fault.identity));
+    li.textContent = parts.join(" \u2014 ");
+    if (ack && !fault.offline && fault.code !== null) renderFaultAck(ack, fault, li);
+    list.appendChild(li);
+  }
+  el.appendChild(list);
+}
+
+function renderFaultAck(ack, fault, li) {
+  const source = fault.source.toLowerCase();
+  const serial = fault.identity === null ? "" : fault.identity;
+  const key = diagnosticsAckKey(source, serial, fault.code);
+  const revision = ack.revision;
+  const known = ack.state.available && ack.state.map.get(key);
+  if (known) {
+    const marker = document.createElement("span");
+    marker.textContent = " \u2014 " + t("diagnostics_fault_ack_acknowledged") + " \u2014 " + (known.acked_us !== null
+      ? t("diagnostics_fault_ack_time") + ": " + known.acked_us : t("diagnostics_fault_ack_time_unknown"));
+    li.appendChild(marker);
+  }
+  if (ack.inFlight.has(key) || diagnosticsAckUncertain.has(key)) {
+    const note = document.createElement("span");
+    note.textContent = (known ? " \u2014 " : " ") + t(ack.inFlight.has(key) ? "diagnostics_fault_ack_pending" : "diagnostics_fault_ack_uncertain") +
+      (ack.errors && ack.errors.has(key) ? " " + ack.errors.get(key) : "");
+    li.appendChild(note);
+    return;
+  }
+  if (!ack.state.available || known) return;
+  if (source !== "wc" && fault.identity === null) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.disabled = ack.inFlight.has(key);
+  button.textContent = t(button.disabled ? "diagnostics_fault_ack_pending" : "diagnostics_fault_ack_action");
+  const note = document.createElement("span");
+  note.className = "error";
+  note.textContent = ack.errors && ack.errors.get(key) || "";
+  button.addEventListener("click", async () => {
+    if (!ack.current() || document.hidden || revision !== ack.revision || ack.inFlight.has(key) || ack.state.map.has(key)) return;
+    ack.inFlight.add(key);
+    diagnosticsAckUncertain.add(key);
+    ++diagnosticsAckSequence;
+    ack.state = diagnosticsAckSeparate();
+    if (ack.errors) ack.errors.delete(key);
+    button.disabled = true;
+    button.textContent = t("diagnostics_fault_ack_pending");
+    note.textContent = "";
+    const body = { source, code: fault.code };
+    if (source !== "wc") body.serial = serial;
+    try {
+      const result = await ack.post(body);
+      if (!result || typeof result !== "object" || Array.isArray(result) || result.ok !== true) throw new Error("ambiguous acknowledgement response");
+      diagnosticsAckUncertain.delete(key);
+    } catch (error) {
+      // Only a validated bad request is known not to reach the store.
+      if (error && error.status === 400) diagnosticsAckUncertain.delete(key);
+      if (ack.current() && ack.errors) ack.errors.set(key, diagnosticsAckErrorText(error));
+    } finally {
+      ack.inFlight.delete(key);
+      ++diagnosticsAckSequence;
+      if (ack.current() && !document.hidden) ack.reconcile();
+    }
+  });
+  li.appendChild(button);
+  li.appendChild(note);
+}
+
+function diagnosticsFaultDeviceValid(device) {
+  return !!device && typeof device === "object" &&
+    typeof device.online === "boolean" && Array.isArray(device.fault_flags) &&
+    device.fault_flags.every(fault => typeof fault === "string") &&
+    (device.serial === undefined || typeof device.serial === "string");
+}
+
+function diagnosticsFaultsValid(net) {
+  return !!net && Array.isArray(net.wc_faults) && net.wc_faults.every(fault => typeof fault === "string") &&
+    [net.pcs, net.vcs].every(devices => Array.isArray(devices) && devices.every(diagnosticsFaultDeviceValid)) &&
+    Number.isSafeInteger(net.pc_count) && net.pc_count === net.pcs.length &&
+    Number.isSafeInteger(net.vc_count) && net.vc_count === net.vcs.length;
+}
+
+function collectFaultDetails(data) {
+  const out = [];
+  const net = data.network || {};
+  for (const code of Array.isArray(net.wc_faults) ? net.wc_faults : []) {
+    if (typeof code === "string") out.push({ source: "WC", code, identity: null, offline: false });
+  }
+  for (const [source, devices] of [["PC", net.pcs], ["VC", net.vcs]]) {
+    for (const device of Array.isArray(devices) ? devices : []) {
+      if (!device || typeof device !== "object") continue;
+      const identity = typeof device.serial === "string" && device.serial.length ? device.serial : null;
+      if (device.online === false) out.push({ source, code: null, identity, offline: true });
+      if (Array.isArray(device.fault_flags)) {
+        for (const code of device.fault_flags) {
+          if (typeof code === "string") out.push({ source, code, identity, offline: false });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function diagnosticsDeviceLabel(source, device) {
+  return typeof device.serial === "string" && device.serial.length ? source + " " + device.serial : source;
 }
 
 function collectFaults(data) {
   const out = [];
   const net = data.network || {};
 
-  if (net.wc_fault_rs485) {
-    out.push(t("fault_wc_rs485"));
-  }
-  for (const pc of net.pcs || []) {
-    if (!pc.online) {
-      out.push("PC " + pc.serial + ": " + t("status_offline"));
+  for (const fault of Array.isArray(net.wc_faults) ? net.wc_faults : []) {
+    if (typeof fault === "string") {
+      out.push(fault === "rs485" ? t("fault_wc_rs485") : "WC: " + fault);
     }
-    if (pc.fault_flags) {
+  }
+  for (const pc of Array.isArray(net.pcs) ? net.pcs : []) {
+    if (!pc || typeof pc !== "object") continue;
+    if (pc.online === false) {
+      out.push(diagnosticsDeviceLabel("PC", pc) + ": " + t("status_offline"));
+    }
+    if (Array.isArray(pc.fault_flags)) {
       for (const f of pc.fault_flags) {
-        out.push("PC " + pc.serial + ": " + t("fault_pc_" + f));
+        if (typeof f === "string") out.push(diagnosticsDeviceLabel("PC", pc) + ": " + t("fault_pc_" + f));
       }
     }
   }
-  for (const vc of net.vcs || []) {
-    if (!vc.online) {
-      out.push("VC " + vc.serial + ": " + t("status_offline"));
+  for (const vc of Array.isArray(net.vcs) ? net.vcs : []) {
+    if (!vc || typeof vc !== "object") continue;
+    if (vc.online === false) {
+      out.push(diagnosticsDeviceLabel("VC", vc) + ": " + t("status_offline"));
     }
-    if (vc.fault_flags) {
+    if (Array.isArray(vc.fault_flags)) {
       for (const f of vc.fault_flags) {
-        out.push("VC " + vc.serial + ": " + t("fault_vc_" + f));
+        if (typeof f === "string") out.push(diagnosticsDeviceLabel("VC", vc) + ": " + t("fault_vc_" + f));
       }
     }
   }

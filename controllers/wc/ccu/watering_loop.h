@@ -77,6 +77,7 @@ struct WateringEntry {
     irr_moisture_config_t moisture{}; /**< moisture policy configuration */
     bool moisture_enabled = false; /**< selects moisture instead of schedule */
     uint32_t moisture_sensor_serial = 0; /**< explicit soil source; 0 = unbound */
+    bool enabled = true; /**< zone OFF gate, independent of retained policy */
 };
 
 /* Stable identity in the scheduler's local civil timeline, not a UTC instant
@@ -101,6 +102,11 @@ public:
     static constexpr size_t kMaxEntries = 36;
     static constexpr uint8_t kPolicyV1Bytes = 80;
     static constexpr uint8_t kPolicyV2Bytes = 98;
+    static constexpr uint8_t kPolicyV3Bytes = 105;
+    static constexpr uint8_t kPolicyV4Bytes = 113;
+    /* Explicit "no authoritative civil time" marker. Never substitute
+     * monotonic time or boot uptime for a civil epoch. */
+    static constexpr int64_t kCivilEpochUnavailable = -1;
 
     /* Validation-only maintenance context; entries are normalized projections.
      * Callback treats ctx as const, rejects apply=true and count > kMaxEntries,
@@ -300,6 +306,10 @@ private:
     bool recoverPolicy(irr_time_us now_us);
     bool configuration_managed_ = false;
     bool configuration_authority_ready_ = false;
+    /* Identity-keyed line authorization for every physical request. It is not
+     * an entry lookup: unmanaged admission must consult it too. */
+    bool (*line_enabled_)(void *, uint32_t pc_serial, uint8_t line) = nullptr;
+    void *line_enabled_ctx_ = nullptr;
     bool policy_ready_ = true;
     irr_time_us policy_recovery_now_ = 0;
     /**
@@ -347,7 +357,10 @@ private:
     uint32_t doses_released_ = 0;  /**< moisture doses released */
     bool automatic_admission_enabled_ = true; /**< automatic admission gate */
     bool clean_frozen_ = false;
-    uint8_t retained_policy_[kMaxEntries][kPolicyV2Bytes]{};
+    uint8_t retained_policy_[kMaxEntries][kPolicyV4Bytes]{};
+    /* Transient civil context for the synchronous admission barrier. */
+    int64_t admission_civil_epoch_s_ = kCivilEpochUnavailable;
+    bool admission_civil_valid_ = false;
     irr_time_us last_policy_step_us_ = -1;
     bool scheduled_admission_pending_ = false;
     ScheduledOccurrenceIdentity scheduled_admission_{};

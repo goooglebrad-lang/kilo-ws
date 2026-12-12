@@ -11,7 +11,9 @@ strings, division).
 Usage:
     minify.py --in <dir> --out <dir> [--gzip]
 
-Only *.html, *.css and *.js files are processed; other files are skipped.
+Only index.html, style.css and *.js directly in js/, js/components/ and
+js/sections/ are processed. Other files, directories and symlinks are skipped
+before reading; new production asset locations must be explicitly allowed.
 """
 
 import argparse
@@ -20,6 +22,9 @@ import os
 import re
 import sys
 import tempfile
+
+PRODUCTION_FILES = {"index.html", "style.css"}
+PRODUCTION_JS_DIRS = {"js", "js/components", "js/sections"}
 
 def minify_html(s):
     s = re.sub(r"<!--.*?-->", "", s, flags=re.S)
@@ -150,10 +155,23 @@ def main(argv):
         return 1
 
     count = 0
-    for root, _dirs, files in os.walk(in_dir):
+    for root, dirs, files in os.walk(in_dir):
+        dirs[:] = [
+            name for name in dirs
+            if os.path.relpath(os.path.join(root, name), in_dir).replace(os.sep, "/")
+            in PRODUCTION_JS_DIRS
+            and not os.path.islink(os.path.join(root, name))
+            and os.path.join(root, name) != out_dir
+        ]
         for name in files:
             src = os.path.join(root, name)
             rel = os.path.relpath(src, in_dir)
+            asset_path = rel.replace(os.sep, "/")
+            if not (asset_path in PRODUCTION_FILES or (
+                asset_path.rpartition("/")[0] in PRODUCTION_JS_DIRS
+                and name.endswith(".js")
+            )) or os.path.islink(src):
+                continue
             with open(src, "rb") as f:
                 raw = f.read()
             text = raw.decode("utf-8")

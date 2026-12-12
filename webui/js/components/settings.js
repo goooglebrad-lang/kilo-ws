@@ -65,6 +65,9 @@ function renderSettings(el, settings, onSave) {
   const save = document.createElement("button");
   save.type = "button";
   save.className = "primary";
+  save.setAttribute("data-config-save", "settings");
+  save.disabled = settings.write_fenced === true || (typeof configurationSaveFenced === "function" && configurationSaveFenced("settings"));
+  if (settings.write_fenced === true) save.setAttribute("data-service-fenced", "true");
   save.textContent = t("config_save");
   save.addEventListener("click", () => {
     const patch = { diagnostic_mode: diagInput.checked };

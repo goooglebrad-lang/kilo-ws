@@ -43,6 +43,21 @@ static bool replacement_codec(void *ctx, const uint8_t *p, uint8_t n, bool apply
     return codec(ctx, p, n, apply) || (n == 98u && p[0] == 2u && p[97] == 0u);
 }
 
+static bool multistart_codec(void *ctx, const uint8_t *p, uint8_t n, bool apply)
+{
+    return replacement_codec(ctx, p, n, apply) ||
+        (n == 105u && p[0] == 3u && p[97] == 0u && p[98] == 2u &&
+         p[99] == 12u && p[100] == 30u && p[101] == 0u && p[102] == 0u &&
+         p[103] == 0u && p[104] == 0u);
+}
+
+static bool permissive_codec(void *ctx, const uint8_t *p, uint8_t n, bool apply)
+{
+    (void)ctx; (void)p; (void)n;
+    if (apply) ++applies;
+    return true;
+}
+
 static void reset(void)
 {
     memset(source, 0xff, sizeof(source));
@@ -957,9 +972,98 @@ static void test_bootstrap_policy_and_pending_or_committed_rebind_survive_compac
     }
 }
 
+static void test_v3_mixed_replacements_compact_and_cold_recover_exact_payload(void)
+{
+    reset();
+    guard();
+    policy(1u, 1u);
+    uint8_t p[105] = {2u};
+    put64(p + 2, 1u);
+    TEST_ASSERT_NOT_EQUAL(0u, irr_journal_append(&writer.journal,
+        IRR_JOURNAL_KIND_OP_POLICY, p, 98u));
+    p[0] = 3u; p[98] = 2u; p[99] = 12u; p[100] = 30u;
+    TEST_ASSERT_NOT_EQUAL(0u, irr_journal_append(&writer.journal,
+        IRR_JOURNAL_KIND_OP_POLICY, p, sizeof(p)));
+    policy(2u, 7u);
+    request.policy_codec = multistart_codec;
+    request.policy_v2_approved = true;
+    fails_without_mutation(IRR_OPERATION_COMPACT_ERR_POLICY);
+    request.policy_v3_approved = true;
+    irr_operation_compact_summary_t out = run();
+    TEST_ASSERT_EQUAL_UINT32(2u, out.removed_policy_records);
+    TEST_ASSERT_EQUAL_UINT32(95u + 113u, out.reclaimed_bytes);
+
+    /* Discard exporter scratch; reopen using only the exported media. */
+    irr_operation_store_init(&writer, &dm, 0u, SIZE);
+    TEST_ASSERT_TRUE(irr_operation_store_set_budget_workspace(&writer, &wb));
+    TEST_ASSERT_TRUE(irr_operation_store_require_identity(&writer, &request.expected_identity));
+    TEST_ASSERT_TRUE(irr_operation_store_require_run_guard(&writer));
+    TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(&writer, multistart_codec, NULL));
+    (void)irr_operation_store_recover(&writer);
+    TEST_ASSERT_TRUE(writer.ready);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, writer.status);
+    TEST_ASSERT_FALSE(writer.run_guard_owned);
+    TEST_ASSERT_EQUAL_UINT64(out.run_guard_id, writer.run_guard_id);
+    uint32_t off = 0u, found = 0u;
+    while (off < writer.journal.head) {
+        uint8_t q[IRR_JOURNAL_MAX_PAYLOAD], kind, len;
+        uint32_t n = irr_journal_decode(destination + off, writer.journal.head - off,
+            NULL, &kind, q, &len);
+        TEST_ASSERT_NOT_EQUAL(0u, n);
+        if (kind == IRR_JOURNAL_KIND_OP_POLICY && q[0] == 3u) {
+            TEST_ASSERT_EQUAL_UINT8(sizeof(p), len);
+            TEST_ASSERT_EQUAL_MEMORY(p, q, sizeof(p));
+            ++found;
+        }
+        off += n;
+    }
+    TEST_ASSERT_EQUAL_UINT32(1u, found);
+    TEST_ASSERT_EQUAL_UINT(0u, applies);
+}
+
+static void test_v3_approval_does_not_bypass_version_length_or_older_opt_ins(void)
+{
+    const uint8_t versions[] = {1u, 2u, 3u, 4u};
+    const uint8_t lengths[] = {80u, 98u, 104u, 105u, 106u};
+    for (unsigned v = 0u; v < sizeof(versions); ++v) {
+        for (unsigned l = 0u; l < sizeof(lengths); ++l) {
+            if (versions[v] == 3u && lengths[l] == 105u) continue;
+            reset();
+            guard();
+            uint8_t p[106] = {0}; p[0] = versions[v]; put64(p + 2, 1u);
+            TEST_ASSERT_NOT_EQUAL(0u, irr_journal_append(&writer.journal,
+                IRR_JOURNAL_KIND_OP_POLICY, p, lengths[l]));
+            request.policy_codec = permissive_codec;
+            request.policy_v1_approved = request.policy_v2_approved = false;
+            request.policy_v3_approved = true;
+            fails_without_mutation(IRR_OPERATION_COMPACT_ERR_POLICY);
+        }
+    }
+}
+
+static void test_malformed_obsolete_v3_is_not_repaired_by_compaction(void)
+{
+    for (unsigned field = 97u; field < 105u; ++field) {
+        reset();
+        guard();
+        uint8_t p[105] = {3u}; put64(p + 2, 1u);
+        p[98] = 2u; p[99] = 12u; p[100] = 30u;
+        p[field] = 255u;
+        TEST_ASSERT_NOT_EQUAL(0u, irr_journal_append(&writer.journal,
+            IRR_JOURNAL_KIND_OP_POLICY, p, sizeof(p)));
+        policy(1u, 9u); /* Even an obsolete malformed snapshot must be refused. */
+        request.policy_codec = multistart_codec;
+        request.policy_v3_approved = true;
+        fails_without_mutation(IRR_OPERATION_COMPACT_ERR_SOURCE);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_v3_mixed_replacements_compact_and_cold_recover_exact_payload);
+    RUN_TEST(test_v3_approval_does_not_bypass_version_length_or_older_opt_ins);
+    RUN_TEST(test_malformed_obsolete_v3_is_not_repaired_by_compaction);
     RUN_TEST(test_bootstrap_policy_and_pending_or_committed_rebind_survive_compaction);
     RUN_TEST(test_v2_policy_requires_approval_and_recover_audit_survives_export);
     RUN_TEST(test_three_clean_runs_move_v2_frames_preserve_tokens_keys_and_cold_state);

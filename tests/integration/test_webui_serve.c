@@ -98,7 +98,7 @@ static void assert_asset(const char *dir, const char *asset, const char *encodin
 {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s%s", dir, asset, gzip ? ".gz" : "");
-    static uint8_t expected[131072];
+    static uint8_t expected[262144];
     FILE *f = fopen(path, "rb");
     TEST_ASSERT_NOT_NULL_MESSAGE(f, path);
     size_t expected_len = fread(expected, 1u, sizeof(expected), f);
@@ -170,6 +170,10 @@ static void assert_referenced_assets(const char *dir, bool gzip)
             char asset[IRR_HTTP_MAX_PATH];
             size_t asset_len = (size_t)(end - p);
             TEST_ASSERT_TRUE(asset_len > 0 && asset_len < sizeof(asset));
+            bool external = (asset_len >= 7u && strncmp(p, "http://", 7u) == 0) ||
+                            (asset_len >= 8u && strncmp(p, "https://", 8u) == 0) ||
+                            (asset_len >= 2u && strncmp(p, "//", 2u) == 0);
+            TEST_ASSERT_FALSE_MESSAGE(external, "external network asset reference");
             memcpy(asset, p, asset_len);
             asset[asset_len] = '\0';
             assert_asset(dir, asset, gzip ? "gzip" : "identity", gzip);
@@ -278,22 +282,22 @@ static void test_dist_serves_plain_when_not_accepted(void)
 
 static void test_large_asset_not_truncated(void)
 {
-    /* F14: i18n.js is 19,938 bytes, larger than the old 16 KiB read buffer,
-     * which used to be truncated mid-script. The served body must be byte-for-
-     * byte identical to the on-disk file. */
+    /* F14: i18n.js is a large multi-dictionary asset, larger than the old 16 KiB
+     * read buffer, which used to be truncated mid-script. The served body must
+     * be byte-for-byte identical to the on-disk file. */
     start_server(IRR_TEST_WEBUI_SRC);
 
     char path[1024];
     snprintf(path, sizeof(path), "%s/js/i18n.js", IRR_TEST_WEBUI_SRC);
 
-    static uint8_t expect[65536];
+    static uint8_t expect[262144];
     FILE *f = fopen(path, "rb");
     TEST_ASSERT_NOT_NULL(f);
     size_t expect_len = fread(expect, 1u, sizeof(expect), f);
     fclose(f);
     TEST_ASSERT_TRUE(expect_len > 16384u); /* exceeds the old truncation bound */
 
-    static uint8_t out[131072];
+    static uint8_t out[262144];
     size_t n = request("GET /js/i18n.js HTTP/1.1\r\nHost: x\r\n\r\n", out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));

@@ -606,7 +606,7 @@ bool ScenarioRuntime::apply(const Action &a)
         epoch_s_ += a.seconds;
         return true;
     case ActionType::SchedInit: {
-        irr_recurrence_t r;
+        irr_recurrence_t r{};
         r.kind = static_cast<irr_recur_kind_t>(a.cmd);
         r.weekday_mask = static_cast<uint8_t>(a.weekday_mask);
         r.n_days = static_cast<uint16_t>(a.n_days);

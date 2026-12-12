@@ -30,6 +30,7 @@
 
 #include "shared/net/http.h"
 #include "shared/control/clock_authority.h"
+#include "shared/data/operation_store.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -363,6 +364,15 @@ typedef struct {
     uint32_t bucket_sec;    /**< bucket width, seconds */
     uint32_t count;         /**< number of populated buckets */
     irr_wc_sensor_bucket_t buckets[IRR_WC_SENSOR_BUCKETS]; /**< bucket storage */
+    uint32_t retained;      /**< matching samples retained in the source ring */
+    uint32_t capacity;      /**< source ring capacity; 0 means no counters */
+    bool ring_exhausted;    /**< source ring wrapped/evicted samples */
+    /* Optional catalog identity for the matched series (WUI-22 multi-series).
+     * Empty means the source cannot classify this device/sensor pair; the
+     * endpoint then reports a typed null rather than inventing a name or unit.
+     * Values are copied into the response before the callback returns. */
+    char parameter[32];     /**< catalog parameter name, empty when unknown */
+    char unit[24];          /**< canonical unit token, empty when unknown */
 } irr_wc_sensor_history_t;
 
 /* Watering-loop run state surfaced to the product UI (host-only). */
@@ -524,6 +534,48 @@ typedef struct {
     void (*read_sensor_history)(const char *device, const char *sensor,
                                 int64_t start, int64_t end, uint32_t bucket_sec,
                                 irr_wc_sensor_history_t *out); /**< fill per-device sensor history */
+    /* Durable informational fault acknowledgements (WUI-24). Optional; NULL
+     * means unsupported (endpoints return 503, observation is skipped).
+     * ack returns OK only after the owner's store durably appended the record.
+     * list/get are pure reads. prune is the /network observation hook: the WC
+     * API calls it with the keys that must be retained, derived only from valid
+     * online evidence, and ignores failures so the projection never changes. */
+    irr_operation_store_status_t (*fault_ack)(uint8_t source, uint32_t serial,
+        const char *code, size_t code_len); /**< durably acknowledge one fault */
+    irr_operation_store_status_t (*fault_ack_list)(irr_operation_fault_ack_t *out,
+        size_t cap, size_t *out_count); /**< copy the bounded ack table */
+    irr_operation_store_status_t (*fault_ack_prune)(
+        const irr_operation_fault_key_t *retain, size_t count); /**< clear unobserved acks */
+    /* Canonical timeline events (WUI-20 first slice). Optional; NULL means no
+     * event emission/listing. emit is called after a successful /network
+     * projection with only known-online valid fault keys, in the same place
+     * acks are pruned; failures never alter or fail the projection. list is a
+     * pure bounded read for GET /api/v1/history/events. */
+    irr_operation_store_status_t (*fault_events)(
+        const irr_operation_fault_key_t *observed, size_t count); /**< emit transitions */
+    irr_operation_store_status_t (*fault_event_list)(bool have_cursor,
+        uint64_t cursor, size_t limit, irr_operation_store_event_t *out,
+        size_t cap, size_t *out_count, uint64_t *out_next_cursor,
+        size_t *out_retained, bool *out_truncated); /**< list retained events */
+    /* Operator-entered per-sensor soil calibration (WUI-13 first slice).
+     * Optional; NULL means unsupported (endpoints return 503). capture is
+     * called with the owner's current monotonic instant and returns OK after a
+     * durable append or DUPLICATE for an identical record; list/get are pure.
+     * Capture requires soil_sensor_known to confirm the exact serial before
+     * any append; otherwise it fails closed without touching the table. */
+    irr_operation_store_status_t (*soil_calibration_capture)(
+        uint32_t sensor_serial, uint16_t dry_permille, uint16_t wet_permille,
+        uint16_t gain_permille, int32_t offset_permille,
+        irr_operation_calibration_t *out, bool *unchanged); /**< durably capture */
+    irr_operation_store_status_t (*soil_calibration_list)(
+        irr_operation_calibration_t *out, size_t cap,
+        size_t *out_count); /**< copy the bounded calibration table */
+    /* Read-only own-sensor qualification. Optional; when NULL the capture
+     * endpoint fails closed with 503. Returns true only for an exact nonzero
+     * serial of a soil sensor known to the world source; no calibration values
+     * are supplied here. */
+    bool (*soil_sensor_known)(void *ctx, uint32_t serial);
+    void *soil_sensor_ctx; /**< context passed to soil_sensor_known */
 } irr_wc_world_source_t;
 
 /**

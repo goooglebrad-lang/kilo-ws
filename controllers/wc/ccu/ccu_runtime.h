@@ -155,6 +155,9 @@ typedef struct {
     uint64_t zone_id, revision, effective_revision, effective_dose_ul;
     uint32_t plant_multiplier;
     irr_config_zone_t zone;
+    /* 0 unavailable, 1 disabled, 2 clock unavailable, 3 start unknown, 4 known. */
+    unsigned elapsed_status;
+    int64_t elapsed_s, observed_local_epoch_s, campaign_start_local_epoch_s;
 } irr_ccu_config_explanation_t;
 
 #ifdef __cplusplus
@@ -166,6 +169,7 @@ typedef struct {
 #include "shared/data/operation_store.h"
 #include "shared/data/operation_query.h"
 #include "shared/data/clock_store.h"
+#include "shared/data/line_store.h"
 #include "shared/data/config_service.h"
 
 namespace irr {
@@ -335,6 +339,23 @@ public:
      */
     bool configureClockStore(irr_media_t *media, uint32_t base_off, uint32_t region_size);
 
+    /** Attach a durable serial-bound line-enable store. Empty/legacy stores
+     * recover with all lines OFF and require external explicit reconciliation.
+     * Attachment never enrolls identities or imports slot masks. */
+    bool configureLineStore(irr_media_t *media, uint32_t base_off, uint32_t region_size);
+
+    /** Disable one line (outlet) on a PC, persist it, and request stop/cancel of
+     * any active/queued operation on that line. Returns false when the store is
+     * not attached or the serial/line is unknown. Failed persistence still
+     * requests stop/cancel for matching admitted work, even while fenced. */
+    bool disableLine(uint32_t pc_serial, uint8_t line, irr_time_us now_us);
+
+    /** Re-enable one line and persist. ON restores configured eligibility only;
+     * it never re-arms a device or clears a suspension. Returns false when the
+     * store is not attached or the commissioned serial/line is not enrolled.
+     * Never reconciles legacy state or auto-enrolls a replacement PC. */
+    bool enableLine(uint32_t pc_serial, uint8_t line);
+
     /** Attach once, before installing any loop entries. Caller supplies scratch
      * recovery storage and commissioning/capability qualification (including
      * soil calibration, supported shape and physical split uncertainty).
@@ -356,8 +377,23 @@ public:
     bool configurationSnapshot(irr_config_snapshot_t &out) const;
     irr_config_status_t validateZoneConfiguration(const irr_config_zone_t &zone,
         uint64_t expected_revision, irr_config_validation_t &out) const;
+    /* Pure whole-candidate import validation; never reserves IDs or commits. */
+    irr_config_status_t validateImportedConfiguration(const irr_config_zone_t *zones,
+        uint32_t count, uint64_t expected_revision,
+        irr_config_import_validation_t &out) const;
+    /* Whole-candidate import: preflight every projection, loop transaction,
+     * disarm and one rebind WAL, then durably commit the staged generation and
+     * publish it in one owner step. A post-commit publish failure freezes
+     * configuration authority and disarms the committed set; the durable
+     * generation is never rolled back. The overload without @p now_us uses the
+     * last configuration operation instant. */
+    irr_config_status_t importZoneConfigurationAtomic(const irr_config_zone_t *zones,
+        uint32_t count, uint64_t expected_revision, uint64_t &out_revision);
+    irr_config_status_t importZoneConfigurationAtomic(const irr_config_zone_t *zones,
+        uint32_t count, uint64_t expected_revision, uint64_t &out_revision,
+        irr_time_us now_us);
     irr_config_status_t explainZoneConfiguration(uint64_t zone_id,
-        uint64_t expected_revision, irr_ccu_config_explanation_t &out) const;
+        uint64_t expected_revision, irr_time_us now_us, irr_ccu_config_explanation_t &out) const;
     /* Pure persisted-zone preview. Caller supplies actual monotonic owner time,
      * not a client timestamp; no draft, clock synchronization or policy advance. */
     irr_config_status_t previewZoneConfiguration(uint64_t zone_id,
@@ -378,6 +414,43 @@ public:
     irr_operation_store_status_t lookupOperation(irr_operation_id_t id, irr_operation_view_t &out);
     irr_operation_store_status_t operationHistory(uint16_t offset,
         const uint8_t *generation, irr_operation_page_t &out) const;
+    /* Informational fault acknowledgements (WUI-24). These delegate to the
+     * durable operation store and never touch run/safety/readiness state. When
+     * the store is detached or not recovered they return its status unchanged. */
+    irr_operation_store_status_t acknowledgeFault(uint8_t source, uint32_t serial,
+        const char *code, size_t code_len, irr_time_us now_us);
+    irr_operation_store_status_t listFaultAcks(irr_operation_fault_ack_t *out,
+        size_t cap, size_t *out_count) const;
+    irr_operation_store_status_t pruneFaultAcks(
+        const irr_operation_fault_key_t *observed, size_t count);
+    /* Operator-entered per-sensor soil calibration (WUI-13 first slice).
+     * Validated numeric records only: this runtime does not qualify the sensor
+     * as known/owned; that remains the API/commissioning owner's decision.
+     * Identical values return the existing revision without a new append.
+     * None of these wrappers change run/safety/control state. */
+    irr_operation_store_status_t captureSoilCalibration(uint32_t sensor_serial,
+        uint16_t dry_permille, uint16_t wet_permille, uint16_t gain_permille,
+        int32_t offset_permille, irr_time_us now_us,
+        irr_operation_calibration_t &out, bool &unchanged);
+    /* Overload that discards the unchanged hint; DUPLICATE still reports an
+     * identical record returned without a new append. */
+    irr_operation_store_status_t captureSoilCalibration(uint32_t sensor_serial,
+        uint16_t dry_permille, uint16_t wet_permille, uint16_t gain_permille,
+        int32_t offset_permille, irr_time_us now_us,
+        irr_operation_calibration_t &out);
+    irr_operation_store_status_t listSoilCalibrations(
+        irr_operation_calibration_t *out, size_t cap, size_t *out_count) const;
+    bool getSoilCalibration(uint32_t sensor_serial,
+        irr_operation_calibration_t &out) const;
+    /* Bounded canonical timeline events (WUI-20 first slice). Pure listing and
+     * transition emission delegate to the durable store; neither grants
+     * authority or changes run/safety/readiness state. */
+    irr_operation_store_status_t listFaultEvents(bool have_cursor,
+        uint64_t cursor, size_t limit, irr_operation_store_event_t *out,
+        size_t cap, size_t *out_count, uint64_t *out_next_cursor,
+        size_t *out_retained, bool *out_truncated) const;
+    irr_operation_store_status_t emitFaultEvents(
+        const irr_operation_fault_key_t *observed, size_t count);
     /**
      * @brief True when the clock store is attached and ready.
      * @return true when the clock store is usable.
@@ -630,6 +703,8 @@ private:
     irr_clock_authority_t clock_; /**< clock authority context */
     irr_clock_store_t clock_store_{}; /**< optional clock checkpoint store */
     bool clock_store_attached_ = false; /**< clock store attachment is sticky */
+    irr_line_store_t line_store_{}; /**< optional per-PC line-enable store */
+    bool line_store_attached_ = false; /**< line store attachment is sticky */
     irr_config_service_t config_service_{};
     irr_config_validate_fn config_validate_ = nullptr;
     void *config_validate_ctx_ = nullptr;

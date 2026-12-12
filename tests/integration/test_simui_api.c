@@ -90,6 +90,28 @@ static void reset_topo(void)
     (void)post("/api/v1/control", "{\"action\":\"reset\"}", out, sizeof(out));
 }
 
+/** @brief Extract the 16-character lowercase hex topology revision, if present. */
+static int topology_revision(const char *response, char out[17])
+{
+    const char *key = "\"revision\":\"";
+    const char *p = strstr(response, key);
+    if (p == NULL) {
+        return 0;
+    }
+    p += strlen(key);
+    for (int i = 0; i < 16; i++) {
+        if (!((p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f'))) {
+            return 0;
+        }
+        out[i] = p[i];
+    }
+    if (p[16] != '"') {
+        return 0;
+    }
+    out[16] = '\0';
+    return 1;
+}
+
 static void test_topology_shape(void)
 {
     reset_topo();
@@ -97,11 +119,74 @@ static void test_topology_shape(void)
     size_t n = get("/api/v1/topology", out, sizeof(out));
     TEST_ASSERT_TRUE(n > 0);
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"revision\":\""));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"physical_sim\""));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"wc\""));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"pcs\""));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"lines\""));
     TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"vcs\""));
+}
+
+static void test_topology_revision_stable(void)
+{
+    reset_topo();
+    uint8_t first[65536], second[65536];
+    char rev1[17], rev2[17];
+    TEST_ASSERT_TRUE(get("/api/v1/topology", first, sizeof(first)) > 0);
+    TEST_ASSERT_TRUE(get("/api/v1/topology", second, sizeof(second)) > 0);
+    TEST_ASSERT_TRUE(topology_revision((char *)first, rev1));
+    TEST_ASSERT_TRUE(topology_revision((char *)second, rev2));
+    TEST_ASSERT_EQUAL_STRING(rev1, rev2);
+}
+
+static void test_topology_revision_tracks_content(void)
+{
+    reset_topo();
+    uint8_t out[65536];
+    char before[17], after[17];
+    TEST_ASSERT_TRUE(get("/api/v1/topology", out, sizeof(out)) > 0);
+    TEST_ASSERT_TRUE(topology_revision((char *)out, before));
+    (void)post("/api/v1/topology/wc", "{\"tank_water_ml\":424242}",
+               out, sizeof(out));
+    TEST_ASSERT_TRUE(get("/api/v1/topology", out, sizeof(out)) > 0);
+    TEST_ASSERT_TRUE(topology_revision((char *)out, after));
+    TEST_ASSERT_TRUE(strcmp(before, after) != 0);
+}
+
+static void test_sensor_history_retention_counters(void)
+{
+    reset_topo();
+    uint8_t out[512];
+    (void)post("/api/v1/control", "{\"action\":\"speed\",\"speed\":100000}",
+               out, sizeof(out));
+    for (int i = 0; i < 3; i++) {
+        (void)post("/api/v1/control", "{\"action\":\"step\"}", out, sizeof(out));
+    }
+    irr_wc_sensor_history_t history;
+    irr_sim_api_world_read_sensor_history("VC-0001", "moisture", 0, 100000, 10,
+                                          &history);
+    TEST_ASSERT_EQUAL_UINT32(4096u, history.capacity);
+    TEST_ASSERT_EQUAL_UINT32(3u, history.retained);
+    TEST_ASSERT_TRUE(history.retained <= history.capacity);
+    TEST_ASSERT_FALSE(history.ring_exhausted);
+}
+
+static void test_soil_sensor_serial_getter(void)
+{
+    reset_topo();
+    /* Default topology's first VC is VC-0001 (stable numeric serial 1). */
+    TEST_ASSERT_EQUAL_UINT32(1u, irr_sim_api_world_soil_sensor_serial());
+
+    uint8_t out[512];
+    (void)post("/api/v1/topology/vc/remove", "{\"pc\":1,\"line\":1,\"vc\":2}",
+               out, sizeof(out));
+    (void)post("/api/v1/topology/vc/remove", "{\"pc\":1,\"line\":1,\"vc\":1}",
+               out, sizeof(out));
+    (void)post("/api/v1/topology/vc/remove", "{\"pc\":1,\"line\":2,\"vc\":1}",
+               out, sizeof(out));
+    (void)post("/api/v1/topology/vc/remove", "{\"pc\":1,\"line\":3,\"vc\":1}",
+               out, sizeof(out));
+    TEST_ASSERT_EQUAL_UINT32(0u, irr_sim_api_world_soil_sensor_serial());
 }
 
 static void test_settings_roundtrip(void)
@@ -261,6 +346,10 @@ int main(void)
     usleep(200000);
 
     RUN_TEST(test_topology_shape);
+    RUN_TEST(test_topology_revision_stable);
+    RUN_TEST(test_topology_revision_tracks_content);
+    RUN_TEST(test_sensor_history_retention_counters);
+    RUN_TEST(test_soil_sensor_serial_getter);
     RUN_TEST(test_settings_roundtrip);
     RUN_TEST(test_wc_mutation);
     RUN_TEST(test_pc_mutation);

@@ -152,9 +152,121 @@ static void test_epoch_roundtrip(void)
     TEST_ASSERT_EQUAL_INT(0, irr_epoch_weekday(ep(2026, 1, 5, 0, 0)));
 }
 
+static void test_multiple_start_times(void)
+{
+    irr_recurrence_t r = {0};
+    r.kind = IRR_RECUR_DAILY;
+    r.hour = 6; r.minute = 0;
+    r.extra_hour[0] = 18; r.extra_minute[0] = 30;
+    r.start_count = 2;
+    r.window_minutes = 30;
+    irr_scheduler_t s;
+    irr_scheduler_init(&s, &r);
+    int64_t occ = 0, close = 0;
+    TEST_ASSERT_TRUE(irr_scheduler_due(&s, ep(2026, 1, 1, 6, 10), &occ, &close));
+    TEST_ASSERT_EQUAL_INT64(ep(2026, 1, 1, 6, 0), occ);
+    TEST_ASSERT_TRUE(irr_scheduler_claim(&s, occ));
+    TEST_ASSERT_TRUE(irr_scheduler_due(&s, ep(2026, 1, 1, 18, 40), &occ, &close));
+    TEST_ASSERT_EQUAL_INT64(ep(2026, 1, 1, 18, 30), occ);
+}
+
+static void test_multistart_pending_claim_preserves_same_day_candidates(void)
+{
+    irr_recurrence_t r = daily_rule(18, 0, 30);
+    r.start_count = 4;
+    r.extra_hour[0] = 6;
+    r.extra_hour[1] = 23;
+    r.extra_hour[2] = 12;
+    for (int kind = IRR_RECUR_DAILY; kind <= IRR_RECUR_MONTHLY; ++kind) {
+        r.kind = (irr_recur_kind_t)kind;
+        r.weekday_mask = 1u << 3; /* Thursday, Jan 1. */
+        r.n_days = 3;
+        r.anchor_epoch = ep(2026, 1, 1, 0, 0);
+        r.day_of_month = 1;
+        irr_scheduler_t s;
+        irr_scheduler_init(&s, &r);
+        irr_scheduler_advance(&s, ep(2026, 1, 1, 0, 0));
+        irr_scheduler_restore(&s, ep(2026, 1, 1, 6, 0));
+        check_preview(&s, ep(2026, 1, 1, 5, 0), ep(2026, 1, 1, 12, 0));
+        check_preview(&s, ep(2026, 1, 1, 6, 30), ep(2026, 1, 1, 12, 0));
+
+        irr_scheduler_init(&s, &r);
+        irr_scheduler_advance(&s, ep(2026, 1, 1, 0, 0));
+        irr_scheduler_restore(&s, ep(2026, 1, 1, 12, 0));
+        check_preview(&s, ep(2026, 1, 1, 11, 0), ep(2026, 1, 1, 18, 0));
+
+        irr_scheduler_init(&s, &r);
+        irr_scheduler_advance(&s, ep(2026, 1, 1, 0, 0));
+        irr_scheduler_restore(&s, ep(2026, 1, 1, 23, 0));
+        int64_t next_day = ep(2026, 1, kind == IRR_RECUR_WEEKLY ? 8 :
+                                  kind == IRR_RECUR_N_DAYS ? 4 : 2, 6, 0);
+        if (kind == IRR_RECUR_MONTHLY) next_day = ep(2026, 2, 1, 6, 0);
+        check_preview(&s, ep(2026, 1, 1, 23, 0), next_day);
+    }
+}
+
+static void test_multistart_bounded_scan_is_exact(void)
+{
+    const int hours[4] = {18, 0, 23, 6}; /* Primary start is not the earliest. */
+    const int windows[] = {30, 180, 3 * 1440};
+    for (unsigned w = 0; w < sizeof(windows) / sizeof(windows[0]); ++w) {
+        irr_recurrence_t r = daily_rule(hours[0], 0, windows[w]);
+        r.start_count = 4;
+        for (unsigned i = 1; i < 4; ++i) r.extra_hour[i - 1] = (uint8_t)hours[i];
+        irr_scheduler_t s;
+        irr_scheduler_init(&s, &r);
+        int64_t start = ep(2026, 1, 1, 0, 0);
+        int64_t end = ep(2027, 1, 1, 12, 0);
+        int64_t claim = ep(2026, 8, 1, 18, 0);
+        irr_scheduler_advance(&s, start);
+        irr_scheduler_restore(&s, claim);
+        uint32_t expected = 0;
+        int64_t lookback = ((int64_t)windows[w] * 60 + 86399) / 86400;
+        for (int64_t day = start - lookback * 86400; day <= end; day += 86400) {
+            for (unsigned i = 0; i < 4; ++i) {
+                int64_t occ = day + hours[i] * 3600;
+                int64_t close = occ + (int64_t)windows[w] * 60;
+                if (occ != claim && close > start && close <= end) expected++;
+            }
+        }
+        int iterations = 0;
+        do {
+            int64_t previous = s.scanned_through_epoch;
+            irr_scheduler_advance(&s, end);
+            TEST_ASSERT_TRUE(s.scanned_through_epoch > previous);
+            if (iterations == 0) TEST_ASSERT_TRUE(s.scan_incomplete);
+            uint32_t covered = 0;
+            for (int64_t day = start - lookback * 86400;
+                 day <= s.scanned_through_epoch; day += 86400) {
+                for (unsigned i = 0; i < 4; ++i) {
+                    int64_t occ = day + hours[i] * 3600;
+                    int64_t close = occ + (int64_t)windows[w] * 60;
+                    if (occ != claim && close > start &&
+                        close <= s.scanned_through_epoch) covered++;
+                }
+            }
+            TEST_ASSERT_EQUAL_UINT32(covered, s.missed_count);
+            iterations++;
+        } while (s.scan_incomplete && iterations < 1000);
+        TEST_ASSERT_FALSE(s.scan_incomplete);
+        TEST_ASSERT_EQUAL_UINT32(expected, s.missed_count);
+        TEST_ASSERT_EQUAL_INT64(end, s.scanned_through_epoch);
+        TEST_ASSERT_EQUAL_INT64(-1, s.pending_claim_epoch);
+        irr_scheduler_advance(&s, end);
+        TEST_ASSERT_EQUAL_UINT32(expected, s.missed_count);
+    }
+}
+
+int irr_scheduler_selfcheck(void);
+
+static void test_selfcheck_initializes_single_start_rule(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, irr_scheduler_selfcheck());
+}
+
 static void test_daily_due_and_claim(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -181,7 +293,7 @@ static void test_daily_due_and_claim(void)
 
 static void test_weekly_selected_days(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_WEEKLY;
     r.weekday_mask = (uint8_t)((1u << 0) | (1u << 3)); /* Monday + Thursday */
     r.n_days = 0;
@@ -197,7 +309,7 @@ static void test_weekly_selected_days(void)
 
 static void test_n_days_anchored(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_N_DAYS;
     r.weekday_mask = 0;
     r.n_days = 3;
@@ -215,7 +327,7 @@ static void test_n_days_anchored(void)
 static void test_night_window_crosses_midnight(void)
 {
     /* 23:30 with a 60-minute window extends to 00:30 the next day. */
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -235,7 +347,7 @@ static void test_night_window_crosses_midnight(void)
 
 static void test_clock_backwards_no_duplicate(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -258,7 +370,7 @@ static void test_clock_backwards_no_duplicate(void)
 
 static void test_clock_forward_skips_missed(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -290,7 +402,7 @@ static void test_advance_idempotent_same_time(void)
 {
     /* F29: advancing twice at an unchanged time must not recount a missed
      * occurrence. */
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -315,7 +427,7 @@ static void test_fresh_init_no_fabricated_misses(void)
 {
     /* GP-07: a freshly commissioned scheduler must not fabricate a decade of
      * pre-commissioning missed occurrences on its first advance. */
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -763,7 +875,7 @@ static void test_days_in_month(void)
 
 static void test_monthly_due_and_month_rollover(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_MONTHLY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -792,7 +904,7 @@ static void test_monthly_due_and_month_rollover(void)
 
 static void test_monthly_day_clamps_to_month_end(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_MONTHLY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -813,7 +925,7 @@ static void test_monthly_day_clamps_to_month_end(void)
 
 static void test_monthly_backwards_clock_no_reclaim(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_MONTHLY;
     r.weekday_mask = 0;
     r.n_days = 0;
@@ -840,6 +952,10 @@ int main(void)
     RUN_TEST(test_next_frontiers_and_invalid);
     RUN_TEST(test_epoch_roundtrip);
     RUN_TEST(test_daily_due_and_claim);
+    RUN_TEST(test_multiple_start_times);
+    RUN_TEST(test_multistart_pending_claim_preserves_same_day_candidates);
+    RUN_TEST(test_multistart_bounded_scan_is_exact);
+    RUN_TEST(test_selfcheck_initializes_single_start_rule);
     RUN_TEST(test_weekly_selected_days);
     RUN_TEST(test_n_days_anchored);
     RUN_TEST(test_night_window_crosses_midnight);

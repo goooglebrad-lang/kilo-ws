@@ -163,6 +163,52 @@ uint32_t irr_query_aggregate(const irr_history_t *h, uint8_t channel,
     return bucket_limit;
 }
 
+/** @brief Fill typed coverage for a channel over the physical retained ring. */
+void irr_query_coverage_fill(const irr_history_t *h, uint8_t channel,
+                             irr_query_coverage_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    *out = (irr_query_coverage_t){0};
+    out->channel = channel;
+    out->complete = false;
+    if (h == NULL) {
+        return;
+    }
+
+    out->retained = irr_history_count(h);
+    out->capacity = irr_history_capacity(h);
+    out->evicted = irr_history_evicted(h);
+    out->gaps = irr_history_gaps(h);
+    out->wrapped = h->wrapped;
+    out->ring_exhausted = h->wrapped;
+
+    uint32_t cap = irr_history_capacity(h);
+    for (uint32_t slot = 0; slot < cap; slot++) {
+        irr_history_sample_t s;
+        int rc = irr_history_read_physical(h, slot, &s);
+        if (rc == IRR_HISTORY_ERR_MEDIA) {
+            out->unreadable++;
+            continue;
+        }
+        if (rc != IRR_HISTORY_OK) {
+            out->empty++;
+            continue;
+        }
+        out->readable++;
+        if (!channel_matches(channel, &s)) {
+            continue;
+        }
+        out->matching++;
+        if ((s.flags & IRR_HISTORY_FLAG_TIME_VALID) == 0u) {
+            out->unknown_time++;
+        } else if ((s.flags & IRR_HISTORY_FLAG_SAMPLE_VALID) == 0u) {
+            out->invalid_samples++;
+        }
+    }
+}
+
 /** @brief Mean of a bucket (integer truncation), or 0 when empty. */
 int32_t irr_query_bucket_mean(const irr_query_bucket_t *b)
 {

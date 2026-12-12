@@ -281,6 +281,92 @@ static void test_every_readback_field_must_match(void)
     }
 }
 
+static void check_start_mismatch(unsigned field)
+{
+    for (unsigned entry = 0; entry < 2; entry++) {
+        for (unsigned slot = 0; slot < 3; slot++) {
+            irr_standalone_t s;
+            irr_standalone_init(&s);
+            irr_standalone_program_t p = prog();
+            p.count = 2;
+            p.entry[0].schedule.start_count = 4;
+            for (unsigned i = 0; i < 3; i++) {
+                p.entry[0].schedule.extra_hour[i] = (uint8_t)(12 + i);
+                p.entry[0].schedule.extra_minute[i] = 15;
+            }
+            p.entry[1] = p.entry[0];
+            irr_standalone_program_t bad = p;
+            irr_recurrence_t *r = &bad.entry[entry].schedule;
+            if (field == 0) r->start_count = (uint8_t)(slot + 1);
+            if (field == 1) r->extra_hour[slot] += 4;
+            if (field == 2) r->extra_minute[slot]++;
+            TEST_ASSERT_TRUE(irr_standalone_program_valid(&p));
+            TEST_ASSERT_TRUE(irr_standalone_program_valid(&bad));
+
+            /* Check both missing and unexpected read-back starts. */
+            for (unsigned reverse = 0; reverse < 2; reverse++) {
+                const irr_standalone_program_t *loaded = reverse ? &bad : &p;
+                const irr_standalone_program_t *readback = reverse ? &p : &bad;
+                TEST_ASSERT_TRUE(irr_standalone_load(&s, loaded));
+                TEST_ASSERT_TRUE(irr_standalone_readback(&s, loaded));
+                TEST_ASSERT_TRUE(irr_standalone_enable(&s));
+                TEST_ASSERT_FALSE(irr_standalone_readback(&s, readback));
+                TEST_ASSERT_FALSE(s.program.valid);
+                TEST_ASSERT_FALSE(s.program.enabled);
+                TEST_ASSERT_FALSE(irr_standalone_enable(&s));
+                TEST_ASSERT_FALSE(irr_standalone_set_mode(&s, IRR_MODE_AUTO));
+                TEST_ASSERT_TRUE(irr_standalone_readback(&s, loaded));
+                TEST_ASSERT_FALSE(s.program.enabled);
+            }
+        }
+    }
+}
+
+static void test_readback_effective_start_count_must_match(void)
+{
+    check_start_mismatch(0);
+}
+
+static void test_readback_each_extra_start_hour_must_match(void)
+{
+    check_start_mismatch(1);
+}
+
+static void test_readback_each_extra_start_minute_must_match(void)
+{
+    check_start_mismatch(2);
+}
+
+static void test_readback_normalizes_legacy_count_and_ignores_unused_starts(void)
+{
+    for (unsigned count = 0; count <= 4; count++) {
+        irr_standalone_program_t p = prog();
+        p.entry[0].schedule.start_count = (uint8_t)count;
+        for (unsigned i = 0; i < 3; i++) {
+            p.entry[0].schedule.extra_hour[i] = (uint8_t)(12 + i);
+            p.entry[0].schedule.extra_minute[i] = 15;
+        }
+        irr_standalone_program_t normalized = p;
+        if (count <= 1) normalized.entry[0].schedule.start_count = (uint8_t)(1 - count);
+        for (unsigned i = count > 1 ? count - 1 : 0; i < 3; i++) {
+            normalized.entry[0].schedule.extra_hour[i] = UINT8_MAX;
+            normalized.entry[0].schedule.extra_minute[i] = UINT8_MAX;
+        }
+        TEST_ASSERT_TRUE(irr_standalone_program_valid(&p));
+        TEST_ASSERT_TRUE(irr_standalone_program_valid(&normalized));
+        for (unsigned reverse = 0; reverse < 2; reverse++) {
+            irr_standalone_t s;
+            irr_standalone_init(&s);
+            TEST_ASSERT_TRUE(irr_standalone_load(&s, reverse ? &normalized : &p));
+            TEST_ASSERT_TRUE(irr_standalone_readback(&s, reverse ? &p : &normalized));
+            TEST_ASSERT_TRUE(s.program.valid);
+            TEST_ASSERT_FALSE(s.program.enabled);
+            TEST_ASSERT_TRUE(irr_standalone_enable(&s));
+            TEST_ASSERT_TRUE(irr_standalone_set_mode(&s, IRR_MODE_AUTO));
+        }
+    }
+}
+
 static void test_caller_flags_and_readback_never_grant_enable(void)
 {
     irr_standalone_t s;
@@ -407,6 +493,10 @@ int main(void)
     RUN_TEST(test_empty_program_never_acquires_authority);
     RUN_TEST(test_boundary_programs_and_unused_fields);
     RUN_TEST(test_every_readback_field_must_match);
+    RUN_TEST(test_readback_effective_start_count_must_match);
+    RUN_TEST(test_readback_each_extra_start_hour_must_match);
+    RUN_TEST(test_readback_each_extra_start_minute_must_match);
+    RUN_TEST(test_readback_normalizes_legacy_count_and_ignores_unused_starts);
     RUN_TEST(test_caller_flags_and_readback_never_grant_enable);
     RUN_TEST(test_replacement_preserves_old_program_on_rejection);
     RUN_TEST(test_readback_failure_revokes_enable_without_owner_change);

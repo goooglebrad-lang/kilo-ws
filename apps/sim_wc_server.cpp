@@ -677,13 +677,27 @@ int main(int argc, char **argv)
         source.explain = [](void *ctx, uint64_t id, uint64_t expected,
                             irr_ccu_config_explanation_t *out) {
             if (!out) return IRR_CONFIG_INVALID;
-            return static_cast<irr::wc::CcuRuntime *>(ctx)->explainZoneConfiguration(id, expected, *out);
+            return static_cast<irr::wc::CcuRuntime *>(ctx)->explainZoneConfiguration(id, expected, irr_sim_api_now_us(), *out);
         };
         source.preview = [](void *ctx, uint64_t zone_id, uint64_t expected,
                             irr_ccu_policy_preview_t *out) {
             if (!out) return IRR_CONFIG_INVALID;
             return static_cast<irr::wc::CcuRuntime *>(ctx)->previewZoneConfiguration(
                 zone_id, expected, irr_sim_api_now_us(), *out);
+        };
+        source.import_validate = [](void *ctx, const irr_config_zone_t *zones,
+                                    uint32_t count, uint64_t expected,
+                                    irr_config_import_validation_t *out) {
+            if (!out) return IRR_CONFIG_INVALID;
+            return static_cast<irr::wc::CcuRuntime *>(ctx)->validateImportedConfiguration(
+                zones, count, expected, *out);
+        };
+        source.import_commit = [](void *ctx, const irr_config_zone_t *zones,
+                                  uint32_t count, uint64_t expected,
+                                  uint64_t *out_revision) {
+            if (!out_revision) return IRR_CONFIG_INVALID;
+            return static_cast<irr::wc::CcuRuntime *>(ctx)->importZoneConfigurationAtomic(
+                zones, count, expected, *out_revision, irr_sim_api_now_us());
         };
         if (!irr_wc_configuration_set_source(&source)) return 1;
         printf("Control owner is uncommissioned: watering inhibited; no topology-derived plan or implicit arming.\n");
@@ -773,6 +787,65 @@ int main(int argc, char **argv)
     src.watering_cmd = irr_sim_api_world_watering_cmd;
     src.zone_cmd = irr_sim_api_world_zone_cmd;
     src.read_sensor_history = irr_sim_api_world_read_sensor_history;
+    /* Durable informational fault acknowledgements delegate to the same
+     * runtime/operation store used by the host ControlOwner. */
+    src.fault_ack = [](uint8_t source, uint32_t serial, const char *code,
+                       size_t len) {
+        return static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+            ->acknowledgeFault(source, serial, code, len, irr_sim_api_now_us());
+    };
+    src.fault_ack_list = [](irr_operation_fault_ack_t *out, size_t cap,
+                            size_t *out_count) {
+        return static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+            ->listFaultAcks(out, cap, out_count);
+    };
+    src.fault_ack_prune = [](const irr_operation_fault_key_t *retain, size_t count) {
+        return static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+            ->pruneFaultAcks(retain, count);
+    };
+    src.fault_events = [](const irr_operation_fault_key_t *observed, size_t count) {
+        return static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+            ->emitFaultEvents(observed, count);
+    };
+    src.fault_event_list = [](bool have_cursor, uint64_t cursor, size_t limit,
+                              irr_operation_store_event_t *out, size_t cap,
+                              size_t *out_count, uint64_t *out_next_cursor,
+                              size_t *out_retained, bool *out_truncated) {
+        return static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+            ->listFaultEvents(have_cursor, cursor, limit, out, cap, out_count,
+                              out_next_cursor, out_retained, out_truncated);
+    };
+    /* WUI-13 operator-entered soil calibration delegates to the same durable
+     * runtime/operation store. The runtime validates numbers only; this host
+     * bridge qualifies the exact own-VC sensor serial before any append. */
+    src.soil_calibration_capture = [](uint32_t sensor_serial, uint16_t dry,
+                                      uint16_t wet, uint16_t gain,
+                                      int32_t offset,
+                                      irr_operation_calibration_t *out,
+                                      bool *unchanged) {
+        irr_operation_calibration_t record{};
+        bool was_unchanged = false;
+        const auto status =
+            static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+                ->captureSoilCalibration(sensor_serial, dry, wet, gain, offset,
+                                         irr_sim_api_now_us(), record,
+                                         was_unchanged);
+        if (out != nullptr) *out = record;
+        if (unchanged != nullptr) *unchanged = was_unchanged;
+        return status;
+    };
+    src.soil_calibration_list = [](irr_operation_calibration_t *out, size_t cap,
+                                   size_t *out_count) {
+        return static_cast<irr::wc::CcuRuntime *>(irr_ccu_runtime_instance())
+            ->listSoilCalibrations(out, cap, out_count);
+    };
+    /* The simulator models the soil sensor on a VC, so only that exact nonzero
+     * serial may be captured. No calibration values come from here. */
+    src.soil_sensor_known = [](void *ctx, uint32_t serial) {
+        (void)ctx;
+        return serial != 0u &&
+            serial == irr_sim_api_world_soil_sensor_serial();
+    };
     irr_wc_api_set_world_source(&src);
 
     irr_wc_clock_source_t clock_source = {};

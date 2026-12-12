@@ -13,6 +13,18 @@
 void setUp(void) {}
 void tearDown(void) {}
 
+static int count_substr(const char *hay, const char *needle)
+{
+    int count = 0;
+    size_t len = strlen(needle);
+    const char *p = hay;
+    while ((p = strstr(p, needle)) != NULL) {
+        count++;
+        p += len;
+    }
+    return count;
+}
+
 static void test_parse_hhmm_valid(void)
 {
     int hh = 0, mm = 0;
@@ -166,6 +178,75 @@ static void api_request(const char *method, const char *path, const char *body,
     }
     TEST_FAIL_MESSAGE("API route not found");
 }
+
+static void multi_json_history(const char *device, const char *sensor,
+                               int64_t start, int64_t end, uint32_t bucket_sec,
+                               irr_wc_sensor_history_t *out)
+{
+    (void)device;
+    memset(out, 0, sizeof(*out));
+    out->bucket_sec = bucket_sec;
+    out->capacity = 64u;
+    out->retained = 4u;
+    if (strcmp(sensor, "3") == 0) {
+        strcpy(out->parameter, "vc.moisture_pct");
+        strcpy(out->unit, "percent");
+    } else {
+        strcpy(out->parameter, "vc.temp_mc");
+        strcpy(out->unit, "millidegree_celsius");
+    }
+    if (bucket_sec == 0u || end <= start) return;
+    int64_t epoch = start;
+    if (epoch < start || epoch >= end) return;
+    irr_wc_sensor_bucket_t *b = &out->buckets[0];
+    b->bucket_start_epoch = epoch;
+    b->count = 2u;
+    b->min = 10;
+    b->max = 12;
+    b->mean = 11;
+    b->has_data = true;
+    out->count = 1u;
+}
+
+static void test_multi_series_json_contract(void)
+{
+    irr_wc_api_init();
+    const irr_wc_world_source_t source = {
+        .read_sensor_history = multi_json_history,
+    };
+    irr_wc_api_set_world_source(&source);
+    size_t count = 0;
+    const irr_http_route_t *routes = irr_wc_api_routes(&count);
+    irr_http_handler_t handler = NULL;
+    for (size_t i = 0; i < count; i++)
+        if (strcmp(routes[i].path, "/api/v1/history/telemetry/series") == 0)
+            handler = routes[i].handler;
+    TEST_ASSERT_NOT_NULL(handler);
+    irr_http_request_t req = {0};
+    strcpy(req.query, "start=1000&end=1020&bucket=10&series=1:3,1:4");
+    api_output_t output;
+    memset(&output, 0, sizeof(output));
+    irr_http_stream_t stream = {&output, NULL, api_write};
+    irr_http_response_t resp = {.stream = &stream};
+    handler(&req, &resp);
+    irr_wc_api_set_world_source(NULL);
+
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "\"series\":["));
+    TEST_ASSERT_NOT_NULL(strstr(output.data,
+        "\"device\":\"1\",\"sensor\":\"3\",\"parameter\":\"vc.moisture_pct\""
+        ",\"unit\":\"percent\""));
+    TEST_ASSERT_NOT_NULL(strstr(output.data,
+        "\"device\":\"1\",\"sensor\":\"4\",\"parameter\":\"vc.temp_mc\""
+        ",\"unit\":\"millidegree_celsius\""));
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "\"bucket_sec\":10"));
+    TEST_ASSERT_NOT_NULL(strstr(output.data,
+        "\"bucket_bounds\":{\"total\":2,\"returned\":2,\"truncated\":false}"));
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "\"complete\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(output.data, "\"time_basis\":\"utc_epoch_s\""));
+    TEST_ASSERT_EQUAL_INT(4, count_substr(output.data, "\"t\":"));
+}
+
 
 static void test_lane_numeric_rejection_is_atomic(void)
 {
@@ -598,6 +679,7 @@ int main(void)
     RUN_TEST(test_lane_status_str);
     RUN_TEST(test_channel_mappers);
     RUN_TEST(test_query_str);
+    RUN_TEST(test_multi_series_json_contract);
     RUN_TEST(test_lane_numeric_rejection_is_atomic);
     RUN_TEST(test_lane_numeric_boundaries);
     RUN_TEST(test_vc_numeric_rejection_is_atomic);

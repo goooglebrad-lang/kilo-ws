@@ -80,6 +80,9 @@ extern "C" bool irr_test_owner_attach(unsigned policy)
         irr_config_zone_t zone{};
         zone.pc_serial = pc_serial; zone.vc_serial = i < 4 ? i + 1 : 0;
         zone.soil_serial = zone.vc_serial; zone.outlet = outlets[i];
+        zone.enabled = 1;
+        zone.manual_dose_ul = 20000; zone.manual_basis = IRR_CONFIG_PER_ZONE;
+        zone.manual_max_runtime_us = 60000000;
         zone.network = zone.vc_serial == 0 ? IRR_NETWORK_PYRAMID : IRR_NETWORK_TRUNK;
         zone.plant_count = 1;
         zone.policy = policy == 2 && i == 0 ? IRR_CONFIG_MOISTURE :

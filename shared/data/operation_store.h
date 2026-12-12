@@ -44,6 +44,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "shared/control/journal.h"
@@ -218,6 +219,164 @@ typedef struct {
     irr_operation_store_recovery_t recovery; /**< Recovery classification. */
 } irr_operation_store_entry_t;
 
+/* ---- durable informational fault acknowledgements (WUI-24) ------------- */
+
+/** @brief Maximum acknowledgement entries retained in the bounded RAM table. */
+#define IRR_OPERATION_STORE_FAULT_ACK_CAPACITY 32u
+/** @brief Maximum exact fault-code bytes (wire and journal payload). */
+#define IRR_OPERATION_STORE_FAULT_CODE_MAX 48u
+/** @brief Fault acknowledgement payload schema version. */
+#define IRR_OPERATION_STORE_FAULT_ACK_VERSION 1u
+
+/** @brief Acknowledgement source: WC controller (serial must be zero). */
+#define IRR_OPERATION_FAULT_SOURCE_WC 0u
+/** @brief Acknowledgement source: PC (serial must be nonzero). */
+#define IRR_OPERATION_FAULT_SOURCE_PC 1u
+/** @brief Acknowledgement source: VC (serial must be nonzero). */
+#define IRR_OPERATION_FAULT_SOURCE_VC 2u
+/** @brief Owner-source lifecycle events (serial must be zero). */
+#define IRR_OPERATION_FAULT_SOURCE_OWNER 3u
+
+/**
+ * @brief Exact key identifying one fault acknowledgement.
+ *
+ * Keys are compared byte-for-byte on source, serial and the exact code bytes.
+ * KEYS ARE INFORMATIONAL ONLY: they never suppress faults, readiness, safety,
+ * disarm or control. A fault that reappears after a clear needs a new ack.
+ */
+typedef struct {
+    uint8_t source;  /**< IRR_OPERATION_FAULT_SOURCE_* */
+    uint32_t serial; /**< Zero only for WC; nonzero for PC/VC. */
+    uint8_t code_len; /**< 1..IRR_OPERATION_STORE_FAULT_CODE_MAX */
+    uint8_t code[IRR_OPERATION_STORE_FAULT_CODE_MAX]; /**< Exact code bytes. */
+} irr_operation_fault_key_t;
+
+/** @brief One durable acknowledgement with its owner monotonic instant. */
+typedef struct {
+    uint8_t source;  /**< IRR_OPERATION_FAULT_SOURCE_* */
+    uint32_t serial; /**< Zero only for WC; nonzero for PC/VC. */
+    uint8_t code_len; /**< 1..IRR_OPERATION_STORE_FAULT_CODE_MAX */
+    uint8_t code[IRR_OPERATION_STORE_FAULT_CODE_MAX]; /**< Exact code bytes. */
+    irr_time_us acked_us; /**< Valid owner monotonic time of the durable ack. */
+} irr_operation_fault_ack_t;
+
+/* ---- per-sensor soil calibration (WUI-13 first slice) ------------------- */
+
+/** @brief Maximum sensors with a retained current calibration record. */
+#define IRR_OPERATION_STORE_CALIBRATION_CAPACITY 16u
+/** @brief Soil calibration payload schema version. */
+#define IRR_OPERATION_STORE_CALIBRATION_VERSION 1u
+/** @brief Encoded v1 calibration payload size in bytes (<= 160). */
+#define IRR_OPERATION_STORE_CALIBRATION_SIZE 28u
+/** @brief Calibration source: explicit operator entry (never device readback). */
+#define IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR 1u
+/** @brief Maximum dry/wet reference in per mille. */
+#define IRR_OPERATION_CALIBRATION_PERMILLE_MAX 1000u
+/** @brief Minimum accepted gain in per mille (1000 = 1x). */
+#define IRR_OPERATION_CALIBRATION_GAIN_MIN 1u
+/** @brief Maximum accepted gain in per mille. */
+#define IRR_OPERATION_CALIBRATION_GAIN_MAX 4000u
+/** @brief Minimum accepted signed offset in per mille. */
+#define IRR_OPERATION_CALIBRATION_OFFSET_MIN (-1000)
+/** @brief Maximum accepted signed offset in per mille. */
+#define IRR_OPERATION_CALIBRATION_OFFSET_MAX 1000
+
+/**
+ * @brief One retained current calibration for a soil sensor.
+ *
+ * Revisions are independent and monotonic per sensor_serial. An identical
+ * capture never appends and returns the existing revision. The record is
+ * informational calibration evidence only: it never grants authority or
+ * changes run/safety/budget/dispatch state.
+ */
+typedef struct {
+    uint32_t sensor_serial;   /**< Nonzero soil sensor serial. */
+    uint16_t dry_permille;    /**< Dry reference, 0..1000. */
+    uint16_t wet_permille;    /**< Wet reference, 0..1000 and greater than dry. */
+    uint16_t gain_permille;   /**< Gain, 1..4000 (1000 = 1x). */
+    int32_t offset_permille;  /**< Signed offset, -1000..1000. */
+    irr_time_us captured_us;  /**< Valid owner monotonic capture instant. */
+    uint32_t revision;        /**< Nonzero per-sensor revision. */
+    uint8_t source;           /**< IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR. */
+} irr_operation_calibration_t;
+
+/* ---- canonical event stream (WUI-20 first slice) ------------------------ */
+
+/** @brief Maximum canonical events retained in the bounded RAM ring. */
+#define IRR_OPERATION_STORE_EVENT_CAPACITY 64u
+/** @brief Maximum exact code bytes in one canonical event (wire and payload). */
+#define IRR_OPERATION_STORE_EVENT_CODE_MAX 32u
+/** @brief Maximum distinct keys in the replay-derived fault-presence map. */
+#define IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY 32u
+/** @brief Canonical event payload schema version. */
+#define IRR_OPERATION_STORE_EVENT_VERSION 3u
+/** @brief Unknown/not-applicable canonical event volume sentinel. */
+#define IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN UINT64_MAX
+/** @brief Canonical event payload header bytes: version,type,severity,source,serial,code_len. */
+#define IRR_OPERATION_STORE_EVENT_HEADER_SIZE 9u
+/** @brief Trailing link bytes: little-endian u64 (0 = no link). */
+#define IRR_OPERATION_STORE_EVENT_LINK_SIZE 8u
+/** @brief Trailing volume bytes: little-endian u64 (MAX = unknown). */
+#define IRR_OPERATION_STORE_EVENT_VOLUME_SIZE 8u
+/** @brief Maximum encoded canonical event payload (v3, always <= 160 bytes). */
+#define IRR_OPERATION_STORE_EVENT_MAX_PAYLOAD \
+    (IRR_OPERATION_STORE_EVENT_HEADER_SIZE + IRR_OPERATION_STORE_EVENT_CODE_MAX + 8u + \
+     IRR_OPERATION_STORE_EVENT_LINK_SIZE + IRR_OPERATION_STORE_EVENT_VOLUME_SIZE)
+
+/** @brief Canonical event types (upgrade-only; never renumber). */
+#define IRR_OPERATION_EVENT_FAULT_RAISED 1u
+#define IRR_OPERATION_EVENT_FAULT_CLEARED 2u
+#define IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED 3u
+#define IRR_OPERATION_EVENT_OPERATION_ADMITTED 4u
+#define IRR_OPERATION_EVENT_OPERATION_STARTED 5u
+#define IRR_OPERATION_EVENT_OPERATION_TERMINAL 6u
+#define IRR_OPERATION_EVENT_CONFIG_COMMITTED 7u
+#define IRR_OPERATION_EVENT_CONFIG_RESET 8u
+
+/** @brief Canonical event severities (upgrade-only; never renumber). */
+#define IRR_OPERATION_EVENT_SEVERITY_UNKNOWN 0u
+#define IRR_OPERATION_EVENT_SEVERITY_INFO 1u
+#define IRR_OPERATION_EVENT_SEVERITY_WARNING 2u
+#define IRR_OPERATION_EVENT_SEVERITY_ERROR 3u
+#define IRR_OPERATION_EVENT_SEVERITY_CRITICAL 4u
+
+/** @brief One canonical timeline event. event_id is the journal record sequence. */
+typedef struct {
+    uint64_t event_id; /**< Journal sequence returned on append. */
+    uint8_t event_type; /**< IRR_OPERATION_EVENT_*. */
+    uint8_t severity; /**< IRR_OPERATION_EVENT_SEVERITY_*. */
+    uint8_t source; /**< IRR_OPERATION_FAULT_SOURCE_*. */
+    uint32_t serial; /**< Zero only for WC; nonzero for PC/VC. */
+    uint8_t code_len; /**< 1..IRR_OPERATION_STORE_EVENT_CODE_MAX */
+    uint8_t code[IRR_OPERATION_STORE_EVENT_CODE_MAX]; /**< Exact code bytes. */
+    irr_time_us time_us; /**< Valid owner monotonic instant. */
+    uint64_t link; /**< Operation ID or config revision; 0 when none. */
+    /**
+     * @brief Canonical measured volume in microlitres.
+     *
+     * Known only for terminal operation events whose committed result carried a
+     * qualified common-meter volume. Zero is a known zero; sentinel means the
+     * volume is explicitly unknown/not applicable. History payloads v1/v2 and
+     * all non-terminal/fault/config events decode as unknown.
+     */
+    uint64_t volume_ul;
+    bool volume_known; /**< false exactly when volume_ul is the sentinel. */
+} irr_operation_store_event_t;
+
+/**
+ * @brief One replay-derived fault-presence key.
+ *
+ * Presence is not authority: it tracks which keys are currently raised for the
+ * purpose of emitting transition events. It never suppresses faults or gates
+ * readiness, safety, disarm, budget or dispatch.
+ */
+typedef struct {
+    uint8_t source; /**< IRR_OPERATION_FAULT_SOURCE_*. */
+    uint32_t serial; /**< Zero only for WC; nonzero for PC/VC. */
+    uint8_t code_len; /**< 1..IRR_OPERATION_STORE_EVENT_CODE_MAX */
+    uint8_t code[IRR_OPERATION_STORE_EVENT_CODE_MAX]; /**< Exact code bytes. */
+} irr_operation_fault_presence_t;
+
 /**
  * @brief Owner policy codec. apply=false must validate without side effects;
  * apply=true explicitly restores policy evidence during visit_policy only.
@@ -300,6 +459,20 @@ typedef struct {
     irr_operation_budget_t *budget_workspace;
     irr_operation_budget_projection_t *budget;
     irr_operation_store_entry_t entries[IRR_OPERATION_STORE_SLOTS]; /**< Entries. */
+    /** Bounded durable informational acks, rebuilt by recovery in journal order. */
+    irr_operation_fault_ack_t fault_acks[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    uint32_t fault_ack_count; /**< Populated acknowledgement entries. */
+    /** Bounded canonical event ring, rebuilt by recovery in journal order. */
+    irr_operation_store_event_t events[IRR_OPERATION_STORE_EVENT_CAPACITY];
+    uint32_t event_count; /**< Events currently retained. */
+    uint32_t event_next; /**< Next write slot in the circular ring. */
+    bool event_truncated; /**< Older retained events were dropped from RAM. */
+    /** Fault-presence keys derived from raised/cleared replay in journal order. */
+    irr_operation_fault_presence_t fault_presence[IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY];
+    uint32_t fault_presence_count; /**< Populated presence entries. */
+    /** Current per-sensor soil calibrations, rebuilt by recovery, serial-sorted. */
+    irr_operation_calibration_t soil_calibrations[IRR_OPERATION_STORE_CALIBRATION_CAPACITY];
+    uint32_t soil_calibration_count; /**< Populated calibration entries. */
 } irr_operation_store_t;
 
 /**
@@ -630,6 +803,295 @@ uint32_t irr_operation_store_unreconciled_count(
  * @return       true when actuation must be refused.
  */
 bool irr_operation_store_recovery_required(const irr_operation_store_t *store);
+
+/**
+ * @brief Durably record one informational fault acknowledgement.
+ *
+ * The record is appended through the sole journal writer; success means write,
+ * sync and readback completed, exactly like other durable evidence. The ack is
+ * informational: it never suppresses faults, readiness, safety, disarm or
+ * control, and a reappearing fault needs a new ack. Acknowledging a fault that
+ * is not currently present is accepted; the next valid observation prunes it.
+ *
+ * Refused without appending when the store is not recovered/ready, when a
+ * budget configuration batch is open, or when required identity has not yet
+ * been observed. A journal append failure fences readiness through the same
+ * path as other writers. Closed and rebind-pending states permit the auxiliary
+ * record; recovery allow-lists treat it as auxiliary evidence.
+ *
+ * @param store     Store.
+ * @param source    IRR_OPERATION_FAULT_SOURCE_*.
+ * @param serial    Zero only for WC; nonzero for PC/VC.
+ * @param code      Exact code bytes (printable ASCII, 1..48).
+ * @param code_len  Number of code bytes.
+ * @param now_us    Valid owner monotonic instant.
+ * @return          Status code.
+ */
+irr_operation_store_status_t irr_operation_store_fault_ack(
+    irr_operation_store_t *store, uint8_t source, uint32_t serial,
+    const char *code, uint8_t code_len, irr_time_us now_us);
+
+/**
+ * @brief Durably clear stored acknowledgements absent from @p observed.
+ *
+ * Every stored key is compared byte-for-byte against the caller-owned observed
+ * array. Unobserved keys get a CLEAR record and leave the RAM table in one
+ * bounded pass; no heap allocation is performed. Ordering of the remaining
+ * entries is preserved. No auto-prune happens on recovery. A failed append
+ * fences readiness and stops the pass without corrupting the table.
+ *
+ * @param store     Store.
+ * @param observed  Caller-owned keys to retain (may be NULL when count is 0).
+ * @param count     Number of observed keys.
+ * @return          Status code.
+ */
+irr_operation_store_status_t irr_operation_store_fault_ack_prune(
+    irr_operation_store_t *store, const irr_operation_fault_key_t *observed,
+    size_t count);
+
+/**
+ * @brief Copy the bounded acknowledgement table in stable insertion order.
+ *
+ * Replacement of an existing key keeps its position. @p out_count receives the
+ * total retained count even when it exceeds @p cap; only @p cap entries are
+ * copied. Pure read: no media writes and no run/safety state changes.
+ *
+ * @param store      Store.
+ * @param out        Destination array (may be NULL when cap is 0).
+ * @param cap        Destination capacity in entries.
+ * @param out_count  Receives the retained count (required).
+ * @return           Status code.
+ */
+irr_operation_store_status_t irr_operation_store_fault_ack_list(
+    const irr_operation_store_t *store, irr_operation_fault_ack_t *out,
+    size_t cap, size_t *out_count);
+
+/**
+ * @brief Pure exact-key lookup of one retained acknowledgement.
+ *
+ * @param store  Store.
+ * @param key    Exact key.
+ * @param out    Receives the acknowledgement.
+ * @return       true when present.
+ */
+bool irr_operation_store_fault_ack_get(const irr_operation_store_t *store,
+    const irr_operation_fault_key_t *key, irr_operation_fault_ack_t *out);
+
+/**
+ * @brief Exact source/serial/code key equality.
+ *
+ * Ordering never affects equality; all code bytes are significant.
+ *
+ * @param a  First key.
+ * @param b  Second key.
+ * @return   true when both keys identify the same acknowledgement.
+ */
+bool irr_operation_store_fault_key_match(const irr_operation_fault_key_t *a,
+    const irr_operation_fault_key_t *b);
+
+/* ---- per-sensor soil calibration (WUI-13 first slice) ------------------- */
+
+/**
+ * @brief Durably capture one operator-entered soil calibration.
+ *
+ * Values are validated before any write: sensor_serial nonzero; dry/wet in
+ * 0..1000 with dry < wet; gain 1..4000; offset -1000..1000; a valid owner
+ * monotonic captured_us. A first capture appends revision 1; a later capture
+ * appends the sensor's next revision only when at least one calibration value
+ * changes. An identical capture (ignoring captured_us) appends nothing, returns
+ * the existing revision and reports @p out_unchanged true. A full table refuses
+ * a new sensor with FULL but still allows in-place updates of retained sensors.
+ *
+ * Refused without appending when the store is not recovered/ready, when a
+ * budget configuration batch is open, or when required identity has not yet
+ * been observed. A journal append failure fences readiness through the normal
+ * writer path. Closed and rebind-pending states permit this auxiliary record.
+ * The record never alters run state, IDs, dispatch, run guard, policy, budget
+ * or media sequencing beyond its own journal append.
+ *
+ * @param store          Store.
+ * @param sensor_serial  Nonzero soil sensor serial.
+ * @param dry_permille   Dry reference, 0..1000.
+ * @param wet_permille   Wet reference, 0..1000 and greater than @p dry_permille.
+ * @param gain_permille  Gain, 1..4000 (1000 = 1x).
+ * @param offset_permille Signed offset, -1000..1000.
+ * @param captured_us    Valid owner monotonic capture instant.
+ * @param out            Receives the current record (optional).
+ * @param out_unchanged  Receives true when an identical record already existed
+ *                       and no new append happened (optional).
+ * @return               OK when a new revision was appended; DUPLICATE when the
+ *                       identical current record was returned without appending;
+ *                       otherwise a typed error.
+ */
+irr_operation_store_status_t irr_operation_store_capture_soil_calibration(
+    irr_operation_store_t *store, uint32_t sensor_serial, uint16_t dry_permille,
+    uint16_t wet_permille, uint16_t gain_permille, int32_t offset_permille,
+    irr_time_us captured_us, irr_operation_calibration_t *out,
+    bool *out_unchanged);
+
+/**
+ * @brief Pure copy of the bounded current calibration table in serial order.
+ *
+ * No media writes and no run/safety/budget state changes. @p out_count receives
+ * the retained count even when it exceeds @p cap; only @p cap entries are copied.
+ *
+ * @param store      Store.
+ * @param out        Destination array (may be NULL when @p cap is 0).
+ * @param cap        Destination capacity in entries.
+ * @param out_count  Receives the retained count (required).
+ * @return           Status code.
+ */
+irr_operation_store_status_t irr_operation_store_soil_calibration_list(
+    const irr_operation_store_t *store, irr_operation_calibration_t *out,
+    size_t cap, size_t *out_count);
+
+/**
+ * @brief Pure lookup of one retained current calibration by sensor serial.
+ *
+ * @param store          Store.
+ * @param sensor_serial  Nonzero soil sensor serial.
+ * @param out            Receives the record.
+ * @return               true when present.
+ */
+bool irr_operation_store_soil_calibration_get(const irr_operation_store_t *store,
+    uint32_t sensor_serial, irr_operation_calibration_t *out);
+
+/* ---- canonical event stream (WUI-20 first slice) ------------------------ */
+
+/**
+ * @brief Durably append one canonical event through the sole journal writer.
+ *
+ * event_id is the assigned journal sequence. Severity is a typed canonical
+ * value; source/serial follow the fault key rules (WC serial must be zero,
+ * PC/VC serial nonzero) and the code is 1..32 exact printable ASCII bytes.
+ * This entry point encodes v3 with no link and an explicitly unknown volume.
+ * Raised events insert the replay-derived presence key; cleared events remove
+ * it; acknowledged events leave presence unchanged.
+ *
+ * Refused without appending when the store is not recovered/ready, when a
+ * budget configuration batch is open, or when required identity has not been
+ * observed. A journal append failure fences readiness through the normal path.
+ * Closed and rebind-pending states permit this auxiliary record.
+ *
+ * @param store       Store.
+ * @param event_type  IRR_OPERATION_EVENT_*.
+ * @param severity    IRR_OPERATION_EVENT_SEVERITY_*.
+ * @param source      IRR_OPERATION_FAULT_SOURCE_*.
+ * @param serial      Zero only for WC; nonzero for PC/VC.
+ * @param code        Exact code bytes (printable ASCII, 1..32).
+ * @param code_len    Number of code bytes.
+ * @param now_us      Valid owner monotonic instant.
+ * @param out_event_id Receives the journal sequence (optional).
+ * @return            Status code.
+ */
+irr_operation_store_status_t irr_operation_store_event_append(
+    irr_operation_store_t *store, uint8_t event_type, uint8_t severity,
+    uint8_t source, uint32_t serial, const char *code, uint8_t code_len,
+    irr_time_us now_us, uint64_t *out_event_id);
+
+/**
+ * @brief Durably append one canonical event carrying an operation/revision link.
+ *
+ * Payload v3 writes trailing little-endian u64 link and volume fields. The
+ * volume is always the unknown sentinel here; zero means no link and is only
+ * valid for fault lifecycle events. Owner operation/config events require a
+ * nonzero link and source IRR_OPERATION_FAULT_SOURCE_OWNER with serial zero.
+ * Decoding accepts historical v1 payloads with an implicit zero link/unknown
+ * volume and v2 payloads with a link and unknown volume.
+ *
+ * @param store       Store.
+ * @param event_type  IRR_OPERATION_EVENT_*.
+ * @param severity    IRR_OPERATION_EVENT_SEVERITY_*.
+ * @param source      IRR_OPERATION_FAULT_SOURCE_*.
+ * @param serial      Zero for WC/owner; nonzero for PC/VC.
+ * @param code        Exact code bytes (printable ASCII, 1..32).
+ * @param code_len    Number of code bytes.
+ * @param link        Operation ID or committed revision; 0 = no link.
+ * @param now_us      Valid owner monotonic instant.
+ * @param out_event_id Receives the journal sequence (optional).
+ * @return            Status code.
+ */
+irr_operation_store_status_t irr_operation_store_event_append_linked(
+    irr_operation_store_t *store, uint8_t event_type, uint8_t severity,
+    uint8_t source, uint32_t serial, const char *code, uint8_t code_len,
+    uint64_t link, irr_time_us now_us, uint64_t *out_event_id);
+
+/**
+ * @brief Durably append one canonical event with an explicit volume.
+ *
+ * Only terminal operation events may carry a known volume
+ * (0..UINT64_MAX-1); zero is a known zero. Every other event type, and any
+ * unknown terminal volume, must pass IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN.
+ * The encoder always writes v3. Recovery never emits or rewrites events.
+ *
+ * @param store       Store.
+ * @param event_type  IRR_OPERATION_EVENT_*.
+ * @param severity    IRR_OPERATION_EVENT_SEVERITY_*.
+ * @param source      IRR_OPERATION_FAULT_SOURCE_*.
+ * @param serial      Zero for WC/owner; nonzero for PC/VC.
+ * @param code        Exact code bytes (printable ASCII, 1..32).
+ * @param code_len    Number of code bytes.
+ * @param link        Operation ID or committed revision; 0 = no link.
+ * @param volume_ul   Measured volume or the unknown sentinel.
+ * @param now_us      Valid owner monotonic instant.
+ * @param out_event_id Receives the journal sequence (optional).
+ * @return            Status code.
+ */
+irr_operation_store_status_t irr_operation_store_event_append_volume(
+    irr_operation_store_t *store, uint8_t event_type, uint8_t severity,
+    uint8_t source, uint32_t serial, const char *code, uint8_t code_len,
+    uint64_t link, uint64_t volume_ul, irr_time_us now_us,
+    uint64_t *out_event_id);
+
+/**
+ * @brief Pure bounded newest-first listing of retained canonical events.
+ *
+ * When @p have_cursor is false the page starts at the newest retained event.
+ * When it is true only events with event_id strictly less than @p cursor are
+ * returned. At most @p limit entries (clamped to capacity) are copied into
+ * @p out. @p out_next_cursor receives the event ID at which a following page
+ * resumes, or zero when no older retained event remains. @p out_retained
+ * receives the retained count and @p out_truncated is true when older events
+ * were dropped from the ring (a retention gap). No media writes, no allocation
+ * and no run/safety/readiness state changes occur.
+ *
+ * @param store           Store.
+ * @param have_cursor     Whether @p cursor is an explicit lower event ID.
+ * @param cursor          Exclusive upper event ID for the page.
+ * @param limit           Requested page size (0 is treated as capacity).
+ * @param out             Destination array (may be NULL when @p cap is 0).
+ * @param cap             Destination capacity in entries.
+ * @param out_count       Receives copied entry count (required).
+ * @param out_next_cursor Receives the resume event ID or zero (required).
+ * @param out_retained    Receives the retained event count (required).
+ * @param out_truncated   Receives the retention-gap flag (required).
+ * @return                Status code.
+ */
+irr_operation_store_status_t irr_operation_store_event_list(
+    const irr_operation_store_t *store, bool have_cursor, uint64_t cursor,
+    size_t limit, irr_operation_store_event_t *out, size_t cap,
+    size_t *out_count, uint64_t *out_next_cursor, size_t *out_retained,
+    bool *out_truncated);
+
+/**
+ * @brief Emit fault transition events from valid observed keys.
+ *
+ * Compares the replay-derived presence map with @p observed (bounded to
+ * IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY keys). New keys append
+ * fault_raised and enter presence; stored keys absent from @p observed append
+ * fault_cleared and leave presence; acknowledged keys never change presence.
+ * Duplicate observations emit nothing. Callers must pass only keys from
+ * known-online, valid evidence. A failed append is returned and fences the
+ * store through the normal writer path; earlier events remain durable.
+ *
+ * @param store     Store.
+ * @param observed  Caller-owned exact keys (may be NULL when @p count is 0).
+ * @param count     Number of observed keys (maximum 32).
+ * @return          Status code.
+ */
+irr_operation_store_status_t irr_operation_store_fault_events(
+    irr_operation_store_t *store, const irr_operation_fault_key_t *observed,
+    size_t count);
 
 #ifdef __cplusplus
 }

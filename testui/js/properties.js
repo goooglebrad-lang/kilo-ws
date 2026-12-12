@@ -39,29 +39,114 @@ function placeholder(main, text) {
   main.appendChild(p);
 }
 
+function gateNotice(main) {
+  if (fixtureWritable()) return;
+  const reason = typeof fixtureGateReason === "function"
+    ? fixtureGateReason()
+    : "simulator fixture data is stale or disconnected";
+  const p = document.createElement("p");
+  p.className = "gate-note";
+  p.textContent = "Mutation controls disabled: " + reason;
+  main.appendChild(p);
+}
+
 function heading(main, text) {
   const h3 = document.createElement("h3");
   h3.textContent = text;
   main.appendChild(h3);
 }
 
-function fieldRow(main, labelText, control) {
+const PROVENANCE_SOURCES = Object.freeze({
+  model: "synthetic/model",
+  synthetic: "synthetic/model",
+  simulated: "synthetic/model",
+  injected: "synthetic/model",
+  captured: "captured/measured",
+  measured: "captured/measured",
+  sampled: "captured/measured",
+  observed: "captured/measured",
+});
+const PROVENANCE_QUALITIES = new Set([
+  "good", "valid", "stale", "unavailable", "unknown", "invalid", "suspect", "degraded",
+]);
+const EDIT_INPUT_PROVENANCE = "editable fixture input (synthetic; not measured)";
+const MODEL_PROJECTION_PROVENANCE =
+  "source: synthetic/model \u00b7 quality: unknown (not supplied) \u00b7 model-only fixture projection, not a measurement";
+
+function provenanceParts(record, key) {
+  let kind = null, quality = null;
+  const take = (value) => {
+    if (value == null) return;
+    if (typeof value === "string") {
+      const text = value.trim().toLowerCase();
+      if (Object.hasOwn(PROVENANCE_SOURCES, text)) {
+        if (kind == null) kind = text;
+      } else if (PROVENANCE_QUALITIES.has(text)) {
+        if (quality == null) quality = text;
+      } else if (kind == null) {
+        kind = "unrecognized";
+      }
+      return;
+    }
+    if (typeof value === "object") {
+      const source = value.source !== undefined ? value.source : (value.kind !== undefined ? value.kind : value.provenance);
+      const level = value.quality !== undefined ? value.quality : value.status;
+      if (typeof source === "string" && kind == null) kind = source.trim().toLowerCase();
+      if (typeof level === "string" && quality == null) quality = level.trim().toLowerCase();
+    }
+  };
+  if (record && typeof record === "object") {
+    if (record.provenance && typeof record.provenance === "object") take(record.provenance[key]);
+    if (record.quality && typeof record.quality === "object") take(record.quality[key]);
+    take(record[key + "_provenance"]);
+    take(record[key + "_source"]);
+    take(record[key + "_quality"]);
+  }
+  return { kind, quality };
+}
+
+function provenanceText(record, key) {
+  const { kind, quality } = provenanceParts(record, key);
+  const mapped = kind != null && Object.hasOwn(PROVENANCE_SOURCES, kind) ? PROVENANCE_SOURCES[kind] : null;
+  const source = kind == null ? "unknown (not supplied)" :
+    kind === "unrecognized" ? "unknown (unrecognized)" :
+    kind === "unknown" ? "unknown (supplied)" :
+    mapped || "unknown (unrecognized)";
+  const level = quality == null ? "unknown (not supplied)" :
+    PROVENANCE_QUALITIES.has(quality) ? quality : "unknown (unrecognized)";
+  return "source: " + source + " \u00b7 quality: " + level;
+}
+
+function fieldRow(main, labelText, control, provenance) {
   const div = document.createElement("div");
   div.className = "field";
   const label = document.createElement("label");
   label.appendChild(document.createTextNode(labelText + " "));
   label.appendChild(control);
+  const source = document.createElement("span");
+  source.className = "provenance";
+  source.textContent = provenance || EDIT_INPUT_PROVENANCE;
+  label.appendChild(source);
+  control.disabled = !fixtureWritable();
+  // Remember only intrinsic restrictions, not the temporary connection gate.
+  if (control.disabled) fixtureDisabled.set(control, false);
   div.appendChild(label);
   main.appendChild(div);
   return div;
 }
 
-function readonlyField(main, labelText, text) {
+function readonlyField(main, labelText, text, provenance) {
   const div = document.createElement("div");
   div.className = "field";
   const span = document.createElement("span");
   span.className = "readonly";
   span.textContent = labelText + ": " + text;
+  if (provenance) {
+    const source = document.createElement("span");
+    source.className = "provenance";
+    source.textContent = " \u00b7 " + provenance;
+    span.appendChild(source);
+  }
   div.appendChild(span);
   main.appendChild(div);
 }
@@ -95,14 +180,15 @@ function faultGroup(main, path, base, faults, names) {
       }
       mutate(path, Object.assign({}, base, { faults: full }));
     });
-    fieldRow(main, names[key], cb);
+    fieldRow(main, names[key], cb, "fault injection (synthetic; not a controller diagnosis)");
   }
 }
 
 function renderWc(main, wc) {
   heading(main, "WC \u2014 Irrigation Controller");
-  readonlyField(main, "Irrigation status", wc.irrigation_active ? "Active" : "Inactive");
-  readonlyField(main, "Serial", wc.serial);
+  readonlyField(main, "Irrigation status", wc.irrigation_active ? "Active" : "Inactive",
+    provenanceText(wc, "irrigation_active"));
+  readonlyField(main, "Serial", wc.serial, "identity (read-only)");
 
   heading(main, "Date / time");
   const dt = wc.datetime;
@@ -126,16 +212,9 @@ function renderWc(main, wc) {
   });
   [y, mo, d, h, mi, s].forEach((el) => el.addEventListener("change", commitDate));
 
-  heading(main, "Schedule");
-  const start = numberInput(wc.schedule.start_min, { min: 0, max: 1439 });
-  const duration = numberInput(wc.schedule.duration_min, { min: 0, max: 1440 });
-  fieldRow(main, "Start (min)", start);
-  fieldRow(main, "Duration (min)", duration);
-  const commitSchedule = () => mutate("/topology/wc", {
-    schedule: { start_min: +start.value, duration_min: +duration.value },
-  });
-  start.addEventListener("change", commitSchedule);
-  duration.addEventListener("change", commitSchedule);
+  heading(main, "Fixture schedule (read-only; not effective product configuration)");
+  readonlyField(main, "Start (min)", wc.schedule.start_min, provenanceText(wc.schedule, "start_min"));
+  readonlyField(main, "Duration (min)", wc.schedule.duration_min, provenanceText(wc.schedule, "duration_min"));
 
   heading(main, "Tank");
   const water = numberInput(wc.tank_water_ml, { min: 0 });
@@ -156,19 +235,17 @@ function renderWc(main, wc) {
 
 function renderPc(main, pc) {
   heading(main, "PC \u2014 Pump Controller");
-  readonlyField(main, "Serial", pc.serial);
+  readonlyField(main, "Serial", pc.serial, "identity (read-only)");
 
   const addr = numberInput(pc.address, { min: 1 });
   fieldRow(main, "Network address", addr);
   addr.addEventListener("change", () => mutate("/topology/pc", { pc: pc.id, address: +addr.value }));
 
-  const pump = checkbox(pc.pump_on);
-  fieldRow(main, "Pump on", pump);
-  pump.addEventListener("change", () => mutate("/topology/pc", { pc: pc.id, pump_on: pump.checked }));
-
-  const press = numberInput(pc.pressure_pa, { min: 0 });
-  fieldRow(main, "Pressure setpoint (Pa)", press);
-  press.addEventListener("change", () => mutate("/topology/pc", { pc: pc.id, pressure_pa: +press.value }));
+  heading(main, "Fixture actuation / target (read-only; use product UI/API)");
+  readonlyField(main, "Fixture pump state (not controller feedback)", pc.pump_on ? "On" : "Off",
+    MODEL_PROJECTION_PROVENANCE);
+  readonlyField(main, "Fixture pressure target (Pa; not measured pressure)", pc.pressure_pa,
+    MODEL_PROJECTION_PROVENANCE);
 
   heading(main, "Faults");
   faultGroup(main, "/topology/pc", { pc: pc.id }, pc.faults, {
@@ -184,11 +261,8 @@ function renderPc(main, pc) {
 function renderLine(main, pcId, line) {
   heading(main, "Line " + line.id);
 
-  const vo = checkbox(line.valve_open);
-  fieldRow(main, "Valve open", vo);
-  vo.addEventListener("change", () => mutate("/topology/line", {
-    pc: pcId, line: line.id, valve_open: vo.checked,
-  }));
+  readonlyField(main, "Fixture valve state (read-only; not physical position)",
+    line.valve_open ? "Open" : "Closed", MODEL_PROJECTION_PROVENANCE);
 
   const brk = checkbox(line.fault_break);
   fieldRow(main, "Line break", brk);
@@ -204,7 +278,7 @@ function renderLine(main, pcId, line) {
 
 function renderVc(main, pcId, lineId, vc) {
   heading(main, "VC \u2014 Valve Controller");
-  readonlyField(main, "Serial", vc.serial);
+  readonlyField(main, "Serial", vc.serial, "identity (read-only)");
 
   const addr = numberInput(vc.address, { min: 1 });
   fieldRow(main, "Network address", addr);
@@ -230,8 +304,10 @@ function renderVc(main, pcId, lineId, vc) {
     pc: pcId, line: lineId, vc: vc.id, moisture_pct: +moist.value,
   }));
 
-  readonlyField(main, "Model-only hydraulic pressure (Pa)", vc.pressure_pa);
-  readonlyField(main, "Model-only pressure validity", vc.pressure_valid ? "yes" : "no");
+  readonlyField(main, "Model-only hydraulic pressure (Pa)", vc.pressure_pa,
+    "source: synthetic/model \u00b7 quality: unknown (not supplied) \u00b7 model-only, not a sensor reading");
+  readonlyField(main, "Model-only pressure validity", vc.pressure_valid ? "yes" : "no",
+    "source: synthetic/model \u00b7 model-only validity, not a hardware sensor reading");
 
   heading(main, "Faults");
   faultGroup(main, "/topology/vc", { pc: pcId, line: lineId, vc: vc.id }, vc.faults, {
@@ -245,6 +321,7 @@ function renderVc(main, pcId, lineId, vc) {
 function renderProperties() {
   clearPanel();
   const main = document.getElementById("properties");
+  gateNotice(main);
 
   if (!store.selection || !store.topology) {
     placeholder(main, "Select a device to view its properties.");

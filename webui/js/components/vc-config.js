@@ -44,6 +44,8 @@ function renderVcConfig(el, zones, vcConfig, save) {
 
     const saveBtn = document.createElement("button");
     saveBtn.className = "primary";
+    saveBtn.setAttribute("data-config-save", "vc");
+    saveBtn.disabled = typeof configurationSaveFenced === "function" && configurationSaveFenced("vc");
     saveBtn.textContent = t("config_save");
     saveBtn.addEventListener("click", () => {
       save({

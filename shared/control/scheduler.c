@@ -220,10 +220,29 @@ int irr_days_in_month(int year, int month)
 }
 
 /** @brief Validate a selected recurrence rule and its basis fields. */
+static unsigned start_count(const irr_recurrence_t *r)
+{
+    if (r->start_count == 0u) return 1u;
+    return r->start_count > 4u ? 4u : r->start_count;
+}
+
+static int64_t start_seconds(const irr_recurrence_t *r, unsigned i)
+{
+    if (i == 0u) return (int64_t)r->hour * 3600 + (int64_t)r->minute * 60;
+    return (int64_t)r->extra_hour[i - 1u] * 3600 + (int64_t)r->extra_minute[i - 1u] * 60;
+}
+
 bool irr_recurrence_valid(const irr_recurrence_t *r)
 {
-    if (r == NULL || r->hour > 23 || r->minute > 59 || r->window_minutes == 0)
+    if (r == NULL || r->hour > 23 || r->minute > 59 || r->window_minutes == 0 ||
+        r->start_count > 4u)
         return false;
+    for (unsigned i = 1; i < (r->start_count ? r->start_count : 1u); ++i) {
+        if (r->extra_hour[i - 1u] > 23 || r->extra_minute[i - 1u] > 59)
+            return false;
+        for (unsigned j = 0; j < i; ++j)
+            if (start_seconds(r, i) == start_seconds(r, j)) return false;
+    }
     switch (r->kind) {
     case IRR_RECUR_DAILY: return true;
     case IRR_RECUR_WEEKLY:
@@ -393,49 +412,42 @@ void irr_scheduler_advance(irr_scheduler_t *s, int64_t now_epoch)
         last_day = first_day + budget - 1;
     }
 
+    int64_t scanned_to = now_epoch;
+    if (last_day < now_day) {
+        int64_t first_start = start_seconds(&s->rule, 0);
+        for (unsigned i = 1; i < start_count(&s->rule); ++i) {
+            int64_t sec = start_seconds(&s->rule, i);
+            if (sec < first_start) first_start = sec;
+        }
+        int64_t next_close = add_sat(mul_sat(last_day + 1, IRR_SECONDS_PER_DAY),
+                                     first_start);
+        next_close = add_sat(add_sat(next_close, window_seconds), -1);
+        if (next_close < scanned_to) scanned_to = next_close;
+    }
+
     for (int64_t d = first_day; d <= last_day; d++) {
-        int64_t occ = occurrence_for_day(&s->rule, d);
-        if (occ < 0) {
-            continue;
-        }
-        int64_t close = add_sat(occ, window_seconds);
-        if (occ <= s->last_claimed_epoch ||
-            occ == s->pending_claim_epoch) {
-            continue; /* claimed, or the deferred restored claim */
-        }
-        if (close > scan_from && close <= now_epoch) {
-            if (s->missed_count < UINT32_MAX) {
-                s->missed_count++;
+        int64_t day_epoch = mul_sat(d, IRR_SECONDS_PER_DAY);
+        if (!irr_recur_matches_day(&s->rule, day_epoch)) continue;
+        for (unsigned i = 0; i < start_count(&s->rule); ++i) {
+            int64_t occ = add_sat(day_epoch, start_seconds(&s->rule, i));
+            int64_t close = add_sat(occ, window_seconds);
+            if (occ <= s->last_claimed_epoch ||
+                occ == s->pending_claim_epoch) {
+                continue; /* claimed, or the deferred restored claim */
+            }
+            /* Late starts on the final processed day may close beyond the
+             * frontier. Leave them for the next slice, rather than recounting. */
+            if (close > scan_from && close <= scanned_to) {
+                if (s->missed_count < UINT32_MAX) {
+                    s->missed_count++;
+                }
             }
         }
     }
 
-    if (last_day >= now_day) {
-        s->scanned_through_epoch = now_epoch;
-        coalesce_pending_claim(s, now_epoch);
-        s->scan_incomplete = false;
-        return;
-    }
-
-    /* All occurrence closes on the processed days are at or before this
-     * bound, and the next day's occurrence cannot close earlier. That keeps
-     * long windows from being counted twice on the resume tick. */
-    int64_t tod = (int64_t)s->rule.hour * 3600 + (int64_t)s->rule.minute * 60;
-    int64_t next_close = mul_sat(last_day + 1, IRR_SECONDS_PER_DAY);
-    next_close = add_sat(next_close, tod);
-    next_close = add_sat(next_close, window_seconds);
-    next_close = add_sat(next_close, -1);
-    if (next_close >= now_epoch) {
-        /* No unprocessed occurrence can have closed by now; the frontier is
-         * complete even if later windows are still open. */
-        s->scanned_through_epoch = now_epoch;
-        coalesce_pending_claim(s, now_epoch);
-        s->scan_incomplete = false;
-        return;
-    }
-    s->scanned_through_epoch = next_close;
-    coalesce_pending_claim(s, next_close);
-    s->scan_incomplete = true;
+    s->scanned_through_epoch = scanned_to;
+    coalesce_pending_claim(s, scanned_to);
+    s->scan_incomplete = scanned_to < now_epoch;
 }
 
 /** @brief Earliest open or future eligible window. */
@@ -458,12 +470,15 @@ bool irr_scheduler_next(const irr_scheduler_t *s, int64_t from_epoch,
         if (s->last_claimed_epoch == INT64_MAX) return false;
         earliest = s->last_claimed_epoch + 1;
     }
-    int64_t tod = (int64_t)r->hour * 3600 + (int64_t)r->minute * 60;
+    const unsigned n = start_count(r);
     int64_t day = earliest / IRR_SECONDS_PER_DAY;
-    if (earliest % IRR_SECONDS_PER_DAY > tod) day++;
+    int64_t earliest_sec = earliest % IRR_SECONDS_PER_DAY;
 
-    /* At most one eligible occurrence is excluded by a deferred claim. */
-    for (int attempt = 0; attempt < 2; attempt++) {
+    /* Advance the day to the next rule-matching day; the start times are then
+     * re-selected for that day (the first start time, or the earliest at or
+     * after the frontier when the day did not move). */
+    /* One partial day and one deferred claim can each exhaust a day. */
+    for (int attempt = 0; attempt < 3; attempt++) {
         if (r->kind == IRR_RECUR_N_DAYS) {
             int64_t anchor = day_index(r->anchor_epoch);
             if (day < anchor) day = anchor;
@@ -488,14 +503,23 @@ bool irr_scheduler_next(const irr_scheduler_t *s, int64_t from_epoch,
             }
             day = days_from_civil(year, month, wanted);
         }
-        if (day > (INT64_MAX - tod) / IRR_SECONDS_PER_DAY) return false;
-        int64_t occ = day * IRR_SECONDS_PER_DAY + tod;
+        /* Select the earliest start time on the (possibly adjusted) day that is
+         * at or after the frontier, or the first start time when the day moved. */
+        bool day_moved = day != earliest / IRR_SECONDS_PER_DAY;
+        int64_t selected = -1;
+        int64_t floor_sec = day_moved ? 0 : earliest_sec;
+        for (unsigned i = 0; i < n; ++i) {
+            int64_t sec = start_seconds(r, i);
+            if (s->pending_claim_epoch >= 0 &&
+                day == s->pending_claim_epoch / IRR_SECONDS_PER_DAY &&
+                sec == s->pending_claim_epoch % IRR_SECONDS_PER_DAY) continue;
+            if (sec >= floor_sec && (selected < 0 || sec < selected)) selected = sec;
+        }
+        if (selected < 0) { day++; continue; }
+        if (day > (INT64_MAX - selected) / IRR_SECONDS_PER_DAY) return false;
+        int64_t occ = day * IRR_SECONDS_PER_DAY + selected;
         if (occ > INT64_MAX - window) return false;
         int64_t close = occ + window;
-        if (occ == s->pending_claim_epoch) {
-            day++;
-            continue;
-        }
         if (occurrence_epoch != NULL) {
             *occurrence_epoch = occ;
         }
@@ -551,7 +575,7 @@ bool irr_scheduler_claim(irr_scheduler_t *s, int64_t occurrence_epoch)
 /** @brief Target self-check: exercise a daily occurrence and claim it. */
 int irr_scheduler_selfcheck(void)
 {
-    irr_recurrence_t r;
+    irr_recurrence_t r = {0};
     r.kind = IRR_RECUR_DAILY;
     r.weekday_mask = 0;
     r.n_days = 0;

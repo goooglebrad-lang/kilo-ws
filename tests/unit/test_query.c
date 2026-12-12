@@ -132,6 +132,56 @@ static void test_channel_filter(void)
     TEST_ASSERT_EQUAL_INT32(10, b[0].min);
 }
 
+static void test_coverage_is_typed_and_never_complete(void)
+{
+    uint8_t backing[BACKING_SIZE];
+    irr_media_t media;
+    irr_history_t h;
+    init_history(backing, &media, &h);
+
+    irr_history_append(&h, IRR_HISTORY_CH_TELEMETRY, VALID_FLAGS, 1000, 10);
+    irr_history_append(&h, IRR_HISTORY_CH_TELEMETRY,
+                       IRR_HISTORY_FLAG_SAMPLE_VALID, 1001, 50);
+    irr_history_append(&h, IRR_HISTORY_CH_TELEMETRY,
+                       IRR_HISTORY_FLAG_TIME_VALID, 1002, 60);
+    irr_history_append(&h, IRR_HISTORY_CH_EVENT, VALID_FLAGS, 1003, 99);
+
+    irr_query_coverage_t c;
+    irr_query_coverage_fill(&h, IRR_HISTORY_CH_TELEMETRY, &c);
+    TEST_ASSERT_EQUAL_UINT32(IRR_HISTORY_CH_TELEMETRY, c.channel);
+    TEST_ASSERT_EQUAL_UINT32(4, c.retained);
+    TEST_ASSERT_EQUAL_UINT32(CAP, c.capacity);
+    TEST_ASSERT_EQUAL_UINT32(3, c.matching);
+    TEST_ASSERT_EQUAL_UINT32(4, c.readable);
+    TEST_ASSERT_EQUAL_UINT32(CAP - 4u, c.empty);
+    TEST_ASSERT_EQUAL_UINT32(0, c.unreadable);
+    TEST_ASSERT_EQUAL_UINT32(1, c.unknown_time);
+    TEST_ASSERT_EQUAL_UINT32(1, c.invalid_samples);
+    TEST_ASSERT_FALSE(c.wrapped);
+    TEST_ASSERT_FALSE(c.ring_exhausted);
+    TEST_ASSERT_FALSE(c.complete);
+}
+
+static void test_coverage_reports_ring_exhaustion(void)
+{
+    uint8_t backing[BACKING_SIZE];
+    irr_media_t media;
+    irr_history_t h;
+    init_history(backing, &media, &h);
+
+    for (int64_t i = 0; i < (int64_t)CAP + 2; i++) {
+        irr_history_append(&h, IRR_HISTORY_CH_TELEMETRY, VALID_FLAGS, 1000 + i, (int32_t)i);
+    }
+
+    irr_query_coverage_t c;
+    irr_query_coverage_fill(&h, IRR_QUERY_CHANNEL_ANY, &c);
+    TEST_ASSERT_TRUE(c.wrapped);
+    TEST_ASSERT_TRUE(c.ring_exhausted);
+    TEST_ASSERT_EQUAL_UINT32(2, c.evicted);
+    TEST_ASSERT_EQUAL_UINT32(CAP, c.retained);
+    TEST_ASSERT_FALSE(c.complete);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -140,5 +190,7 @@ int main(void)
     RUN_TEST(test_invalid_sample_is_a_gap_not_averaged);
     RUN_TEST(test_uncertain_time_not_bucketed);
     RUN_TEST(test_channel_filter);
+    RUN_TEST(test_coverage_is_typed_and_never_complete);
+    RUN_TEST(test_coverage_reports_ring_exhaustion);
     return UNITY_END();
 }

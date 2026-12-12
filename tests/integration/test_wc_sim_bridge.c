@@ -630,17 +630,88 @@ static void test_fault_event_log(void)
     uint8_t out[65536];
     /* Prime the fault snapshot. */
     (void)get(WC_PORT, "/api/v1/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"time_valid\":false"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"time_epoch_s\":null"));
     /* Inject a fault no other test sets, then observe it as a history event. */
     (void)post(SIM_PORT, "/api/v1/topology/vc",
                "{\"pc\":1,\"line\":1,\"vc\":1,\"faults\":{\"valve\":false,"
-               "\"pressure_sensor\":false,\"temp\":true,\"light\":false,"
-               "\"moisture\":false}}",
+                "\"pressure_sensor\":false,\"temp\":true,\"light\":false,"
+                "\"moisture\":false}}",
                out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
     (void)get(WC_PORT, "/api/v1/status", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    /* No controller clock is registered in this fixture. The legacy logs
+     * query excludes unknown time, even without explicit range parameters. */
     (void)get(WC_PORT, "/api/v1/history/logs?channel=event&limit=20",
               out, sizeof(out));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"channel\":\"event\""));
-    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"value\":303"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":[]"));
+    const char *sources[] = {"hot", "sd"};
+    for (unsigned i = 0; i < 2u; ++i) {
+        char path[160];
+        snprintf(path, sizeof(path), "/api/v1/history/pages?source=%s&channel=event", sources[i]);
+        (void)get(WC_PORT, path, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"channel\":\"event\""));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out,
+            "\"ts_epoch\":\"0\",\"value\":303,\"flags\":2,\"time_valid\":false,\"sample_valid\":true"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_count\":1"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"matching_count\":1,\"returned_count\":1"));
+        /* Unknown time must not match a UTC range containing zero or uptime. */
+        snprintf(path, sizeof(path),
+            "/api/v1/history/pages?source=%s&channel=event&start=0&end=1800000000", sources[i]);
+        (void)get(WC_PORT, path, out, sizeof(out));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"entries\":[]"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_count\":1"));
+        TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"unknown_time_policy\":\"excluded\""));
+    }
+}
+
+/* A legacy run can predate owner attachment. This exercises the real simulator
+ * watering callback, not a physical check executor or the operations callback. */
+static void test_simulator_abort_leaves_legacy_check_report_unchanged(void)
+{
+    uint8_t out[4096];
+    char before[512];
+    (void)post(WC_PORT, "/api/v1/check-runs", "{\"checks\":[1,2]}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "201 Created"));
+    (void)get(WC_PORT, "/api/v1/check-runs", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    char *body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"status\":\"running\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"planned\":[1,2]"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"results\":[]"));
+    TEST_ASSERT_TRUE(strlen(body + 4) < sizeof(before));
+    strcpy(before, body + 4);
+
+    (void)post(SIM_PORT, "/test/owner/attach", "0", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    /* The bridge does not install sim_wc_server's operation source. */
+    (void)post(WC_PORT, "/api/v1/operations/abort", "{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "503 Service Unavailable"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"abort_unavailable\""));
+    (void)get(WC_PORT, "/api/v1/check-runs", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_EQUAL_STRING(before, body + 4);
+    TEST_ASSERT_TRUE(strlen(body + 4) < sizeof(before));
+    strcpy(before, body + 4);
+    (void)post(WC_PORT, "/api/v1/watering/abort", "{}", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"abort_requested\":true"));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "\"completion\":\"pending\""));
+
+    /* Known report-state gap only; no physical cancellation is established. */
+    (void)get(WC_PORT, "/api/v1/check-runs", out, sizeof(out));
+    TEST_ASSERT_NOT_NULL(strstr((char *)out, "200 OK"));
+    body = strstr((char *)out, "\r\n\r\n");
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_EQUAL_STRING(before, body + 4);
 }
 
 static void (*current_case)(void);
@@ -743,10 +814,15 @@ static void run_isolated(void)
     pid_t pid = fork();
     TEST_ASSERT_TRUE(pid >= 0);
     if (pid == 0) {
-        const unsigned failures = Unity.TestFailures;
-        UnityDefaultTestRun(run_case_body, Unity.CurrentTestName, Unity.CurrentTestLineNumber);
+        if (TEST_PROTECT()) {
+            setUp();
+            run_case_body();
+        }
+        if (TEST_PROTECT()) tearDown();
+        const int failed = Unity.CurrentTestFailed || Unity.CurrentTestIgnored;
+        if (failed) UnityConcludeTest();
         fflush(NULL);
-        _exit(Unity.TestFailures != failures ? 1 : 0);
+        _exit(failed ? 1 : 0);
     }
     int status = 0;
     TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &status, 0));
@@ -762,6 +838,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_model_session_opt_in_and_sticky_attachment);
     RUN_TEST(test_model_session_default_has_no_certificate);
+    RUN_TEST(test_simulator_abort_leaves_legacy_check_report_unchanged);
 
     RUN_TEST(test_sim_tank_to_wc_capacity);
     RUN_TEST(test_pc_level_tank_fullness);

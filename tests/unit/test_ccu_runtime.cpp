@@ -811,6 +811,11 @@ static void test_recovered_post_dispatch_work_is_uncertain_and_inhibited(void)
                              entry.view.estimated_destination_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN,
                              entry.view.uncertain_ul);
+    /* Classification on recovery never fabricates a terminal event. */
+    for (uint32_t i = 0u; i < restarted.operationStore().event_count; ++i) {
+        TEST_ASSERT_NOT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_TERMINAL,
+            restarted.operationStore().events[i].event_type);
+    }
     /* The durable record has no PC binding, so the shared-hazard scope is
      * unknown: every destination stays inhibited until reconciliation. */
     TEST_ASSERT_TRUE(restarted.watering().isInhibited(0));
@@ -965,7 +970,7 @@ static void check_moisture_tracking_across_unavailable_authority(bool lose_boot)
     e.deadline_us = 60000000;
     e.permit_us = 30000000;
     e.moisture_enabled = true;
-    e.moisture = {5000, 15000, 300, 600, 30, 1000000, 0, 15000, 3};
+    e.moisture = {5000, 15000, 300, 600, 30, 1000000, 0, 15000, 3, 0};
     e.moisture_sensor_serial = 1;
     TEST_ASSERT_TRUE(rt.loop().addEntry(e));
     TEST_ASSERT_TRUE(rt.configureClock(1000, 1000000, 0)); /* fixture holdover */
@@ -1712,7 +1717,7 @@ static void test_runtime_identity_is_independent_and_store_attachment_is_permane
     const uint32_t records = rt.operationStore().journal.count;
     TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000,
                                             60000000, 30000000, 0));
-    TEST_ASSERT_EQUAL_UINT32(records + 1u, rt.operationStore().journal.count); /* checked store, not volatile */
+    TEST_ASSERT_EQUAL_UINT32(records + 2u, rt.operationStore().journal.count); /* ADMIT + owner event on the checked store */
     TEST_ASSERT_FALSE(rt.configureStorageIdentity(wrong));
 }
 
@@ -2226,9 +2231,11 @@ static void config_inventory(CcuRuntime &rt, bool second = false)
 static irr_config_zone_t configured_zone(irr_config_policy_t policy = IRR_CONFIG_SCHEDULE)
 {
     irr_config_zone_t z{};
-    z.pc_serial = 2; z.vc_serial = 1; z.soil_serial = 3;
+    z.pc_serial = 2; z.vc_serial = 1; z.soil_serial = 1;
     z.plant_count = 4; z.network = IRR_NETWORK_TRUNK;
+    z.enabled = 1;
     z.policy = policy; z.basis = IRR_CONFIG_PER_PLANT; z.dose_ul = 50000;
+    z.manual_dose_ul = 50000; z.manual_basis = IRR_CONFIG_PER_PLANT; z.manual_max_runtime_us = 30000000;
     z.recurrence.kind = IRR_RECUR_DAILY;
     z.recurrence.hour = 6; z.recurrence.window_minutes = 30;
     z.max_runtime_us = 30000000; z.volume_limit_ul = 300000;
@@ -2325,7 +2332,7 @@ static void test_owner_config_runtime_request_and_busy_edit(void)
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.validateZoneConfiguration(z, rev, validation));
     TEST_ASSERT_TRUE(validation.valid); TEST_ASSERT_EQUAL_UINT64(80000, validation.effective_dose_ul);
     irr_ccu_config_explanation_t explanation{};
-    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(id, rev, explanation));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(id, rev, 10000, explanation));
     TEST_ASSERT_EQUAL_UINT64(rt.loop().entry(0).volume_ul, explanation.effective_dose_ul);
     TEST_ASSERT_EQUAL_UINT32(4, explanation.plant_multiplier);
     z.dose_ul = UINT64_MAX;
@@ -2439,6 +2446,143 @@ static void test_owner_config_full_failure_ambiguity_and_restart(void)
     TEST_ASSERT_FALSE(recovered.commissioning().find(2)->armed);
 }
 
+static uint32_t config_journal_head()
+{
+    uint32_t offset = 0;
+    while (offset < sizeof(config_bytes)) {
+        uint8_t payload[IRR_JOURNAL_MAX_PAYLOAD], kind, length;
+        uint64_t sequence;
+        const uint32_t size = irr_journal_decode(config_bytes + offset,
+            static_cast<uint32_t>(sizeof(config_bytes)) - offset, &sequence, &kind,
+            payload, &length);
+        if (size == 0u) break;
+        offset += size;
+    }
+    return offset;
+}
+
+static void test_import_atomic_refusals_leave_configuration_and_journal_unchanged(void)
+{
+    {
+        CcuRuntime rt;
+        configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+        auto z = configured_zone(); uint64_t id, rev;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+        z.id = id;
+        irr_config_snapshot_t before{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(before));
+        uint8_t media_before[sizeof(config_bytes)];
+        memcpy(media_before, config_bytes, sizeof(config_bytes));
+        irr_config_zone_t stale[1] = { z }; stale[0].dose_ul = 40000;
+        irr_config_zone_t duplicate[2] = { z, z }; duplicate[0].dose_ul = 40000;
+        duplicate[1].dose_ul = 40000;
+        irr_config_zone_t conflict[2] = { z, z };
+        conflict[0].dose_ul = 40000; conflict[1].id = 7; conflict[1].dose_ul = 40000;
+        uint64_t out = 4242;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_STALE,
+            rt.importZoneConfigurationAtomic(stale, 1, rev + 1, out, 0));
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+            rt.importZoneConfigurationAtomic(duplicate, 2, rev, out, 0));
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+            rt.importZoneConfigurationAtomic(conflict, 2, rev, out, 0));
+        TEST_ASSERT_EQUAL_UINT64(4242, out);
+        TEST_ASSERT_EQUAL_MEMORY(media_before, config_bytes, sizeof(config_bytes));
+        irr_config_snapshot_t after{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(after));
+        TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
+        TEST_ASSERT_EQUAL_UINT64(1, rt.effectiveConfigurationRevision());
+        TEST_ASSERT_EQUAL_UINT32(1, rt.loop().entryCount());
+    }
+    {
+        /* Queued work is a preflight refusal with no journal or state change. */
+        CcuRuntime rt;
+        configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+        auto z = configured_zone(); uint64_t id, rev;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+        arm_config(rt);
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+        TEST_ASSERT_TRUE(rt.watering().hasQueuedWork());
+        uint8_t media_before[sizeof(config_bytes)];
+        memcpy(media_before, config_bytes, sizeof(config_bytes));
+        z.id = id; z.dose_ul = 40000;
+        uint64_t out = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_BUSY,
+            rt.importZoneConfigurationAtomic(&z, 1, rev, out, 0));
+        TEST_ASSERT_EQUAL_MEMORY(media_before, config_bytes, sizeof(config_bytes));
+        TEST_ASSERT_EQUAL_UINT64(1, rt.effectiveConfigurationRevision());
+        TEST_ASSERT_EQUAL_UINT32(1, rt.loop().entryCount());
+    }
+    {
+        /* Active work is the same bounded refusal. */
+        CcuRuntime rt;
+        configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+        auto z = configured_zone(); uint64_t id, rev;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+        arm_config(rt);
+        WateringCoordinator::Feedback fb;
+        rt.step(10000, fb, nullptr, nullptr);
+        TEST_ASSERT_TRUE(rt.watering().active());
+        uint8_t media_before[sizeof(config_bytes)];
+        memcpy(media_before, config_bytes, sizeof(config_bytes));
+        z.id = id; z.dose_ul = 40000;
+        uint64_t out = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_BUSY,
+            rt.importZoneConfigurationAtomic(&z, 1, rev, out, 0));
+        TEST_ASSERT_EQUAL_MEMORY(media_before, config_bytes, sizeof(config_bytes));
+        TEST_ASSERT_EQUAL_UINT64(1, rt.effectiveConfigurationRevision());
+    }
+}
+
+static void test_import_atomic_crash_before_commit_keeps_preimport_generation(void)
+{
+    CcuRuntime rt; config_inventory(rt); attach_config(rt);
+    auto z = configured_zone(); uint64_t id, rev;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    z.id = id; z.dose_ul = 40000;
+    const uint32_t head = config_journal_head();
+    config_media.fault.fail_erase_off = head + IRR_CONFIG_SERVICE_RECORD_SIZE;
+    uint64_t out = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_IO,
+        rt.importZoneConfigurationAtomic(&z, 1, rev, out, 0));
+    TEST_ASSERT_EQUAL_UINT64(0, out);
+    TEST_ASSERT_EQUAL_UINT64(1, rt.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT64(200000, rt.loop().entry(0).volume_ul);
+
+    /* The durable COMMIT is absent, so cold recovery keeps the old generation. */
+    irr_fault_reset(&config_media.fault);
+    CcuRuntime cold; config_inventory(cold);
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, cold.configureConfigurationStore(&config_media,
+        0, sizeof(config_bytes), config_scratch, qualified_config, nullptr, 0));
+    TEST_ASSERT_EQUAL_UINT64(1, cold.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT32(1, cold.loop().entryCount());
+    TEST_ASSERT_EQUAL_UINT64(200000, cold.loop().entry(0).volume_ul);
+    irr_config_snapshot_t snapshot{}; TEST_ASSERT_TRUE(cold.configurationSnapshot(snapshot));
+    TEST_ASSERT_EQUAL_UINT64(1, snapshot.revision);
+    TEST_ASSERT_EQUAL_UINT64(50000, snapshot.zones[0].dose_ul);
+}
+
+static void test_import_atomic_commit_survives_cold_recovery(void)
+{
+    CcuRuntime rt; config_inventory(rt); attach_config(rt);
+    auto z = configured_zone(); uint64_t id, rev;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    z.id = id; z.dose_ul = 40000;
+    uint64_t out = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.importZoneConfigurationAtomic(&z, 1, rev, out, 0));
+    TEST_ASSERT_EQUAL_UINT64(2, out);
+    TEST_ASSERT_EQUAL_UINT64(160000, rt.loop().entry(0).volume_ul);
+
+    CcuRuntime cold; config_inventory(cold);
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, cold.configureConfigurationStore(&config_media,
+        0, sizeof(config_bytes), config_scratch, qualified_config, nullptr, 0));
+    TEST_ASSERT_EQUAL_UINT64(2, cold.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT32(1, cold.loop().entryCount());
+    TEST_ASSERT_EQUAL_UINT64(160000, cold.loop().entry(0).volume_ul);
+    TEST_ASSERT_EQUAL_UINT32(2, cold.loop().entry(0).config_revision);
+    irr_config_snapshot_t snapshot{}; TEST_ASSERT_TRUE(cold.configurationSnapshot(snapshot));
+    TEST_ASSERT_EQUAL_UINT64(2, snapshot.revision);
+    TEST_ASSERT_EQUAL_UINT64(40000, snapshot.zones[0].dose_ul);
+}
+
 static void test_owner_config_torn_write_and_rejected_recovery(void)
 {
     CcuRuntime rt; config_inventory(rt); attach_config(rt);
@@ -2493,7 +2637,7 @@ static void test_owner_config_regions_capabilities_binding_and_delete(void)
 static void bound_config_sample(void *, uint32_t serial, irr_time_us now, irr_telemetry_t *out)
 {
     *out = irr_telemetry_t{};
-    out->value = serial == 3 ? 100 : 800;
+    out->value = serial == 1 ? 100 : 800;
     out->quality = IRR_QUALITY_VALID;
     out->timestamp_us = now;
 }
@@ -2505,6 +2649,9 @@ static void test_owner_config_moisture_uses_bound_soil_without_schedule_dose(voi
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
     auto second = z; second.vc_serial = 4; second.outlet = 1; second.soil_serial = 4;
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(second, rev, id, rev, 0));
+    irr_ccu_config_explanation_t evidence{};
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(1, rev, 0, evidence));
+    TEST_ASSERT_EQUAL_UINT(1, evidence.elapsed_status);
     arm_config(rt); rt.commissioning().arm(4); rt.supervisor().noteLink(4, true, 0);
     WateringCoordinator::Feedback fb;
     rt.step(10000, fb, bound_config_sample, nullptr);
@@ -2542,6 +2689,65 @@ static void test_owner_config_off_pyramid_and_abort_survive_edits(void)
     TEST_ASSERT_TRUE(rt.controlSuspended());
     TEST_ASSERT_FALSE(rt.beginControlRun(12000));
     TEST_ASSERT_EQUAL_INT(IRR_NETWORK_PYRAMID, rt.loop().entry(0).network);
+}
+
+static void arm_without_clock(CcuRuntime &rt)
+{
+    rt.commissioning().arm(1); rt.commissioning().arm(2);
+    rt.supervisor().noteLink(1, true, 0); rt.supervisor().noteLink(2, true, 0);
+    rt.recordBootCheck(IRR_CCU_BOOT_CHECK_IDENTITY, true, 0);
+    rt.recordBootCheck(IRR_CCU_BOOT_CHECK_BUS, true, 0);
+    TEST_ASSERT_TRUE(rt.configureClock(3600000000LL, 1000000, 0));
+}
+
+static void test_owner_config_moisture_elapsed_cap_uses_civil_start_epoch(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+    auto z = configured_zone(IRR_CONFIG_MOISTURE);
+    z.moisture.campaign_max_elapsed_s = 3600; /* >= 1 min soak */
+    uint64_t id, rev;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    arm_config(rt);
+    irr_ccu_config_explanation_t evidence{};
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(id, rev, 0, evidence));
+    TEST_ASSERT_EQUAL_UINT(0, evidence.elapsed_status);
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_STALE, rt.explainZoneConfiguration(id, rev + 1, 0, evidence));
+    WateringCoordinator::Feedback fb;
+    rt.step(10000, fb, bound_config_sample, nullptr); /* sensor warm-up */
+    rt.step(12000, fb, bound_config_sample, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(1, rt.loop().dosesReleased());
+    irr_moisture_t state{};
+    TEST_ASSERT_TRUE(rt.loop().moistureState(0, state));
+    TEST_ASSERT_EQUAL_UINT32(1, state.campaign_doses);
+    irr_calendar_t utc{};
+    utc.year = 2026; utc.month = 1; utc.day = 1; utc.hour = 6; utc.valid = true;
+    TEST_ASSERT_EQUAL_INT64(irr_calendar_to_epoch(&utc), state.campaign_start_epoch_s);
+    uint8_t before[sizeof(rt)]; memcpy(before, &rt, sizeof(rt));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(id, rev, 5012000, evidence));
+    TEST_ASSERT_EQUAL_UINT(0, evidence.elapsed_status);
+    TEST_ASSERT_EQUAL_INT64(0, evidence.elapsed_s);
+    TEST_ASSERT_EQUAL_MEMORY(before, &rt, sizeof(rt));
+}
+
+static void test_owner_config_moisture_elapsed_cap_blocks_without_civil_clock(void)
+{
+    CcuRuntime rt; configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+    auto z = configured_zone(IRR_CONFIG_MOISTURE);
+    z.moisture.campaign_max_elapsed_s = 3600;
+    uint64_t id, rev;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    arm_without_clock(rt);
+    irr_ccu_config_explanation_t evidence{};
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(id, rev, 0, evidence));
+    TEST_ASSERT_EQUAL_UINT(0, evidence.elapsed_status);
+    WateringCoordinator::Feedback fb;
+    rt.step(10000, fb, bound_config_sample, nullptr);
+    rt.step(12000, fb, bound_config_sample, nullptr);
+    TEST_ASSERT_EQUAL_UINT32(0, rt.loop().dosesReleased());
+    irr_moisture_t state{};
+    TEST_ASSERT_TRUE(rt.loop().moistureState(0, state));
+    TEST_ASSERT_EQUAL_UINT32(0, state.campaign_doses);
+    TEST_ASSERT_EQUAL_INT64(0, state.campaign_start_epoch_s);
 }
 
 static void stale_config_sample(void *, uint32_t, irr_time_us, irr_telemetry_t *out)
@@ -2583,6 +2789,12 @@ static void test_owner_config_advancing_time_reaches_pc_start_with_bounded_grant
         auto z = configured_zone(moisture ? IRR_CONFIG_MOISTURE : IRR_CONFIG_SCHEDULE);
         uint64_t id, revision;
         if (line_only) { z.vc_serial = 0; z.network = IRR_NETWORK_PYRAMID; }
+        /* Moisture is VC-only; a line-only moisture target must be rejected. */
+        if (line_only && moisture) {
+            TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+                rt.upsertZoneConfiguration(z, 0, id, revision, 0));
+            continue;
+        }
         TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
             rt.upsertZoneConfiguration(z, 0, id, revision, 0));
         arm_config(rt);
@@ -2928,7 +3140,7 @@ static void two_zone_client_fixture(CcuRuntime &rt, bool moisture_first)
     uint64_t id, revision;
     auto zone = configured_zone(moisture_first ? IRR_CONFIG_MOISTURE : IRR_CONFIG_SCHEDULE);
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(zone, 0, id, revision, 0));
-    zone = configured_zone(); zone.vc_serial = 4; zone.outlet = 1;
+    zone = configured_zone(); zone.vc_serial = 4; zone.outlet = 1; zone.soil_serial = 4;
     zone.recurrence.hour = 12; /* keep unrelated automatic work outside the soak test */
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(zone, 1, id, revision, 0));
     arm_config(rt); rt.commissioning().arm(4); rt.supervisor().noteLink(4, true, 0);
@@ -3100,7 +3312,7 @@ static void test_retained_moisture_soak_edits_rejected_before_ack_and_reopen(voi
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.validateZoneConfiguration(zone, 2, draft));
     TEST_ASSERT_TRUE(draft.valid); /* Does not promise a stateful edit can commit. */
     irr_ccu_config_explanation_t explanation{};
-    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(1, 2, explanation));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.explainZoneConfiguration(1, 2, 0, explanation));
     TEST_ASSERT_EQUAL_UINT32(60, explanation.zone.moisture.soak_minutes);
     TEST_ASSERT_EQUAL_UINT32(120, draft.normalized_candidate.moisture.soak_minutes);
     TEST_ASSERT_EQUAL_MEMORY(prior_runtime, &rt, sizeof(rt));
@@ -3185,7 +3397,7 @@ static void budget_client_fixture(CcuRuntime &rt, const irr_operation_budget_pro
     auto zone = configured_zone();
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(zone, 0, id, revision, 0));
     zone = configured_zone(moisture_second ? IRR_CONFIG_MOISTURE : IRR_CONFIG_SCHEDULE);
-    zone.vc_serial = 4; zone.outlet = 1;
+    zone.vc_serial = 4; zone.outlet = 1; zone.soil_serial = 4;
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(zone, 1, id, revision, 0));
     arm_config(rt); rt.commissioning().arm(4); rt.supervisor().noteLink(4, true, 0);
     rt.loop().setAutomaticAdmissionEnabled(false);
@@ -3362,6 +3574,16 @@ static void test_shared_unknown_meter_terminal_preserves_lower_bound_and_fences(
     TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_UNCERTAIN, view.outcome);
     TEST_ASSERT_EQUAL_UINT64(250000, view.common_meter_ul);
     TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_VOLUME_UNKNOWN, view.uncertain_ul);
+    bool terminal_unknown = false;
+    for (uint32_t i = 0u; i < rt.operationStore().event_count; ++i) {
+        const irr_operation_store_event_t &event = rt.operationStore().events[i];
+        if (event.event_type == IRR_OPERATION_EVENT_OPERATION_TERMINAL &&
+            event.link == id) {
+            terminal_unknown = !event.volume_known &&
+                event.volume_ul == IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN;
+        }
+    }
+    TEST_ASSERT_TRUE(terminal_unknown);
     irr_budget_t budget{}; TEST_ASSERT_TRUE(rt.budgetSnapshot(budget));
     TEST_ASSERT_FALSE(budget.tank_known); TEST_ASSERT_TRUE(budget.uncertain);
     TEST_ASSERT_EQUAL_UINT64(250000, budget.lifetime_consumed_ul);
@@ -3496,8 +3718,9 @@ struct CleanFixture {
 
     void attach(CcuRuntime &rt, bool fresh, uint8_t qualification = 1,
                 irr_config_policy_t policy = IRR_CONFIG_SCHEDULE, bool enable = true,
-                bool second = false)
+                bool second = false, uint32_t config_size = 0u)
     {
+        if (config_size == 0u) config_size = sizeof(configuration);
         if (fresh) {
             memset(operations, 0xff, sizeof(operations));
             memset(configuration, 0xff, sizeof(configuration));
@@ -3523,14 +3746,14 @@ struct CleanFixture {
         irr_media_init(&cfg_media, IRR_MEDIA_FRAM, configuration, sizeof(configuration), 1);
         config_inventory(rt, second);
         TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.configureConfigurationStore(&cfg_media,
-            0, sizeof(configuration), scratch, qualified_config, nullptr, 0));
+            0, config_size, scratch, qualified_config, nullptr, 0));
         if (fresh) {
             auto zone = configured_zone(policy);
             uint64_t id, revision;
             TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
                 rt.upsertZoneConfiguration(zone, 0, id, revision, 0));
             if (second) {
-                zone.vc_serial = 4; zone.outlet = 1;
+                zone.vc_serial = 4; zone.outlet = 1; zone.soil_serial = 4;
                 TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
                     rt.upsertZoneConfiguration(zone, revision, id, revision, 0));
             }
@@ -3572,6 +3795,211 @@ static CcuRuntime::FreshSessionEvidence clean_session(irr_time_us now = 0,
     evidence.bootstrap_zero = true;
     evidence.flow_pulses = 100;
     return evidence;
+}
+
+static unsigned operation_rebind_count(const CleanFixture &fixture, uint8_t record)
+{
+    unsigned count = 0;
+    uint32_t offset = 0;
+    while (offset < OP_REGION) {
+        uint8_t payload[IRR_JOURNAL_MAX_PAYLOAD], kind, length;
+        uint64_t sequence;
+        const uint32_t size = irr_journal_decode(fixture.operations + offset,
+            OP_REGION - offset, &sequence, &kind, payload, &length);
+        if (size == 0u) break;
+        if (kind == IRR_JOURNAL_KIND_CONFIG_REBIND && length >= 1u &&
+            payload[0] == record) ++count;
+        offset += size;
+    }
+    return count;
+}
+
+static void test_import_atomic_prepares_one_rebind_covering_the_whole_import(void)
+{
+    CleanFixture image; CcuRuntime rt; image.attach(rt, true);
+    irr_config_snapshot_t before{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(before));
+    irr_config_zone_t candidate[1] = { configured_zone() };
+    candidate[0].id = 1; candidate[0].dose_ul = 40000;
+    const unsigned prepares = operation_rebind_count(image, 1u);
+    const unsigned resolves = operation_rebind_count(image, 2u);
+    uint64_t out = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.importZoneConfigurationAtomic(candidate, 1, before.revision, out, 0));
+    TEST_ASSERT_EQUAL_UINT64(2, out);
+    TEST_ASSERT_EQUAL_UINT(prepares + 1u, operation_rebind_count(image, 1u));
+    TEST_ASSERT_EQUAL_UINT(resolves + 1u, operation_rebind_count(image, 2u));
+    TEST_ASSERT_FALSE(rt.operationStore().run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_UINT64(2, rt.operationStore().run_state.config_revision);
+    TEST_ASSERT_EQUAL_UINT64(2, rt.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT64(160000, rt.loop().entry(0).volume_ul);
+    TEST_ASSERT_EQUAL_UINT32(2, rt.loop().entry(0).config_revision);
+}
+
+static void test_import_atomic_emits_config_commit_and_reset_events(void)
+{
+    CleanFixture image; CcuRuntime rt; image.attach(rt, true);
+    irr_config_snapshot_t before{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(before));
+    irr_config_zone_t candidate[1] = { configured_zone() };
+    candidate[0].id = 1; candidate[0].dose_ul = 40000;
+    uint64_t out = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.importZoneConfigurationAtomic(candidate, 1, before.revision, out, 5000));
+    TEST_ASSERT_EQUAL_UINT64(before.revision + 1u, out);
+
+    irr_operation_store_event_t events[8];
+    size_t count = 0u, retained = 0u;
+    uint64_t next = 0u;
+    bool truncated = false;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultEvents(false, 0u, 8u, events, 8u, &count, &next, &retained,
+                           &truncated));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+        events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, events[0].severity);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_OWNER, events[0].source);
+    TEST_ASSERT_EQUAL_UINT32(0u, events[0].serial);
+    TEST_ASSERT_EQUAL_UINT64(out, events[0].link);
+    TEST_ASSERT_EQUAL_INT64(5000, events[0].time_us);
+    TEST_ASSERT_EQUAL_MEMORY("import", events[0].code, 6u);
+
+    /* Stale and invalid imports never append an audit event. */
+    uint64_t rejected = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_STALE,
+        rt.importZoneConfigurationAtomic(candidate, 1, before.revision, rejected, 6000));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+        rt.importZoneConfigurationAtomic(nullptr, 1, out, rejected, 6000));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultEvents(false, 0u, 8u, events, 8u, &count, &next, &retained,
+                           &truncated));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+
+    /* The empty-set reset path records a reset linked to its revision. */
+    uint64_t reset_revision = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.importZoneConfigurationAtomic(nullptr, 0, out, reset_revision, 7000));
+    TEST_ASSERT_EQUAL_UINT64(out + 1u, reset_revision);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultEvents(false, 0u, 8u, events, 8u, &count, &next, &retained,
+                           &truncated));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_CONFIG_RESET, events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT64(reset_revision, events[0].link);
+    TEST_ASSERT_EQUAL_INT64(7000, events[0].time_us);
+    TEST_ASSERT_EQUAL_MEMORY("reset", events[0].code, 5u);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+        events[1].event_type);
+    TEST_ASSERT_EQUAL_UINT64(out, events[1].link);
+}
+
+static void test_import_atomic_event_append_failure_fences_without_rollback(void)
+{
+    irr_config_zone_t candidate[1] = { configured_zone() };
+    candidate[0].id = 1; candidate[0].dose_ul = 40000;
+
+    /* Probe an identical successful import to locate the audit event write. */
+    uint32_t event_offset = 0u;
+    irr_config_snapshot_t before{};
+    {
+        CleanFixture probe; CcuRuntime probe_rt; probe.attach(probe_rt, true);
+        TEST_ASSERT_TRUE(probe_rt.configurationSnapshot(before));
+        uint64_t probe_revision = 0u;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, probe_rt.importZoneConfigurationAtomic(
+            candidate, 1, before.revision, probe_revision, 5000));
+        uint32_t offset = 0u;
+        while (offset < OP_REGION) {
+            uint8_t payload[IRR_JOURNAL_MAX_PAYLOAD], kind, length;
+            uint64_t sequence;
+            const uint32_t size = irr_journal_decode(probe.operations + offset,
+                OP_REGION - offset, &sequence, &kind, payload, &length);
+            if (size == 0u) break;
+            if (kind == IRR_JOURNAL_KIND_CANONICAL_EVENT) {
+                event_offset = offset;
+                break;
+            }
+            offset += size;
+        }
+        TEST_ASSERT_NOT_EQUAL_UINT32(0u, event_offset);
+    }
+
+    /* Fail only that audit write: the atomic config generation still commits. */
+    CleanFixture image; CcuRuntime rt; image.attach(rt, true);
+    irr_config_snapshot_t current{};
+    TEST_ASSERT_TRUE(rt.configurationSnapshot(current));
+    TEST_ASSERT_EQUAL_UINT64(before.revision, current.revision);
+    image.op_array.fault.fail_write_off = event_offset;
+    uint64_t out = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_IO,
+        rt.importZoneConfigurationAtomic(candidate, 1, current.revision, out, 5000));
+    TEST_ASSERT_EQUAL_UINT64(0u, out);
+    TEST_ASSERT_FALSE(rt.configurationReady());
+    TEST_ASSERT_FALSE(rt.operationStore().ready);
+
+    /* The durable config generation is not rolled back by the audit failure. */
+    irr_config_snapshot_t after{};
+    TEST_ASSERT_TRUE(rt.configurationSnapshot(after));
+    TEST_ASSERT_EQUAL_UINT64(current.revision + 1u, after.revision);
+    irr_fault_reset(&image.op_array.fault);
+}
+
+static void test_import_atomic_preflight_refusal_leaves_no_prepared_rebind(void)
+{
+    CleanFixture image; CcuRuntime rt; image.attach(rt, true);
+    irr_config_snapshot_t before{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(before));
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+    TEST_ASSERT_TRUE(rt.watering().hasQueuedWork());
+    const unsigned prepares = operation_rebind_count(image, 1u);
+    irr_config_zone_t candidate[1] = { configured_zone() };
+    candidate[0].id = 1; candidate[0].dose_ul = 40000;
+    uint64_t out = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_BUSY,
+        rt.importZoneConfigurationAtomic(candidate, 1, before.revision, out, 0));
+    TEST_ASSERT_EQUAL_UINT(prepares, operation_rebind_count(image, 1u));
+    TEST_ASSERT_FALSE(rt.operationStore().run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_UINT64(before.revision, rt.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT64(200000, rt.loop().entry(0).volume_ul);
+}
+
+static void test_import_atomic_commit_refusal_cancels_prepared_rebind(void)
+{
+    CleanFixture image; CcuRuntime rt;
+    image.attach(rt, true, 1, IRR_CONFIG_SCHEDULE, true, false,
+        2u * IRR_CONFIG_SERVICE_RECORD_SIZE);
+    irr_config_snapshot_t before{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(before));
+    TEST_ASSERT_EQUAL_UINT64(1, before.revision);
+    irr_config_zone_t candidate[1] = { configured_zone() };
+    candidate[0].id = 1; candidate[0].dose_ul = 40000;
+    const unsigned prepares = operation_rebind_count(image, 1u);
+    const unsigned resolves = operation_rebind_count(image, 2u);
+    uint64_t out = 99;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_FULL,
+        rt.importZoneConfigurationAtomic(candidate, 1, before.revision, out, 0));
+    TEST_ASSERT_EQUAL_UINT64(99, out);
+    TEST_ASSERT_FALSE(rt.operationStore().run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_UINT64(1, rt.operationStore().run_state.config_revision);
+    TEST_ASSERT_EQUAL_UINT(prepares + 1u, operation_rebind_count(image, 1u));
+    TEST_ASSERT_EQUAL_UINT(resolves + 1u, operation_rebind_count(image, 2u));
+    TEST_ASSERT_EQUAL_UINT64(1, rt.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT64(200000, rt.loop().entry(0).volume_ul);
+}
+
+static void test_import_atomic_clean_frozen_refuses_without_writes(void)
+{
+    CleanFixture image; CcuRuntime rt; image.attach(rt, true);
+    TEST_ASSERT_TRUE(rt.noteFreshSession(clean_session()));
+    TEST_ASSERT_EQUAL_INT((int)CleanResult::Ok, (int)rt.closeCleanRun(true, 0));
+    TEST_ASSERT_TRUE(rt.cleanRunFrozen());
+    irr_config_snapshot_t before{}; TEST_ASSERT_TRUE(rt.configurationSnapshot(before));
+    uint8_t media_before[sizeof(image.configuration)];
+    memcpy(media_before, image.configuration, sizeof(media_before));
+    irr_config_zone_t candidate[1] = { configured_zone() };
+    candidate[0].id = 1; candidate[0].dose_ul = 40000;
+    uint64_t out = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_BUSY,
+        rt.importZoneConfigurationAtomic(candidate, 1, before.revision, out, 0));
+    TEST_ASSERT_EQUAL_MEMORY(media_before, image.configuration, sizeof(media_before));
+    TEST_ASSERT_EQUAL_UINT64(before.revision, rt.effectiveConfigurationRevision());
+    TEST_ASSERT_EQUAL_UINT64(200000, rt.loop().entry(0).volume_ul);
 }
 
 static void test_idle_recovery_requires_fresh_evidence_and_separate_explicit_open(void)
@@ -4197,6 +4625,37 @@ static void test_readiness_unconfigured_boot_and_bad_zone_are_pure_diagnostics(v
     TEST_ASSERT_FALSE(irr_ccu_runtime_readiness_snapshot(0, 0, nullptr));
 }
 
+static void test_absent_manual_policy_blocks_start(void)
+{
+    CcuRuntime rt;
+    configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+    auto z = configured_zone(); z.manual_dose_ul = 0; z.manual_max_runtime_us = 0;
+    uint64_t id = 0, rev = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    TEST_ASSERT_EQUAL_UINT64(1, id);
+    arm_config(rt); rt.loop().setAutomaticAdmissionEnabled(false);
+    irr_operation_key_t key{}; key.bytes[0] = 1;
+    irr_operation_view_t view{}; bool duplicate = false;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        rt.startClientOperation(id, rev, key, 10, view, duplicate));
+}
+
+static void test_configured_off_disables_zone_readiness(void)
+{
+    CcuRuntime rt;
+    config_inventory(rt); attach_config(rt);
+    auto z = configured_zone(); z.enabled = 0;
+    uint64_t id = 0, rev = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    TEST_ASSERT_EQUAL_UINT64(1, id);
+    arm_config(rt);
+    auto s = pure_readiness(rt, 10, 1);
+    TEST_ASSERT_TRUE(s.selected_zone.exists);
+    TEST_ASSERT_TRUE(s.selected_zone.commissioned);
+    TEST_ASSERT_FALSE(s.selected_zone.enabled);
+    TEST_ASSERT_TRUE(s.selected_zone.reasons & IRR_CCU_READINESS_ZONE_DISABLED);
+}
+
 static void test_readiness_live_gates_stale_clock_and_scoped_zone_inhibits(void)
 {
     CcuRuntime rt; client_fixture(rt);
@@ -4759,9 +5218,794 @@ static void test_queue_cancel_write_sync_readback_ambiguity_fences_without_credi
     }
 }
 
+/* Explicit synthetic enrollment before runtime ownership, never startup inference. */
+static void enroll_fixture_lines(irr_media_t &media)
+{
+    irr_line_store_t store;
+    irr_line_store_init(&store, &media, 0, media.size);
+    TEST_ASSERT_TRUE(irr_line_store_recover(&store));
+    const uint32_t serials[IRR_LINE_STORE_MAX_PCS] = {2, 0, 0, 0};
+    TEST_ASSERT_TRUE(irr_line_store_reconcile(&store, serials));
+}
+
+static void test_off_blocks_automatic_admission_without_policy_debit(void)
+{
+    for (unsigned moisture = 0; moisture < 2; ++moisture) {
+        for (unsigned line_off = 0; line_off < 2; ++line_off) {
+            uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+            irr_media_t media;
+            irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+            CcuRuntime rt;
+            configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+            enroll_fixture_lines(media);
+            TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+            TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+            auto z = configured_zone(moisture ? IRR_CONFIG_MOISTURE : IRR_CONFIG_SCHEDULE);
+            z.enabled = line_off ? 1 : 0;
+            uint64_t id = 0, rev = 0;
+            TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+            arm_config(rt);
+            if (line_off) TEST_ASSERT_TRUE(rt.disableLine(2, 0, 0));
+            const auto head = rt.operationStore().journal.head;
+            for (irr_time_us now = 10000; now <= 14000; now += 2000)
+                TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None,
+                    (int)rt.step(now, {}, bound_config_sample, nullptr).kind);
+            TEST_ASSERT_EQUAL_UINT32(0, rt.loop().schedulesClaimed());
+            TEST_ASSERT_EQUAL_UINT32(0, rt.loop().dosesReleased());
+            TEST_ASSERT_FALSE(rt.watering().active());
+            TEST_ASSERT_FALSE(rt.watering().hasQueuedWork());
+            TEST_ASSERT_EQUAL_UINT32(head, rt.operationStore().journal.head);
+            /* The coordinator's public admission port must not bypass OFF. */
+            TEST_ASSERT_FALSE(rt.loop().manualDeliver(0, 1, 2, 0, 5000,
+                30000000, 10000000, 15000));
+            if (moisture) {
+                irr_moisture_t state{};
+                TEST_ASSERT_TRUE(rt.loop().moistureState(0, state));
+                TEST_ASSERT_EQUAL_UINT64(0, state.reserved_ul);
+                TEST_ASSERT_EQUAL_UINT64(0, state.campaign_ul);
+                TEST_ASSERT_EQUAL_UINT32(0, state.doses_reserved);
+            }
+            /* Re-enable must restore eligibility without replacing the policy. */
+            if (line_off) TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+            else {
+                z.id = id; z.enabled = 1;
+                TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+                    rt.upsertZoneConfiguration(z, rev, id, rev, 16000));
+                rt.commissioning().arm(1); rt.commissioning().arm(2);
+            }
+            rt.step(20000, {}, bound_config_sample, nullptr);
+            rt.step(22000, {}, bound_config_sample, nullptr);
+            TEST_ASSERT_EQUAL_UINT32(moisture ? 0 : 1, rt.loop().schedulesClaimed());
+            TEST_ASSERT_EQUAL_UINT32(moisture ? 1 : 0, rt.loop().dosesReleased());
+        }
+    }
+}
+
+static void test_disable_line_cancels_adjacent_entries_and_preserves_other_line(void)
+{
+    uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+    CcuRuntime rt;
+    configure_operation_store(rt); config_inventory(rt, true); attach_config(rt);
+    enroll_fixture_lines(media);
+    TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+    TEST_ASSERT_TRUE(rt.enableLine(2, 0)); TEST_ASSERT_TRUE(rt.enableLine(2, 1));
+    auto z = configured_zone(); uint64_t id = 0, rev = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    z.vc_serial = 4; z.outlet = 1; z.soil_serial = 4;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, rev, id, rev, 0));
+    arm_config(rt); rt.commissioning().arm(4); rt.supervisor().noteLink(4, true, 0);
+    rt.loop().setAutomaticAdmissionEnabled(false);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+    rt.step(1, {}, nullptr, nullptr);
+    const auto active = rt.watering().current().operation_id;
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 2));
+    const auto first = rt.watering().waitingAt(0)->operation_id;
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 2));
+    const auto second = rt.watering().waitingAt(1)->operation_id;
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(1, 4, 2, 1, 5000, 30000000, 10000000, 2));
+    const auto other = rt.watering().waitingAt(2)->operation_id;
+    TEST_ASSERT_TRUE(rt.disableLine(2, 0, 3));
+    TEST_ASSERT_EQUAL_UINT64(active, rt.watering().current().operation_id);
+    TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Aborting, (int)rt.watering().phase());
+    TEST_ASSERT_EQUAL_UINT32(1, rt.watering().pendingCount());
+    TEST_ASSERT_EQUAL_UINT64(other, rt.watering().waitingAt(0)->operation_id);
+    const irr_operation_id_t cancelled_ids[] = {first, second};
+    for (auto cancelled : cancelled_ids) {
+        irr_operation_view_t view{};
+        TEST_ASSERT_TRUE(rt.operationView(cancelled, view));
+        TEST_ASSERT_EQUAL_INT(IRR_OP_PHASE_TERMINAL, view.phase);
+        TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_CANCELLED, view.outcome);
+    }
+    TEST_ASSERT_TRUE(rt.disableLine(2, 0, 4));
+    TEST_ASSERT_EQUAL_UINT64(other, rt.watering().waitingAt(0)->operation_id);
+}
+
+static void test_unready_line_store_blocks_automatic_admission(void)
+{
+    for (unsigned moisture = 0; moisture < 2; ++moisture) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        CcuRuntime rt;
+        configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+        enroll_fixture_lines(media);
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+        auto z = configured_zone(moisture ? IRR_CONFIG_MOISTURE : IRR_CONFIG_SCHEDULE);
+        uint64_t id = 0, rev = 0;
+        TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+        arm_config(rt);
+        media.fault.fail_sync = true;
+        TEST_ASSERT_FALSE(rt.disableLine(2, 0, 0));
+        rt.step(10000, {}, bound_config_sample, nullptr);
+        rt.step(12000, {}, bound_config_sample, nullptr);
+        TEST_ASSERT_EQUAL_UINT32(0, rt.loop().schedulesClaimed());
+        TEST_ASSERT_EQUAL_UINT32(0, rt.loop().dosesReleased());
+        TEST_ASSERT_FALSE(rt.watering().active());
+        TEST_ASSERT_FALSE(rt.watering().hasQueuedWork());
+    }
+}
+
+static void test_unmanaged_manual_obeys_attached_line_off(void)
+{
+    uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+    CcuRuntime rt;
+    configure_operation_store(rt);
+    rt.recordBootCheck(1, true, 0);
+    rt.recordBootCheck(2, true, 0);
+    rt.recordBootCheck(3, true, 0);
+    TEST_ASSERT_TRUE(rt.commissioning().addDevice(1, DeviceRole::Vc, 1));
+    TEST_ASSERT_TRUE(rt.commissioning().addDevice(2, DeviceRole::Pc, 2));
+    TEST_ASSERT_TRUE(rt.commissioning().bindDestination(1, 1));
+    TEST_ASSERT_TRUE(rt.commissioning().bindZone(42u, 1, 2, 1, 0));
+    TEST_ASSERT_TRUE(rt.commissioning().arm(1));
+    TEST_ASSERT_TRUE(rt.commissioning().arm(2));
+    rt.supervisor().noteLink(1, true, 0);
+    rt.supervisor().noteLink(2, true, 0);
+    enroll_fixture_lines(media);
+    TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+    TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+    TEST_ASSERT_TRUE(rt.disableLine(2, 0, 0));
+    /* No policy entry exists in unmanaged mode; the attached store must still
+     * authorize the request's actual physical line. */
+    TEST_ASSERT_FALSE(rt.loop().manualDeliver(1, 1, 2, 0, 5000,
+        60000000, 30000000, 0));
+    TEST_ASSERT_FALSE(rt.watering().hasQueuedWork());
+    TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(1, 1, 2, 0, 5000,
+        60000000, 30000000, 0));
+}
+
+static void test_line_store_attachment_rejected_during_admitted_work(void)
+{
+    CcuRuntime rt;
+    configure_operation_store(rt);
+    rt.recordBootCheck(1, true, 0);
+    rt.recordBootCheck(2, true, 0);
+    rt.recordBootCheck(3, true, 0);
+    TEST_ASSERT_TRUE(rt.commissioning().addDevice(1, DeviceRole::Vc, 1));
+    TEST_ASSERT_TRUE(rt.commissioning().addDevice(2, DeviceRole::Pc, 2));
+    TEST_ASSERT_TRUE(rt.commissioning().bindDestination(1, 1));
+    TEST_ASSERT_TRUE(rt.commissioning().bindZone(42u, 1, 2, 1, 0));
+    TEST_ASSERT_TRUE(rt.commissioning().arm(1));
+    TEST_ASSERT_TRUE(rt.commissioning().arm(2));
+    rt.supervisor().noteLink(1, true, 0);
+    rt.supervisor().noteLink(2, true, 0);
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(1, 1, 2, 0, 5000,
+        60000000, 30000000, 0));
+    TEST_ASSERT_TRUE(rt.watering().hasQueuedWork());
+    uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+    enroll_fixture_lines(media);
+    /* Queued work was admitted without a store; a late attach must not let it
+     * run past an OFF checkpoint. */
+    TEST_ASSERT_FALSE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+    WateringCoordinator::Feedback fb;
+    TEST_ASSERT_EQUAL((int)WcCmdKind::VcOpen, (int)rt.step(1000000, fb, nullptr, nullptr).kind);
+    uint8_t active_bytes[512]; memset(active_bytes, 0xff, sizeof(active_bytes));
+    irr_media_t active_media;
+    irr_media_init(&active_media, IRR_MEDIA_FRAM, active_bytes, sizeof(active_bytes), 1);
+    TEST_ASSERT_FALSE(rt.configureLineStore(&active_media, 0, sizeof(active_bytes)));
+}
+
+static void test_disable_line_reports_cancellation_commit_failure(void)
+{
+    const irr_media_ops_t ops = {queue_fault_read, queue_fault_write, queue_fault_erase, queue_fault_sync};
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        CcuRuntime rt; client_fixture(rt);
+        enroll_fixture_lines(media);
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+        rt.step(1, {}, nullptr, nullptr);
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 2));
+        const auto available = rt.operationStore().budget->ledger.available_ul;
+        QueueCommitFault fault{mode, false};
+        g_op_media.ops = &ops; g_op_media.ctx = &fault;
+        TEST_ASSERT_FALSE(rt.disableLine(2, 0, 3));
+        TEST_ASSERT_TRUE(fault.wrote);
+        TEST_ASSERT_TRUE(rt.watering().storeFenced());
+        TEST_ASSERT_FALSE(rt.operationStoreReady());
+        TEST_ASSERT_EQUAL_UINT64(available, rt.operationStore().budget->ledger.available_ul);
+        TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Aborting, (int)rt.watering().phase());
+        TEST_ASSERT_FALSE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 4));
+        g_op_media.ops = nullptr; g_op_media.ctx = nullptr;
+    }
+}
+
+static void check_disable_line_persistence_failure(bool previously_fenced)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        CcuRuntime rt; client_fixture(rt);
+        enroll_fixture_lines(media);
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::VcOpen, (int)rt.step(0, {}, nullptr, nullptr).kind);
+        WateringCoordinator::Feedback fb;
+        fb.vc_open_ack = true;
+        rt.step(1000, fb, nullptr, nullptr);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStart,
+            (int)rt.step(2000, fb, nullptr, nullptr).kind);
+        const auto active = rt.watering().current().operation_id;
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 2000));
+        const auto first = rt.watering().waitingAt(0)->operation_id;
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 2000));
+        const auto second = rt.watering().waitingAt(1)->operation_id;
+        if (mode == 0) media.fault.fail_write_off = 2u * IRR_LINE_STORE_RECORD_SIZE;
+        else if (mode == 1) media.fault.tear_write_after = 1;
+        else media.fault.fail_sync = true;
+
+        if (previously_fenced) {
+            /* An unrelated OFF fences the shared line store, not the healthy
+             * operation journal or the already admitted work on line zero. */
+            TEST_ASSERT_FALSE(rt.disableLine(2, 1, 2500));
+            TEST_ASSERT_GREATER_THAN_UINT32(0, media.fault.faults);
+            TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Delivering, (int)rt.watering().phase());
+            TEST_ASSERT_EQUAL_UINT32(2, rt.watering().pendingCount());
+            irr_fault_reset(&media.fault);
+            TEST_ASSERT_FALSE(rt.enableLine(2, 0));
+        }
+        TEST_ASSERT_FALSE(rt.disableLine(2, 0, 3000));
+        if (!previously_fenced) TEST_ASSERT_GREATER_THAN_UINT32(0, media.fault.faults);
+        TEST_ASSERT_EQUAL_UINT64(active, rt.watering().current().operation_id);
+        TEST_ASSERT_EQUAL_INT((int)DeliveryPhase::Aborting, (int)rt.watering().phase());
+        TEST_ASSERT_EQUAL_UINT32(0, rt.watering().pendingCount());
+        TEST_ASSERT_TRUE(rt.operationStoreReady());
+        const irr_operation_id_t cancelled_ids[] = {first, second};
+        for (auto cancelled : cancelled_ids) {
+            irr_operation_store_entry_t entry{};
+            TEST_ASSERT_TRUE(irr_operation_store_get(&rt.operationStore(), cancelled, &entry));
+            TEST_ASSERT_TRUE(entry.terminal_committed);
+            TEST_ASSERT_EQUAL_INT(IRR_OP_OUTCOME_CANCELLED, entry.view.outcome);
+        }
+        /* Even a one-shot failure must leave the line store fenced. */
+        irr_fault_reset(&media.fault);
+        TEST_ASSERT_FALSE(rt.enableLine(2, 0));
+        irr_operation_key_t key{}; key.bytes[0] = 1;
+        irr_operation_view_t view{}; bool duplicate = false;
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+            rt.startClientOperation(1, 1, key, 3000, view, duplicate));
+        complete_abort(rt, 3000);
+        TEST_ASSERT_FALSE(rt.enableLine(2, 0));
+    }
+}
+
+static void test_disable_line_persistence_failure_still_stops_and_cancels(void)
+{
+    check_disable_line_persistence_failure(false);
+}
+
+static void test_disable_line_previously_fenced_store_still_stops_and_cancels(void)
+{
+    check_disable_line_persistence_failure(true);
+}
+
+static void test_line_store_journal_overlap_checks_are_symmetric(void)
+{
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        for (unsigned line_first = 0; line_first < 2; ++line_first) {
+            for (unsigned geometry = 0; geometry < 3; ++geometry) {
+                uint8_t bytes[2 * OP_REGION]; memset(bytes, 0xff, sizeof(bytes));
+                irr_media_t media;
+                irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+                irr_media_t alias = media;
+                const bool adjacent = geometry == 2;
+                const uint32_t other_base = adjacent ? OP_REGION : 0;
+                irr_media_t *other = geometry == 1 ? &alias : &media;
+                CcuRuntime rt;
+                if (kind == 0 && (!line_first || adjacent)) {
+                    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+                        irr_operation_store_provision_empty(other, other_base, OP_REGION,
+                                                            &g_storage_identity));
+                }
+                const auto attach_other = [&]() {
+                    if (kind == 0) {
+                        TEST_ASSERT_TRUE(rt.configureStorageIdentity(g_storage_identity));
+                        TEST_ASSERT_TRUE(rt.configureCommonMeter(true));
+                        TEST_ASSERT_TRUE(rt.configureBudgetProfile(irr_test_budget_profile(), true));
+                        return rt.configureOperationStore(other, other_base, OP_REGION, 0);
+                    }
+                    if (kind == 1)
+                        return rt.configureConfigurationStore(other, other_base, OP_REGION,
+                            config_scratch, qualified_config, nullptr, 0) == IRR_CONFIG_OK;
+                    return rt.configureClockStore(other, other_base, OP_REGION);
+                };
+                if (line_first) TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, OP_REGION));
+                else TEST_ASSERT_TRUE(attach_other());
+                uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+                const bool attached = line_first ? attach_other() :
+                    rt.configureLineStore(&media, 0, OP_REGION);
+                TEST_ASSERT_EQUAL_INT(adjacent, attached);
+                /* Successful operation attachment can append budget records,
+                 * but must leave the neighboring line region untouched. */
+                TEST_ASSERT_EQUAL_MEMORY(before, bytes,
+                    adjacent && line_first && kind == 0 ? OP_REGION : sizeof(bytes));
+            }
+        }
+    }
+}
+
+static void test_disable_line_rejects_invalid_time_without_mutation(void)
+{
+    uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+    CcuRuntime rt; client_fixture(rt);
+    enroll_fixture_lines(media);
+    TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+    TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+    TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+    uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+    TEST_ASSERT_FALSE(rt.disableLine(2, 0, -1));
+    TEST_ASSERT_FALSE(rt.disableLine(2, 0, IRR_TIME_NEVER));
+    TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+    TEST_ASSERT_EQUAL_UINT32(1, rt.watering().pendingCount());
+}
+
+static void test_line_off_blocks_manual_start(void)
+{
+    uint8_t line_bytes[512]; memset(line_bytes, 0xff, sizeof(line_bytes));
+    irr_media_t line_media;
+    irr_media_init(&line_media, IRR_MEDIA_FRAM, line_bytes, sizeof(line_bytes), 1);
+    CcuRuntime rt;
+    configure_operation_store(rt); config_inventory(rt); attach_config(rt);
+    enroll_fixture_lines(line_media);
+    TEST_ASSERT_TRUE(rt.configureLineStore(&line_media, 0, sizeof(line_bytes)));
+    auto z = configured_zone();
+    uint64_t id = 0, rev = 0;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+    arm_config(rt); rt.loop().setAutomaticAdmissionEnabled(false);
+    irr_operation_key_t key{}; key.bytes[0] = 1;
+    irr_operation_view_t view{}; bool duplicate = false;
+    TEST_ASSERT_TRUE(rt.disableLine(z.pc_serial, z.outlet, 10));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        rt.startClientOperation(id, rev, key, 10, view, duplicate));
+}
+
+static void test_serial_line_store_reorder_and_replacement(void)
+{
+    for (unsigned replacement = 0; replacement < 2; ++replacement) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        irr_line_store_t provision;
+        irr_line_store_init(&provision, &media, 0, sizeof(bytes));
+        TEST_ASSERT_TRUE(irr_line_store_recover(&provision));
+        const uint32_t serials[IRR_LINE_STORE_MAX_PCS] = {9, replacement ? 0u : 2u, 0, 0};
+        TEST_ASSERT_TRUE(irr_line_store_reconcile(&provision, serials));
+        TEST_ASSERT_TRUE(irr_line_store_enable_serial(&provision, 9, 0));
+        if (!replacement) TEST_ASSERT_TRUE(irr_line_store_enable_serial(&provision, 2, 0));
+        CcuRuntime rt;
+        /* Discovery order differs from durable slot order, and can exceed four PCs. */
+        for (uint32_t serial = 10; serial < 14; ++serial)
+            TEST_ASSERT_TRUE(rt.commissioning().addDevice(serial, DeviceRole::Pc, serial));
+        client_fixture(rt);
+        TEST_ASSERT_TRUE(rt.commissioning().addDevice(9, DeviceRole::Pc, 9));
+        uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        irr_ccu_readiness_t readiness{};
+        TEST_ASSERT_TRUE(rt.readinessSnapshot(0, 1, readiness));
+        TEST_ASSERT_EQUAL_INT(!replacement, readiness.selected_zone.enabled);
+        TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+        if (replacement) {
+            TEST_ASSERT_FALSE(rt.enableLine(2, 0));
+            TEST_ASSERT_FALSE(rt.disableLine(2, 0, 0));
+            TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+        } else {
+            TEST_ASSERT_TRUE(rt.disableLine(2, 0, 0));
+            TEST_ASSERT_TRUE(rt.readinessSnapshot(0, 1, readiness));
+            TEST_ASSERT_FALSE(readiness.selected_zone.enabled);
+            TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+            TEST_ASSERT_TRUE(rt.readinessSnapshot(0, 1, readiness));
+            TEST_ASSERT_TRUE(readiness.selected_zone.enabled);
+        }
+        irr_operation_key_t key{}; key.bytes[0] = 1;
+        irr_operation_view_t view{}; bool duplicate = false;
+        TEST_ASSERT_EQUAL_INT(replacement ? IRR_OPERATION_STORE_ERR_ARGUMENT : IRR_OPERATION_STORE_OK,
+            rt.startClientOperation(1, 1, key, 0, view, duplicate));
+        irr_line_store_t recovered;
+        irr_line_store_init(&recovered, &media, 0, sizeof(bytes));
+        TEST_ASSERT_TRUE(irr_line_store_recover(&recovered));
+        TEST_ASSERT_TRUE(irr_line_store_enabled_serial(&recovered, 9, 0));
+        TEST_ASSERT_EQUAL_INT(!replacement, irr_line_store_enabled_serial(&recovered, 2, 0));
+    }
+}
+
+static void test_empty_legacy_and_unrecognized_line_identities_stay_off(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        if (mode == 1) {
+            irr_journal_t journal;
+            irr_journal_init(&journal, &media, 0, sizeof(bytes));
+            TEST_ASSERT_EQUAL_UINT32(0, irr_journal_recover(&journal));
+            const uint8_t legacy[IRR_LINE_STORE_LEGACY_PAYLOAD_SIZE] = {1, 0, 0, 0, 15, 15, 15, 15};
+            TEST_ASSERT_TRUE(irr_journal_append(&journal, IRR_JOURNAL_KIND_CHECKPOINT, legacy, sizeof(legacy)));
+        } else if (mode == 2) {
+            enroll_fixture_lines(media);
+        }
+        CcuRuntime rt; client_fixture(rt);
+        TEST_ASSERT_TRUE(rt.commissioning().addDevice(9, DeviceRole::Pc, 9));
+        uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        TEST_ASSERT_FALSE(rt.enableLine(9, 0)); /* commissioned but not enrolled */
+        TEST_ASSERT_FALSE(rt.enableLine(99, 0)); /* uncommissioned */
+        TEST_ASSERT_FALSE(rt.enableLine(1, 0)); /* wrong role */
+        TEST_ASSERT_FALSE(rt.enableLine(0, 0));
+        TEST_ASSERT_FALSE(rt.enableLine(2, IRR_LINE_STORE_MAX_LINES));
+        if (mode != 2) TEST_ASSERT_FALSE(rt.enableLine(2, 0));
+        TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+        irr_ccu_readiness_t readiness{};
+        TEST_ASSERT_TRUE(rt.readinessSnapshot(0, 1, readiness));
+        TEST_ASSERT_FALSE(readiness.selected_zone.enabled);
+        irr_operation_key_t key{}; key.bytes[0] = 1;
+        irr_operation_view_t view{}; bool duplicate = false;
+        const auto head = rt.operationStore().journal.head;
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+            rt.startClientOperation(1, 1, key, 0, view, duplicate));
+        TEST_ASSERT_FALSE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 30000000, 10000000, 0));
+        rt.loop().setAutomaticAdmissionEnabled(true);
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None,
+            (int)rt.step(10000, {}, nullptr, nullptr).kind);
+        TEST_ASSERT_EQUAL_UINT32(head, rt.operationStore().journal.head);
+        TEST_ASSERT_EQUAL_UINT32(0, rt.loop().schedulesClaimed());
+        TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+    }
+}
+
+static void test_fault_event_wrappers_delegate_and_list(void)
+{
+    CcuRuntime rt;
+    irr_operation_store_event_t events[8];
+    size_t count = 0u, retained = 0u;
+    uint64_t next = 0u;
+    bool truncated = false;
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+        rt.listFaultEvents(false, 0u, 8u, events, 8u, &count, &next, &retained,
+                           &truncated));
+    irr_operation_fault_key_t key = {};
+    key.source = IRR_OPERATION_FAULT_SOURCE_PC;
+    key.serial = 7u;
+    key.code_len = 4u;
+    memcpy(key.code, "pump", 4u);
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK, rt.emitFaultEvents(&key, 1u));
+
+    configure_operation_store(rt);
+    TEST_ASSERT_TRUE(rt.operationStoreReady());
+    const auto before = rt.operationStore().run_state;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, rt.emitFaultEvents(&key, 1u));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultEvents(false, 0u, 8u, events, 8u, &count, &next, &retained,
+                           &truncated));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_RAISED, events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT32(7u, events[0].serial);
+    TEST_ASSERT_EQUAL_MEMORY("pump", events[0].code, 4u);
+    TEST_ASSERT_EQUAL_UINT32(1u, retained);
+
+    uint32_t head = rt.operationStore().journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, rt.emitFaultEvents(&key, 1u));
+    TEST_ASSERT_EQUAL_UINT32(head, rt.operationStore().journal.head);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, rt.emitFaultEvents(nullptr, 0u));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultEvents(false, 0u, 8u, events, 8u, &count, &next, &retained,
+                           &truncated));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_CLEARED, events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT32(0u, rt.operationStore().fault_presence_count);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &rt.operationStore().run_state, sizeof(before));
+}
+
+static void test_soil_calibration_wrappers_delegate_and_preserve_state(void)
+{
+    CcuRuntime rt;
+    irr_operation_calibration_t record{};
+    bool unchanged = false;
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+        rt.captureSoilCalibration(1234u, 200u, 800u, 1000u, -50, 100, record,
+                                  unchanged));
+    irr_operation_calibration_t listed[IRR_OPERATION_STORE_CALIBRATION_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+        rt.listSoilCalibrations(listed, IRR_OPERATION_STORE_CALIBRATION_CAPACITY,
+                                &count));
+    TEST_ASSERT_FALSE(rt.getSoilCalibration(1234u, record));
+
+    configure_operation_store(rt);
+    const auto before = rt.operationStore().run_state;
+    const uint64_t next_id = rt.operationStore().next_id;
+    const bool owned = rt.operationStore().run_guard_owned;
+    const auto budget = *rt.operationStore().budget;
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.captureSoilCalibration(1234u, 200u, 800u, 1000u, -50, 100, record,
+                                  unchanged));
+    TEST_ASSERT_FALSE(unchanged);
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+    TEST_ASSERT_EQUAL_UINT32(1234u, record.sensor_serial);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR,
+                            record.source);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_DUPLICATE,
+        rt.captureSoilCalibration(1234u, 200u, 800u, 1000u, -50, 150, record,
+                                  unchanged));
+    TEST_ASSERT_TRUE(unchanged);
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.captureSoilCalibration(1234u, 200u, 850u, 1000u, -50, 200, record,
+                                  unchanged));
+    TEST_ASSERT_EQUAL_UINT32(2u, record.revision);
+
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listSoilCalibrations(listed, IRR_OPERATION_STORE_CALIBRATION_CAPACITY,
+                                &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT32(1234u, listed[0].sensor_serial);
+    TEST_ASSERT_EQUAL_UINT32(2u, listed[0].revision);
+
+    irr_operation_calibration_t got{};
+    TEST_ASSERT_TRUE(rt.getSoilCalibration(1234u, got));
+    TEST_ASSERT_EQUAL_UINT32(2u, got.revision);
+    TEST_ASSERT_FALSE(rt.getSoilCalibration(4321u, got));
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        rt.captureSoilCalibration(0u, 200u, 800u, 1000u, 0, 300, record,
+                                  unchanged));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        rt.captureSoilCalibration(1234u, 800u, 200u, 1000u, 0, 300, record,
+                                  unchanged));
+
+    /* Calibration wrappers never change run, ID or budget state. */
+    TEST_ASSERT_EQUAL_MEMORY(&before, &rt.operationStore().run_state,
+                             sizeof(before));
+    TEST_ASSERT_EQUAL_UINT64(next_id, rt.operationStore().next_id);
+    TEST_ASSERT_EQUAL_INT(owned, rt.operationStore().run_guard_owned);
+    TEST_ASSERT_EQUAL_MEMORY(&budget, rt.operationStore().budget, sizeof(budget));
+}
+
+static void test_zone_calibration_reference_matches_soil_serial_revision(void)
+{
+    CcuRuntime rt;
+    configure_operation_store(rt);
+    config_inventory(rt);
+    attach_config(rt);
+
+    irr_operation_calibration_t record{};
+    bool unchanged = false;
+    auto z = configured_zone(IRR_CONFIG_MOISTURE);
+    uint64_t id = 0, rev = 0;
+    z.soil_calibration_revision = 0; /* explicitly uncalibrated is accepted */
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.upsertZoneConfiguration(z, 0, id, rev, 0));
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.captureSoilCalibration(1u, 200u, 800u, 1000u, 0, 100, record,
+                                  unchanged));
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+
+    z.id = id;
+    z.soil_calibration_revision = 1u; /* captured revision is accepted */
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.upsertZoneConfiguration(z, rev, id, rev, 0));
+    irr_config_snapshot_t snapshot{};
+    TEST_ASSERT_TRUE(rt.configurationSnapshot(snapshot));
+    TEST_ASSERT_EQUAL_UINT64(2u, snapshot.revision);
+    TEST_ASSERT_EQUAL_UINT32(1u, snapshot.zones[0].soil_calibration_revision);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.captureSoilCalibration(1u, 200u, 850u, 1000u, 0, 200, record,
+                                  unchanged));
+    TEST_ASSERT_EQUAL_UINT32(2u, record.revision);
+
+    uint64_t bad_id = 0, bad_rev = 0;
+    z.soil_calibration_revision = 1u; /* stale revision is rejected */
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+        rt.upsertZoneConfiguration(z, rev, bad_id, bad_rev, 0));
+    z.soil_calibration_revision = 2u; /* latest revision is accepted */
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK,
+        rt.upsertZoneConfiguration(z, rev, id, rev, 0));
+    z.soil_calibration_revision = 9u; /* missing revision is rejected */
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+        rt.upsertZoneConfiguration(z, rev, bad_id, bad_rev, 0));
+
+    /* A calibration for another sensor does not qualify this zone's reference. */
+    CcuRuntime foreign;
+    configure_operation_store(foreign);
+    config_inventory(foreign);
+    attach_config(foreign);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        foreign.captureSoilCalibration(5u, 200u, 800u, 1000u, 0, 100, record,
+                                       unchanged));
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+    auto foreign_zone = configured_zone(IRR_CONFIG_MOISTURE);
+    foreign_zone.soil_calibration_revision = 1u;
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_INVALID,
+        foreign.upsertZoneConfiguration(foreign_zone, 0, bad_id, bad_rev, 0));
+}
+
+static void test_line_store_rejects_attachment_with_queued_or_active_work(void)
+{
+    for (unsigned active = 0; active < 2; ++active) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        enroll_fixture_lines(media); /* durable OFF */
+        CcuRuntime rt;
+        configure_operation_store(rt); commission_runtime(rt);
+        if (active) {
+            /* Ack fan-out and reach Delivering so abort expects PcStop. */
+            TEST_ASSERT_TRUE(irr_operation_id_valid(start_delivery(rt)));
+            TEST_ASSERT_TRUE(rt.watering().active());
+        } else {
+            TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+            TEST_ASSERT_TRUE(rt.watering().hasQueuedWork());
+        }
+        uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+        const auto head = rt.operationStore().journal.head;
+        TEST_ASSERT_FALSE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+        TEST_ASSERT_EQUAL_UINT32(head, rt.operationStore().journal.head);
+        TEST_ASSERT_EQUAL_UINT32(active ? 0 : 1, rt.watering().pendingCount());
+        if (active) {
+            rt.abortAll(1000);
+            complete_abort(rt, 1000);
+        }
+        else TEST_ASSERT_EQUAL_INT((int)CcuRuntime::StopOperationResult::QueuedCancelled,
+            (int)rt.stopOperation(1, 1000));
+        /* Busy rejection must not consume the one-time attachment. */
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+    }
+}
+
+static void test_line_store_rejects_attachment_with_pending_recovery(void)
+{
+    uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+    interrupted_recovery_fixture();
+    CcuRuntime rt;
+    TEST_ASSERT_TRUE(configure_fixture_store(rt, &g_op_media, 0, OP_REGION, 3000));
+    TEST_ASSERT_TRUE(rt.commissioning().addDevice(1, DeviceRole::Vc, 1));
+    TEST_ASSERT_TRUE(rt.commissioning().addDevice(2, DeviceRole::Pc, 2));
+    TEST_ASSERT_TRUE(rt.recoveryCommandsPending());
+    TEST_ASSERT_FALSE(rt.watering().active());
+    TEST_ASSERT_FALSE(rt.watering().hasQueuedWork());
+    uint8_t before[sizeof(bytes)]; memcpy(before, bytes, sizeof(bytes));
+    TEST_ASSERT_FALSE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+    TEST_ASSERT_EQUAL_MEMORY(before, bytes, sizeof(bytes));
+    TEST_ASSERT_TRUE(rt.recoveryCommandsPending());
+    TEST_ASSERT_EQUAL_INT((int)WcCmdKind::PcStop, (int)rt.step(3000, {}, nullptr, nullptr).kind);
+}
+
+static void test_unmanaged_admission_checks_actual_request_line(void)
+{
+    for (unsigned entry = 0; entry < 2; ++entry) {
+        uint8_t bytes[512]; memset(bytes, 0xff, sizeof(bytes));
+        irr_media_t media;
+        irr_media_init(&media, IRR_MEDIA_FRAM, bytes, sizeof(bytes), 1);
+        enroll_fixture_lines(media);
+        CcuRuntime rt;
+        configure_operation_store(rt); commission_runtime(rt);
+        TEST_ASSERT_TRUE(rt.configureLineStore(&media, 0, sizeof(bytes)));
+        TEST_ASSERT_TRUE(rt.enableLine(2, 1)); /* unrelated outlet must not authorize zero */
+        if (entry) {
+            WateringEntry e{};
+            e.destination = 0; e.pc_serial = 2; e.vc_serial = 1; e.valve_index = 1;
+            TEST_ASSERT_TRUE(rt.loop().addEntry(e));
+        }
+        const auto head = rt.operationStore().journal.head;
+        const auto available = rt.operationStore().budget->ledger.available_ul;
+        TEST_ASSERT_FALSE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+        DeliveryRequest request;
+        request.destination = 0; request.pc_serial = 2; request.vc_serial = 1;
+        request.valve_index = 0; request.volume_ul = 5000;
+        request.deadline = 60000000; request.pc_permit_us = 30000000;
+        TEST_ASSERT_FALSE(rt.watering().enqueue(request, 0));
+        TEST_ASSERT_EQUAL_UINT32(head, rt.operationStore().journal.head);
+        TEST_ASSERT_EQUAL_UINT64(available, rt.operationStore().budget->ledger.available_ul);
+        TEST_ASSERT_FALSE(rt.watering().hasQueuedWork());
+        TEST_ASSERT_EQUAL_INT((int)WcCmdKind::None, (int)rt.step(0, {}, nullptr, nullptr).kind);
+        TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+        TEST_ASSERT_TRUE(rt.loop().manualDeliver(0, 1, 2, 0, 5000, 60000000, 30000000, 0));
+        TEST_ASSERT_TRUE(rt.disableLine(2, 0, 0));
+        TEST_ASSERT_FALSE(rt.watering().hasQueuedWork());
+        TEST_ASSERT_TRUE(rt.enableLine(2, 0));
+        TEST_ASSERT_TRUE(rt.watering().enqueue(request, 0));
+    }
+}
+
+static void test_fault_ack_wrappers_delegate_and_refuse_detached(void)
+{
+    CcuRuntime rt;
+    TEST_ASSERT_FALSE(rt.operationStoreReady());
+    irr_operation_fault_ack_t listed[4];
+    size_t count = 0u;
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+        rt.acknowledgeFault(IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 5u, 0));
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+        rt.listFaultAcks(listed, 4u, &count));
+    TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+        rt.pruneFaultAcks(nullptr, 0u));
+
+    configure_operation_store(rt);
+    TEST_ASSERT_TRUE(rt.operationStoreReady());
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        rt.acknowledgeFault(IRR_OPERATION_FAULT_SOURCE_WC, 0u, nullptr, 0u, 10));
+
+    const auto before = rt.operationStore().run_state;
+    const uint64_t next_id = rt.operationStore().next_id;
+    const bool latched = rt.operationStore().recovery_latched;
+    const bool owned = rt.operationStore().run_guard_owned;
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.acknowledgeFault(IRR_OPERATION_FAULT_SOURCE_PC, 7u, "pump", 4u, 50));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultAcks(listed, 4u, &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT32(7u, listed[0].serial);
+    TEST_ASSERT_EQUAL_MEMORY("pump", listed[0].code, 4u);
+    TEST_ASSERT_EQUAL_INT64(50, listed[0].acked_us);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, rt.pruneFaultAcks(nullptr, 0u));
+    count = 99u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        rt.listFaultAcks(listed, 4u, &count));
+    TEST_ASSERT_EQUAL_UINT32(0u, count);
+
+    TEST_ASSERT_EQUAL_MEMORY(&before, &rt.operationStore().run_state, sizeof(before));
+    TEST_ASSERT_EQUAL_UINT64(next_id, rt.operationStore().next_id);
+    TEST_ASSERT_EQUAL_INT(latched, rt.operationStore().recovery_latched);
+    TEST_ASSERT_EQUAL_INT(owned, rt.operationStore().run_guard_owned);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_line_store_rejects_attachment_with_queued_or_active_work);
+    RUN_TEST(test_line_store_rejects_attachment_with_pending_recovery);
+    RUN_TEST(test_unmanaged_admission_checks_actual_request_line);
+    RUN_TEST(test_serial_line_store_reorder_and_replacement);
+    RUN_TEST(test_empty_legacy_and_unrecognized_line_identities_stay_off);
     RUN_TEST(test_queue_snapshot_original_timing_boundaries_and_nonmutation);
     RUN_TEST(test_queue_cancel_authority_membership_commit_and_single_credit);
     RUN_TEST(test_queue_cancel_queued_to_active_race_never_stops);
@@ -4785,6 +6029,19 @@ int main(void)
     RUN_TEST(test_owner_preview_modes_invalid_clock_and_unavailable);
     RUN_TEST(test_readiness_unconfigured_boot_and_bad_zone_are_pure_diagnostics);
     RUN_TEST(test_readiness_live_gates_stale_clock_and_scoped_zone_inhibits);
+    RUN_TEST(test_configured_off_disables_zone_readiness);
+    RUN_TEST(test_absent_manual_policy_blocks_start);
+    RUN_TEST(test_line_off_blocks_manual_start);
+    RUN_TEST(test_off_blocks_automatic_admission_without_policy_debit);
+    RUN_TEST(test_disable_line_cancels_adjacent_entries_and_preserves_other_line);
+    RUN_TEST(test_unready_line_store_blocks_automatic_admission);
+    RUN_TEST(test_unmanaged_manual_obeys_attached_line_off);
+    RUN_TEST(test_line_store_attachment_rejected_during_admitted_work);
+    RUN_TEST(test_disable_line_reports_cancellation_commit_failure);
+    RUN_TEST(test_disable_line_persistence_failure_still_stops_and_cancels);
+    RUN_TEST(test_disable_line_previously_fenced_store_still_stops_and_cancels);
+    RUN_TEST(test_line_store_journal_overlap_checks_are_symmetric);
+    RUN_TEST(test_disable_line_rejects_invalid_time_without_mutation);
     RUN_TEST(test_readiness_revoked_cold_disabled_and_pending_recovery);
     RUN_TEST(test_readiness_clock_persistence_fence_and_clean_freeze_are_pure);
     RUN_TEST(test_clean_moisture_policy_survives_close_cold_open_without_reset);
@@ -4798,6 +6055,12 @@ int main(void)
     RUN_TEST(test_clean_future_sample_cannot_authorize_close);
     RUN_TEST(test_clean_stop_flow_renews_after_idle_but_not_after_gap_or_flow);
     RUN_TEST(test_clean_freezes_configuration_and_qualification_digest_mismatch);
+    RUN_TEST(test_import_atomic_prepares_one_rebind_covering_the_whole_import);
+    RUN_TEST(test_import_atomic_emits_config_commit_and_reset_events);
+    RUN_TEST(test_import_atomic_event_append_failure_fences_without_rollback);
+    RUN_TEST(test_import_atomic_preflight_refusal_leaves_no_prepared_rebind);
+    RUN_TEST(test_import_atomic_commit_refusal_cancels_prepared_rebind);
+    RUN_TEST(test_import_atomic_clean_frozen_refuses_without_writes);
     RUN_TEST(test_clean_busy_close_preserves_live_delivery_and_safe_stop);
     RUN_TEST(test_clean_close_policy_and_close_sync_faults_fence_admission);
     RUN_TEST(test_clean_open_sync_fault_fences_and_closed_abort_is_durable);
@@ -4830,9 +6093,14 @@ int main(void)
     RUN_TEST(test_owner_config_queued_and_recovery_edits_rejected);
     RUN_TEST(test_owner_config_recovery_fence_and_manual_escape_limits);
     RUN_TEST(test_owner_config_full_failure_ambiguity_and_restart);
+    RUN_TEST(test_import_atomic_refusals_leave_configuration_and_journal_unchanged);
+    RUN_TEST(test_import_atomic_crash_before_commit_keeps_preimport_generation);
+    RUN_TEST(test_import_atomic_commit_survives_cold_recovery);
     RUN_TEST(test_owner_config_torn_write_and_rejected_recovery);
     RUN_TEST(test_owner_config_regions_capabilities_binding_and_delete);
     RUN_TEST(test_owner_config_moisture_uses_bound_soil_without_schedule_dose);
+    RUN_TEST(test_owner_config_moisture_elapsed_cap_uses_civil_start_epoch);
+    RUN_TEST(test_owner_config_moisture_elapsed_cap_blocks_without_civil_clock);
     RUN_TEST(test_owner_config_off_pyramid_and_abort_survive_edits);
     RUN_TEST(test_owner_config_stale_missing_soil_never_falls_back);
     RUN_TEST(test_owner_config_advancing_time_reaches_pc_start_with_bounded_grant);
@@ -4903,5 +6171,9 @@ int main(void)
     RUN_TEST(test_initial_reset_report_does_not_forbid_a_fresh_explicit_claim);
     RUN_TEST(test_direct_preclaim_abort_cannot_be_forgotten_by_configuration);
     RUN_TEST(test_c_bridge_recovery_serializes_original_operation);
+    RUN_TEST(test_fault_ack_wrappers_delegate_and_refuse_detached);
+    RUN_TEST(test_fault_event_wrappers_delegate_and_list);
+    RUN_TEST(test_soil_calibration_wrappers_delegate_and_preserve_state);
+    RUN_TEST(test_zone_calibration_reference_matches_soil_serial_revision);
     return UNITY_END();
 }

@@ -197,7 +197,7 @@ def main():
 
             # Framing rejection is bounded and never waits for claimed bodies.
             invalid = (
-                (b"Content-Length: 4097\r\n", 413),
+                (b"Content-Length: 32769\r\n", 413),
                 (b"Content-Length: 184467440737095516160\r\n", 400),
                 (b"Content-Length: 2\r\nContent-Length: 2\r\n", 400),
                 (b"Transfer-Encoding: chunked\r\n", 400),

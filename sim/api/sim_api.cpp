@@ -625,18 +625,49 @@ bool read_schedule_obj(irr_json_reader_t *r, irr::WcState *wc)
 
 /* ---- topology route handlers ------------------------------------------ */
 
-/** @brief GET /topology: propagate physics and serialise the topology. */
+/** @brief FNV-1a 64-bit digest over the canonical serialized topology bytes. */
+uint64_t topology_digest(const char *data, size_t len)
+{
+    uint64_t digest = 14695981039346656037ull;
+    for (size_t i = 0; i < len; ++i) {
+        digest ^= static_cast<uint8_t>(data[i]);
+        digest *= 1099511628211ull;
+    }
+    return digest;
+}
+
+/** @brief Render a 64-bit digest as 16 lowercase hexadecimal characters. */
+void digest_hex(uint64_t digest, char out[17])
+{
+    static const char kHex[] = "0123456789abcdef";
+    for (int i = 15; i >= 0; --i) {
+        out[i] = kHex[digest & 0xfu];
+        digest >>= 4u;
+    }
+    out[16] = '\0';
+}
+
+/** @brief GET /topology: propagate physics and serialise with a content revision. */
 void handle_topology_get(const irr_http_request_t *req, irr_http_response_t *resp)
 {
     (void)req;
     irr::SimEnvironment::propagate(g_topo);
     char buf[irr::kTopologyJsonBufSize];
     size_t n = irr::serializeTopology(g_topo, buf, sizeof(buf));
-    if (n == 0) {
+    if (n < 2 || buf[0] != '{' || buf[n - 1] != '}') {
         server_error(resp);
         return;
     }
-    irr_http_respond_json(resp, 200, buf, n);
+    char revision[17];
+    digest_hex(topology_digest(buf, n), revision);
+    char out[irr::kTopologyJsonBufSize + 32];
+    int prefix = std::snprintf(out, sizeof(out), "{\"revision\":\"%s\",", revision);
+    if (prefix <= 0 || static_cast<size_t>(prefix) + n - 1 >= sizeof(out)) {
+        server_error(resp);
+        return;
+    }
+    std::memcpy(out + prefix, buf + 1, n - 1);
+    irr_http_respond_json(resp, 200, out, static_cast<size_t>(prefix) + n - 1);
 }
 
 /** @brief POST /topology/settings: update the physical_sim flag. */
@@ -1869,6 +1900,25 @@ void irr_sim_api_world_read_topology(irr_wc_topology_t *out)
 }
 
 /**
+ * @brief Read the currently modeled soil-moisture sensor serial.
+ *
+ * Identity is the first VC's stable numeric serial; the qualifier only needs a
+ * nonzero exact match, never a calibration reading.
+ */
+uint32_t irr_sim_api_world_soil_sensor_serial(void)
+{
+    for (const irr::PcState &pc : g_topo.pcs) {
+        for (const irr::LineState &line : pc.lines) {
+            for (const irr::VcState &vc : line.vcs) {
+                const uint32_t serial = net_serial(vc.serial);
+                if (serial != 0u) return serial;
+            }
+        }
+    }
+    return 0u;
+}
+
+/**
  * @brief Read the host-only watering-loop run state (T11).
  */
 void irr_sim_api_world_read_watering_status(irr_wc_watering_status_t *out)
@@ -2145,11 +2195,14 @@ void irr_sim_api_world_read_sensor_history(const char *device, const char *senso
     }
     size_t n = g_sensor_count < kSensorRing ? g_sensor_count : kSensorRing;
     size_t base = g_sensor_count < kSensorRing ? 0u : g_sensor_count;
+    out->capacity = static_cast<uint32_t>(kSensorRing);
+    out->ring_exhausted = g_sensor_count > kSensorRing;
     for (size_t i = 0; i < n; i++) {
         const SensorSample &s = g_sensor_ring[(base + i) % kSensorRing];
         if (strcmp(s.device, device) != 0 || strcmp(s.sensor, sensor) != 0) {
             continue;
         }
+        out->retained++;
         if (s.ts_epoch < start || s.ts_epoch >= end) {
             continue;
         }

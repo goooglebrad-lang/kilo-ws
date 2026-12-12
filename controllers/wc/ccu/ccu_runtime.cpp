@@ -51,6 +51,14 @@ static bool addressKnown(const CommissioningCoordinator &cc, uint32_t serial, De
     return true;
 }
 
+static const irr_config_zone_t *findConfigurationZone(const irr_config_snapshot_t &snapshot,
+                                                      uint64_t id)
+{
+    for (uint32_t i = 0; i < snapshot.count; ++i)
+        if (snapshot.zones[i].id == id) return &snapshot.zones[i];
+    return nullptr;
+}
+
 bool CcuRuntime::projectConfiguration(const irr_config_zone_t &z, uint64_t revision,
     WateringEntry &e) const
 {
@@ -82,6 +90,7 @@ bool CcuRuntime::projectConfiguration(const irr_config_zone_t &z, uint64_t revis
     e.vc_serial = z.vc_serial;
     e.valve_index = z.outlet;
     e.network = z.network;
+    e.enabled = z.enabled != 0u;
     if (z.policy == IRR_CONFIG_OFF) return true;
     const uint64_t multiplier = z.basis == IRR_CONFIG_PER_PLANT ? z.plant_count : 1u;
     if (multiplier == 0u || z.dose_ul == 0u ||
@@ -107,9 +116,16 @@ bool CcuRuntime::validateConfiguration(void *ctx, const irr_config_zone_t *zone)
 {
     auto &owner = *static_cast<CcuRuntime *>(ctx);
     WateringEntry entry;
-    return owner.config_validate_ != nullptr &&
-        owner.config_validate_(owner.config_validate_ctx_, zone) &&
-        owner.projectConfiguration(*zone, 0u, entry);
+    if (owner.config_validate_ == nullptr ||
+        !owner.config_validate_(owner.config_validate_ctx_, zone) ||
+        !owner.projectConfiguration(*zone, 0u, entry)) return false;
+    if (zone->soil_calibration_revision == 0u) return true; /* explicitly uncalibrated */
+    irr_operation_calibration_t calibration{};
+    if (!irr_operation_store_soil_calibration_get(&owner.operation_store_,
+            zone->soil_serial, &calibration) ||
+        calibration.sensor_serial != zone->soil_serial ||
+        calibration.revision != zone->soil_calibration_revision) return false;
+    return true;
 }
 
 bool CcuRuntime::prepareConfiguration(void *ctx, const irr_config_zone_t *old_zone,
@@ -180,7 +196,9 @@ irr_config_status_t CcuRuntime::configureConfigurationStore(irr_media_t *media,
         regionsOverlap(media, base, size, operation_store_.journal.media,
             operation_store_.journal.base_off, operation_store_.journal.region_size) ||
         regionsOverlap(media, base, size, clock_store_.journal.media,
-            clock_store_.journal.base_off, clock_store_.journal.region_size)) return IRR_CONFIG_INVALID;
+            clock_store_.journal.base_off, clock_store_.journal.region_size) ||
+        regionsOverlap(media, base, size, line_store_.journal.media,
+            line_store_.journal.base_off, line_store_.journal.region_size)) return IRR_CONFIG_INVALID;
     config_attached_ = true;
     loop_.configuration_managed_ = true;
     loop_.configuration_authority_ready_ = false;
@@ -300,9 +318,216 @@ irr_config_status_t CcuRuntime::validateZoneConfiguration(const irr_config_zone_
     return irr_config_service_validate(&config_service_, &zone, expected, &out);
 }
 
-irr_config_status_t CcuRuntime::explainZoneConfiguration(uint64_t zone_id,
-    uint64_t expected, irr_ccu_config_explanation_t &out) const
+irr_config_status_t CcuRuntime::validateImportedConfiguration(
+    const irr_config_zone_t *zones, uint32_t count, uint64_t expected,
+    irr_config_import_validation_t &out) const
 {
+    if (!configurationReady()) return IRR_CONFIG_NOT_READY;
+    return irr_config_import_validate(&config_service_, zones, count, expected, &out);
+}
+
+irr_config_status_t CcuRuntime::importZoneConfigurationAtomic(
+    const irr_config_zone_t *zones, uint32_t count, uint64_t expected,
+    uint64_t &out_revision)
+{
+    return importZoneConfigurationAtomic(zones, count, expected, out_revision,
+                                         config_now_us_);
+}
+
+irr_config_status_t CcuRuntime::importZoneConfigurationAtomic(
+    const irr_config_zone_t *zones, uint32_t count, uint64_t expected,
+    uint64_t &out_revision, irr_time_us now_us)
+{
+    if (zones == nullptr && count != 0u) return IRR_CONFIG_INVALID;
+    if (!configurationReady()) return IRR_CONFIG_NOT_READY;
+    if (now_us < 0 || now_us == IRR_TIME_NEVER) return IRR_CONFIG_INVALID;
+    if (clean_frozen_ || wc_.active() || wc_.hasQueuedWork() ||
+        recoveryCommandsPending() ||
+        (operation_store_.journal.media != nullptr &&
+         (recoveryRequired() || operation_store_.run_state.rebind_pending)))
+        return IRR_CONFIG_BUSY;
+    if (config_service_.snapshot.revision >= UINT32_MAX) return IRR_CONFIG_BUSY;
+    if (expected != config_service_.snapshot.revision ||
+        expected != config_effective_revision_) return IRR_CONFIG_STALE;
+
+    /* Build the exact replacement generation the service will publish: one
+     * fixed candidate revision, monotonic high-water and normalized zones. */
+    irr_config_snapshot_t candidate{};
+    candidate.valid = true;
+    candidate.ready = true;
+    candidate.revision = expected + 1u;
+    candidate.highwater = config_service_.snapshot.highwater;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!irr_config_zone_normalize(&zones[i], &candidate.zones[i]))
+            return IRR_CONFIG_INVALID;
+        if (candidate.zones[i].id > candidate.highwater)
+            candidate.highwater = candidate.zones[i].id;
+    }
+    candidate.count = count;
+
+    irr_config_import_validation_t validation{};
+    irr_config_status_t status = irr_config_import_validate(&config_service_,
+        candidate.zones, count, expected, &validation);
+    if (status != IRR_CONFIG_OK) return status;
+    if (!validation.valid) return IRR_CONFIG_INVALID;
+
+    const bool bound = operation_store_.run_state.guard_version == 2u;
+    const auto disarm_scope = [this](const irr_config_zone_t &zone) {
+        cc_.disarm(zone.pc_serial);
+        if (zone.vc_serial != 0u) cc_.disarm(zone.vc_serial);
+    };
+    const auto stage_zone = [this, &candidate, now_us](uint64_t id) {
+        const irr_config_zone_t *zone = findConfigurationZone(candidate, id);
+        WateringEntry entry;
+        return zone != nullptr &&
+            projectConfiguration(*zone, candidate.revision, entry) &&
+            loop_.prepareConfiguration(id, &entry, now_us);
+    };
+    config_now_us_ = now_us;
+
+    /* Preflight every projection, loop transaction and affected scope before
+     * the durable write. Nothing here publishes or appends a config frame. */
+    for (uint32_t i = 0; i < validation.diff.removed_count; ++i) {
+        if (!loop_.prepareConfiguration(validation.diff.removed[i], nullptr, now_us)) {
+            loop_.discardPreparedConfiguration();
+            return IRR_CONFIG_BUSY;
+        }
+        loop_.discardPreparedConfiguration();
+    }
+    for (uint32_t i = 0; i < validation.diff.changed_count; ++i) {
+        if (!stage_zone(validation.diff.changed[i].id)) {
+            loop_.discardPreparedConfiguration();
+            return IRR_CONFIG_INVALID;
+        }
+        loop_.discardPreparedConfiguration();
+    }
+    for (uint32_t i = 0; i < validation.diff.added_count; ++i) {
+        if (!stage_zone(validation.diff.added[i])) {
+            loop_.discardPreparedConfiguration();
+            return IRR_CONFIG_INVALID;
+        }
+        loop_.discardPreparedConfiguration();
+    }
+
+    /* Disarm old and new PC/VC scopes without resetting retained policy. */
+    for (uint32_t i = 0; i < validation.diff.removed_count; ++i) {
+        const irr_config_zone_t *old = findConfigurationZone(
+            config_service_.snapshot, validation.diff.removed[i]);
+        if (old != nullptr) disarm_scope(*old);
+    }
+    for (uint32_t i = 0; i < validation.diff.changed_count; ++i) {
+        const uint64_t id = validation.diff.changed[i].id;
+        const irr_config_zone_t *old = findConfigurationZone(config_service_.snapshot, id);
+        const irr_config_zone_t *next = findConfigurationZone(candidate, id);
+        if (old != nullptr) disarm_scope(*old);
+        if (next != nullptr) disarm_scope(*next);
+    }
+    for (uint32_t i = 0; i < validation.diff.added_count; ++i) {
+        const irr_config_zone_t *next = findConfigurationZone(
+            candidate, validation.diff.added[i]);
+        if (next != nullptr) disarm_scope(*next);
+    }
+
+    /* One WAL rebind covers the whole candidate, never one per zone. */
+    if (bound) {
+        uint8_t policy[32], digest[32];
+        if (controlSuspended() || !loop_.flushCleanPolicy(now_us, policy) ||
+            !irr_config_checkpoint_digest(&candidate, clean_qualification_digest_, digest) ||
+            irr_operation_store_prepare_rebind(&operation_store_, candidate.revision, digest) !=
+                IRR_OPERATION_STORE_OK) {
+            loop_.discardPreparedConfiguration();
+            return IRR_CONFIG_BUSY;
+        }
+    }
+
+    uint64_t new_revision = 0;
+    status = irr_config_service_import_commit_prepared(&config_service_,
+        candidate.zones, count, expected, &new_revision);
+    if (status != IRR_CONFIG_OK) {
+        /* Existing reconciliation: discard staging and cancel a prepared
+         * rebind when the durable pre-import generation is still known. */
+        finishConfiguration(status);
+        return status;
+    }
+
+    /* The generation is durable. Audit the committed revision (or the empty-set
+     * reset) before local publication; an append failure fences authority and is
+     * reported honestly without rolling back the committed generation. */
+    if (operation_store_.journal.media != nullptr) {
+        const bool reset = count == 0u;
+        const char *event_code = reset ? "reset" : "import";
+        if (irr_operation_store_event_append_linked(&operation_store_,
+                reset ? IRR_OPERATION_EVENT_CONFIG_RESET
+                      : IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+                IRR_OPERATION_EVENT_SEVERITY_UNKNOWN,
+                IRR_OPERATION_FAULT_SOURCE_OWNER, 0u, event_code,
+                (uint8_t)strlen(event_code), new_revision, now_us, nullptr) !=
+            IRR_OPERATION_STORE_OK) {
+            config_effective_ = false;
+            loop_.configuration_authority_ready_ = false;
+            loop_.discardPreparedConfiguration();
+            for (uint32_t i = 0; i < config_service_.snapshot.count; ++i)
+                disarm_scope(config_service_.snapshot.zones[i]);
+            if (bound) freezeCleanRun();
+            return IRR_CONFIG_IO;
+        }
+    }
+
+    /* Publish the committed set in one owner step. apply cannot fail; a failed
+     * prepare freezes authority before any mixed set can admit work. */
+    bool published = true;
+    uint32_t index = 0;
+    for (; index < validation.diff.removed_count; ++index) {
+        if (!loop_.prepareConfiguration(validation.diff.removed[index], nullptr, now_us)) {
+            published = false;
+            break;
+        }
+        loop_.applyPreparedConfiguration();
+    }
+    if (published) for (index = 0; index < validation.diff.changed_count; ++index) {
+        if (!stage_zone(validation.diff.changed[index].id)) {
+            published = false;
+            break;
+        }
+        loop_.applyPreparedConfiguration();
+    }
+    if (published) for (index = 0; index < validation.diff.added_count; ++index) {
+        if (!stage_zone(validation.diff.added[index])) {
+            published = false;
+            break;
+        }
+        loop_.applyPreparedConfiguration();
+    }
+
+    config_effective_revision_ = new_revision;
+    for (size_t i = 0; i < loop_.count_; ++i)
+        loop_.entries_[i].config_revision = static_cast<uint32_t>(new_revision);
+
+    if (published && bound) {
+        uint8_t digest[32];
+        if (!cleanCheckpointDigest(digest) ||
+            irr_operation_store_resolve_rebind(&operation_store_, new_revision, digest) !=
+                IRR_OPERATION_STORE_OK)
+            published = false;
+    }
+
+    if (!published) {
+        config_effective_ = false;
+        loop_.configuration_authority_ready_ = false;
+        loop_.discardPreparedConfiguration();
+        for (uint32_t i = 0; i < config_service_.snapshot.count; ++i)
+            disarm_scope(config_service_.snapshot.zones[i]);
+        if (bound) freezeCleanRun();
+        return IRR_CONFIG_IO;
+    }
+    out_revision = new_revision;
+    return IRR_CONFIG_OK;
+}
+
+irr_config_status_t CcuRuntime::explainZoneConfiguration(uint64_t zone_id,
+    uint64_t expected, irr_time_us now_us, irr_ccu_config_explanation_t &out) const
+{
+    (void)now_us;
     if (zone_id == 0 || zone_id == UINT64_MAX) return IRR_CONFIG_INVALID;
     if (!configurationReady()) return IRR_CONFIG_NOT_READY;
     if (expected != config_effective_revision_) return IRR_CONFIG_STALE;
@@ -316,6 +541,20 @@ irr_config_status_t CcuRuntime::explainZoneConfiguration(uint64_t zone_id,
         result.effective_revision = config_effective_revision_; result.zone = zone;
         result.effective_dose_ul = entry.volume_ul;
         result.plant_multiplier = zone.basis == IRR_CONFIG_PER_PLANT ? zone.plant_count : 1u;
+        if (zone.policy == IRR_CONFIG_MOISTURE) {
+            for (size_t j = 0; j < loop_.count_; ++j) {
+                const auto &live = loop_.entries_[j];
+                if (live.zone_id != zone_id || live.config_revision != expected ||
+                    !live.moisture_enabled) continue;
+                const auto &m = loop_.states_[j].moisture;
+                if (m.cfg.campaign_max_elapsed_s != zone.moisture.campaign_max_elapsed_s) break;
+                if (m.cfg.campaign_max_elapsed_s == 0) { result.elapsed_status = 1; break; }
+                /* The existing API represents a civil-time difference, which
+                 * cannot truthfully represent the monotonic safety budget. */
+                result.elapsed_status = 0;
+                break;
+            }
+        }
         out = result;
         return IRR_CONFIG_OK;
     }
@@ -513,6 +752,78 @@ irr_operation_store_status_t CcuRuntime::operationHistory(uint16_t offset,
     return irr_operation_query_page(&operation_store_, offset, generation, &out);
 }
 
+irr_operation_store_status_t CcuRuntime::acknowledgeFault(uint8_t source,
+    uint32_t serial, const char *code, size_t code_len, irr_time_us now_us)
+{
+    if (code == NULL || code_len == 0u ||
+        code_len > IRR_OPERATION_STORE_FAULT_CODE_MAX)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    return irr_operation_store_fault_ack(&operation_store_, source, serial, code,
+        static_cast<uint8_t>(code_len), now_us);
+}
+
+irr_operation_store_status_t CcuRuntime::listFaultAcks(
+    irr_operation_fault_ack_t *out, size_t cap, size_t *out_count) const
+{
+    return irr_operation_store_fault_ack_list(&operation_store_, out, cap, out_count);
+}
+
+irr_operation_store_status_t CcuRuntime::pruneFaultAcks(
+    const irr_operation_fault_key_t *observed, size_t count)
+{
+    return irr_operation_store_fault_ack_prune(&operation_store_, observed, count);
+}
+
+irr_operation_store_status_t CcuRuntime::captureSoilCalibration(
+    uint32_t sensor_serial, uint16_t dry_permille, uint16_t wet_permille,
+    uint16_t gain_permille, int32_t offset_permille, irr_time_us now_us,
+    irr_operation_calibration_t &out, bool &unchanged)
+{
+    unchanged = false;
+    return irr_operation_store_capture_soil_calibration(&operation_store_,
+        sensor_serial, dry_permille, wet_permille, gain_permille,
+        offset_permille, now_us, &out, &unchanged);
+}
+
+irr_operation_store_status_t CcuRuntime::captureSoilCalibration(
+    uint32_t sensor_serial, uint16_t dry_permille, uint16_t wet_permille,
+    uint16_t gain_permille, int32_t offset_permille, irr_time_us now_us,
+    irr_operation_calibration_t &out)
+{
+    bool unchanged = false;
+    return captureSoilCalibration(sensor_serial, dry_permille, wet_permille,
+        gain_permille, offset_permille, now_us, out, unchanged);
+}
+
+irr_operation_store_status_t CcuRuntime::listSoilCalibrations(
+    irr_operation_calibration_t *out, size_t cap, size_t *out_count) const
+{
+    return irr_operation_store_soil_calibration_list(&operation_store_, out,
+        cap, out_count);
+}
+
+bool CcuRuntime::getSoilCalibration(uint32_t sensor_serial,
+    irr_operation_calibration_t &out) const
+{
+    return irr_operation_store_soil_calibration_get(&operation_store_,
+        sensor_serial, &out);
+}
+
+irr_operation_store_status_t CcuRuntime::listFaultEvents(bool have_cursor,
+    uint64_t cursor, size_t limit, irr_operation_store_event_t *out, size_t cap,
+    size_t *out_count, uint64_t *out_next_cursor, size_t *out_retained,
+    bool *out_truncated) const
+{
+    return irr_operation_store_event_list(&operation_store_, have_cursor, cursor,
+        limit, out, cap, out_count, out_next_cursor, out_retained, out_truncated);
+}
+
+irr_operation_store_status_t CcuRuntime::emitFaultEvents(
+    const irr_operation_fault_key_t *observed, size_t count)
+{
+    return irr_operation_store_fault_events(&operation_store_, observed, count);
+}
+
 irr_operation_store_status_t CcuRuntime::startClientOperation(irr_zone_id_t zone_id,
     uint64_t expected_revision, const irr_operation_key_t &key,
     irr_time_us now_us, irr_operation_view_t &out, bool &duplicate)
@@ -539,8 +850,25 @@ irr_operation_store_status_t CcuRuntime::startClientOperation(irr_zone_id_t zone
     const WateringEntry *entry = nullptr;
     for (size_t i = 0; i < loop_.entryCount(); ++i)
         if (loop_.entry(i).zone_id == zone_id) entry = &loop_.entry(i);
-    if (entry == nullptr || entry->volume_ul == 0u || entry->deadline_us <= 0 ||
-        entry->volume_ul > entry->volume_limit_ul || now_us < 0 || now_us == IRR_TIME_NEVER)
+    if (entry == nullptr || now_us < 0 || now_us == IRR_TIME_NEVER)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    /* A client Start uses the manual policy, independent of the automatic
+     * trigger policy. An absent or overflowed manual policy blocks Start. */
+    const irr_config_zone_t *configured = nullptr;
+    for (uint32_t i = 0; i < config_service_.snapshot.count; ++i)
+        if (config_service_.snapshot.zones[i].id == zone_id) configured = &config_service_.snapshot.zones[i];
+    if (configured == nullptr || configured->enabled == 0u ||
+        (line_store_attached_ &&
+         !irr_line_store_enabled_serial(&line_store_, configured->pc_serial, configured->outlet)) ||
+        configured->manual_dose_ul == 0u ||
+        configured->manual_max_runtime_us <= 0 || configured->manual_max_runtime_us >= IRR_TIME_NEVER)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    const uint64_t manual_multiplier = configured->manual_basis == IRR_CONFIG_PER_PLANT
+        ? configured->plant_count : 1u;
+    if (manual_multiplier == 0u || configured->manual_dose_ul > (UINT64_MAX - 1u) / manual_multiplier)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    const uint64_t manual_volume = configured->manual_dose_ul * manual_multiplier;
+    if (manual_volume == 0u || manual_volume > configured->volume_limit_ul)
         return IRR_OPERATION_STORE_ERR_ARGUMENT;
     const auto *pc = cc_.find(entry->pc_serial);
     const auto *vc = entry->vc_serial == 0u ? nullptr : cc_.find(entry->vc_serial);
@@ -557,13 +885,21 @@ irr_operation_store_status_t CcuRuntime::startClientOperation(irr_zone_id_t zone
     request.vc_serial = entry->vc_serial;
     request.pc_serial = entry->pc_serial;
     request.valve_index = entry->valve_index;
-    request.volume_ul = entry->volume_ul;
-    request.deadline = irr_time_add_us(now_us, entry->deadline_us);
-    request.pc_permit_us = entry->permit_us;
+    request.volume_ul = manual_volume;
+    request.deadline = irr_time_add_us(now_us, configured->manual_max_runtime_us);
+    request.pc_permit_us = configured->manual_max_runtime_us;
     request.permit_until_deadline = true;
     request.expected_config_revision = static_cast<uint32_t>(expected_revision);
     request.client_key = key;
     request.derived_window = true;
+    int64_t civil_epoch_s = WateringLoop::kCivilEpochUnavailable;
+    if (!(clock_store_attached_ && !clock_store_.ready)) {
+        irr_calendar_t local;
+        if (irr_clock_local_now(&clock_, now_us, &local))
+            civil_epoch_s = irr_calendar_to_epoch(&local);
+    }
+    loop_.admission_civil_epoch_s_ = civil_epoch_s;
+    loop_.admission_civil_valid_ = civil_epoch_s >= 0;
     irr_operation_id_t id = IRR_OPERATION_ID_NONE;
     if (!wc_.enqueue(request, now_us, &id))
         return operation_store_.status != IRR_OPERATION_STORE_OK
@@ -580,6 +916,12 @@ irr_operation_store_status_t CcuRuntime::startClientOperation(irr_zone_id_t zone
 CcuRuntime::CcuRuntime()
     : sup_(cc_), wc_(cc_, sup_), loop_(cc_, sup_, wc_)
 {
+    loop_.line_enabled_ctx_ = this;
+    loop_.line_enabled_ = [](void *ctx, uint32_t pc_serial, uint8_t line) {
+        const auto &owner = *static_cast<const CcuRuntime *>(ctx);
+        return !owner.line_store_attached_ || irr_line_store_enabled_serial(&owner.line_store_,
+            pc_serial, line);
+    };
     irr_clock_init(&clock_);
     /* No medium is attached at construction: admission and irreversible
      * dispatch remain disabled until configureOperationStore() recovers one. */
@@ -704,7 +1046,9 @@ bool CcuRuntime::configureOperationStore(irr_media_t *media, uint32_t base_off,
             config_service_.journal.base_off, config_service_.journal.region_size) ||
         (clock_store_attached_ && regionsOverlap(media, base_off, region_size,
             clock_store_.journal.media, clock_store_.journal.base_off,
-            clock_store_.journal.region_size))) {
+            clock_store_.journal.region_size)) ||
+        regionsOverlap(media, base_off, region_size, line_store_.journal.media,
+            line_store_.journal.base_off, line_store_.journal.region_size)) {
         run_revoked_ = true;
         irr_operation_store_suspend_run(&operation_store_);
         return false;
@@ -1318,10 +1662,63 @@ bool CcuRuntime::configureClockStore(irr_media_t *media, uint32_t base_off,
     if (regionsOverlap(media, base_off, region_size, operation_store_.journal.media,
             operation_store_.journal.base_off, operation_store_.journal.region_size) ||
         regionsOverlap(media, base_off, region_size, config_service_.journal.media,
-            config_service_.journal.base_off, config_service_.journal.region_size))
+            config_service_.journal.base_off, config_service_.journal.region_size) ||
+        regionsOverlap(media, base_off, region_size, line_store_.journal.media,
+            line_store_.journal.base_off, line_store_.journal.region_size))
         return false;
     bool has_checkpoint = false;
     return irr_clock_store_recover(&clock_store_, &clock_, &has_checkpoint);
+}
+
+bool CcuRuntime::configureLineStore(irr_media_t *media, uint32_t base_off, uint32_t region_size)
+{
+    if (line_store_attached_) return false;
+    /* Attachment is sticky and gates future admission, not dispatch. Refuse a
+     * late attach while admitted work exists so queued starts cannot bypass a
+     * recovered OFF checkpoint. */
+    if (wc_.active() || wc_.hasQueuedWork() || recoveryCommandsPending()) return false;
+    if (regionsOverlap(media, base_off, region_size, operation_store_.journal.media,
+            operation_store_.journal.base_off, operation_store_.journal.region_size) ||
+        regionsOverlap(media, base_off, region_size, config_service_.journal.media,
+            config_service_.journal.base_off, config_service_.journal.region_size) ||
+        (clock_store_attached_ && regionsOverlap(media, base_off, region_size,
+            clock_store_.journal.media, clock_store_.journal.base_off,
+            clock_store_.journal.region_size)))
+        return false;
+    line_store_attached_ = true;
+    irr_line_store_init(&line_store_, media, base_off, region_size);
+    return irr_line_store_recover(&line_store_);
+}
+
+bool CcuRuntime::disableLine(uint32_t pc_serial, uint8_t line, irr_time_us now_us)
+{
+    if (!line_store_attached_ || line >= IRR_LINE_STORE_MAX_LINES ||
+        now_us < 0 || now_us == IRR_TIME_NEVER) return false;
+    const DeviceRecord *pc = cc_.find(pc_serial);
+    if (pc == nullptr || pc->role != DeviceRole::Pc) return false;
+    const bool persisted = irr_line_store_disable_serial(&line_store_, pc_serial, line);
+    /* A prior or current persistence failure fences admission but must not suppress
+     * stop/cancel requests for already admitted work on the affected line. */
+    if (wc_.active() && wc_.phase() != DeliveryPhase::Done &&
+        wc_.current().pc_serial == pc_serial && wc_.current().valve_index == line &&
+        !wc_.stopOperation(wc_.current().operation_id, now_us)) return false;
+    /* Cancellation compacts the queue; reverse traversal cannot skip neighbors.
+     * A failed commit may fence/drop the queue, so stop immediately on failure. */
+    for (size_t q = wc_.pendingCount(); q > 0; --q) {
+        const DeliveryRequest *waiting = wc_.waitingAt(q - 1);
+        if (waiting != nullptr && waiting->pc_serial == pc_serial &&
+            waiting->valve_index == line &&
+            !wc_.cancelQueuedOperation(waiting->operation_id, now_us)) return false;
+    }
+    return persisted;
+}
+
+bool CcuRuntime::enableLine(uint32_t pc_serial, uint8_t line)
+{
+    if (!line_store_attached_ || !line_store_.ready) return false;
+    const DeviceRecord *pc = cc_.find(pc_serial);
+    if (pc == nullptr || pc->retired || pc->role != DeviceRole::Pc) return false;
+    return irr_line_store_enable_serial(&line_store_, pc_serial, line);
 }
 
 /**
@@ -1430,7 +1827,10 @@ bool CcuRuntime::readinessSnapshot(irr_time_us now, uint64_t zone_id,
         const WateringEntry *entry = nullptr;
         for (size_t i = 0; i < loop_.entryCount(); ++i)
             if (loop_.entry(i).zone_id == zone_id) entry = &loop_.entry(i);
-        z.enabled = configured != nullptr && configured->policy != IRR_CONFIG_OFF;
+        z.enabled = configured != nullptr && configured->policy != IRR_CONFIG_OFF &&
+            configured->enabled != 0u &&
+            (!line_store_attached_ ||
+             irr_line_store_enabled_serial(&line_store_, configured->pc_serial, configured->outlet));
         z.configured = s.configuration_ready && entry != nullptr &&
             entry->config_revision == config_effective_revision_ && entry->volume_ul != 0u &&
             entry->deadline_us > 0 && entry->volume_ul <= entry->volume_limit_ul;
@@ -1582,14 +1982,15 @@ WcCommand CcuRuntime::step(irr_time_us now_us,
         wc_.stopForSafety(now_us); /* queued admissions also need cancellation */
         return wc_.step(now_us, fb);
     }
-    irr_calendar_t local;
-    if ((clock_store_attached_ && !clock_store_.ready) ||
-        !irr_clock_local_now(&clock_, now_us, &local)) {
-        /* No invented epoch: manual operations and active safety work retain
-         * their monotonic deadlines, but no calendar policy is evaluated. */
-        return wc_.step(now_us, fb);
+    int64_t epoch_s = WateringLoop::kCivilEpochUnavailable;
+    if (!(clock_store_attached_ && !clock_store_.ready)) {
+        irr_calendar_t local;
+        if (irr_clock_local_now(&clock_, now_us, &local))
+            epoch_s = irr_calendar_to_epoch(&local);
     }
-    int64_t epoch_s = irr_calendar_to_epoch(&local);
+    /* The explicit unavailable marker is forwarded, never a monotonic or
+     * boot-uptime substitute. The loop still permits zones without an elapsed
+     * cap; schedule windows remain closed and cap-enabled campaigns do not dose. */
     return loop_.step(now_us, epoch_s, fb, moisture_fn, moisture_ctx);
 }
 

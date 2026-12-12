@@ -41,6 +41,29 @@ static std::string topology_request(const char *method, const char *path,
     return result;
 }
 
+/** @brief Extract the 16-character lowercase hex topology revision, if present. */
+static bool topology_revision(const std::string &response, std::string *out)
+{
+    const char *key = "\"revision\":\"";
+    size_t at = response.find(key);
+    if (at == std::string::npos) {
+        return false;
+    }
+    at += std::strlen(key);
+    size_t end = response.find('"', at);
+    if (end == std::string::npos || end - at != 16) {
+        return false;
+    }
+    for (size_t i = at; i < end; ++i) {
+        char c = response[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    *out = response.substr(at, end - at);
+    return true;
+}
+
 static void test_history_excludes_vc_model_pressure_but_retains_pc_pressure(void)
 {
     /* A missing fixture selects the deterministic built-in topology. */
@@ -74,9 +97,23 @@ static void test_history_excludes_vc_model_pressure_but_retains_pc_pressure(void
     TEST_ASSERT_EQUAL_UINT32(2, history.count);
 }
 
+static void test_topology_revision_tracks_content(void)
+{
+    irr_sim_api_set_fixture_path("/tmp/kilo/wui31-no-fixture.json");
+    irr_sim_api_init();
+    std::string before, after;
+    TEST_ASSERT_TRUE(topology_revision(topology_request("GET", "/api/v1/topology"), &before));
+    TEST_ASSERT_TRUE(topology_revision(topology_request("GET", "/api/v1/topology"), &after));
+    TEST_ASSERT_EQUAL_STRING(before.c_str(), after.c_str());
+    topology_request("POST", "/api/v1/topology/wc", "{\"tank_water_ml\":4242}");
+    TEST_ASSERT_TRUE(topology_revision(topology_request("GET", "/api/v1/topology"), &after));
+    TEST_ASSERT_TRUE(before != after);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_history_excludes_vc_model_pressure_but_retains_pc_pressure);
+    RUN_TEST(test_topology_revision_tracks_content);
     return UNITY_END();
 }

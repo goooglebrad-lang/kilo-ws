@@ -65,7 +65,7 @@ add_test(NAME test_scenario_jobs_http
 set_tests_properties(test_scenario_jobs_http PROPERTIES LABELS "integration" TIMEOUT 45)
 find_program(IRR_NODE_EXECUTABLE node)
 if(IRR_NODE_EXECUTABLE)
-    foreach(ui_suite IN ITEMS updates system_checks safety_controls evidence history.telemetry)
+    foreach(ui_suite IN ITEMS updates system_checks safety_controls evidence history.telemetry i18n dashboard logs assets)
         string(REPLACE "." "_" ui_test_name "${ui_suite}")
         add_test(NAME test_browser_${ui_test_name}
             COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/${ui_suite}.node.cjs")
@@ -100,7 +100,19 @@ if(IRR_NODE_EXECUTABLE)
     add_test(NAME test_browser_network
         COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/webui/tests/network.node.cjs")
     set_tests_properties(test_browser_network PROPERTIES LABELS "integration" TIMEOUT 45)
+    add_test(NAME test_simui_authority
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/testui/tests/authority.node.cjs")
+    set_tests_properties(test_simui_authority PROPERTIES LABELS "integration" TIMEOUT 30)
+    add_test(NAME test_simui_mutation_lifecycle
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/testui/tests/mutation_lifecycle.node.cjs")
+    set_tests_properties(test_simui_mutation_lifecycle PROPERTIES LABELS "integration" TIMEOUT 30)
+    add_test(NAME test_simui_fencing_provenance
+        COMMAND "${IRR_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/testui/tests/fencing_provenance.node.cjs")
+    set_tests_properties(test_simui_fencing_provenance PROPERTIES LABELS "integration" TIMEOUT 30)
 endif()
+add_test(NAME test_asset_packaging
+    COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s "${CMAKE_SOURCE_DIR}/tools" -p test_minify.py)
+set_tests_properties(test_asset_packaging PROPERTIES LABELS "integration" TIMEOUT 30)
 
 # A C unit test executable links the shared C library and Unity only; it never
 # pulls in C++ or host harness code.
@@ -246,11 +258,13 @@ irr_set_project_warnings(test_scheduler_budget)
 add_test(NAME test_scheduler_budget COMMAND test_scheduler_budget)
 set_tests_properties(test_scheduler_budget PROPERTIES LABELS "unit")
 irr_add_unit_test(test_moisture unit/test_moisture.c)
+irr_add_unit_test(test_elapsed_soak unit/test_elapsed_soak.c)
 irr_add_unit_test(test_operation unit/test_operation.c)
 irr_add_unit_test(test_budget unit/test_budget.c)
 irr_add_unit_test(test_operation_compact unit/test_operation_compact.c)
 irr_add_unit_test(test_clock_authority unit/test_clock_authority.c)
 irr_add_unit_test(test_clock_store unit/test_clock_store.c)
+irr_add_unit_test(test_line_store unit/test_line_store.c)
 irr_add_unit_test(test_journal unit/test_journal.c)
 irr_add_unit_test(test_operation_store unit/test_operation_store.c)
 irr_add_unit_test(test_operation_query unit/test_operation_query.c)
@@ -373,6 +387,8 @@ function(irr_add_wc_api_integration_test name source)
 endfunction()
 
 irr_add_wc_api_integration_test(test_wc_api integration/test_wc_api.c)
+# A ctest -R test_wc_api selection also matches test_wc_api_json.
+add_dependencies(test_wc_api test_wc_api_json)
 
 # WebUI asset pipeline acceptance: the minified dist tree (with .gz siblings) is
 # served by the same host static-file helper as sim_wc_server.

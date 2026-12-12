@@ -52,13 +52,22 @@ static bool program_equal(const irr_standalone_program_t *a,
     for (uint8_t i = 0; i < a->count; i++) {
         const irr_recurrence_t *ra = &a->entry[i].schedule;
         const irr_recurrence_t *rb = &b->entry[i].schedule;
+        /* Legacy zero means one start, as in the scheduler. */
+        const uint8_t starts_a = ra->start_count ? ra->start_count : 1;
+        const uint8_t starts_b = rb->start_count ? rb->start_count : 1;
         if (ra->kind != rb->kind || ra->weekday_mask != rb->weekday_mask ||
             ra->n_days != rb->n_days ||
             ra->day_of_month != rb->day_of_month ||
             ra->anchor_epoch != rb->anchor_epoch ||
             ra->hour != rb->hour || ra->minute != rb->minute ||
-            ra->window_minutes != rb->window_minutes) {
+            ra->window_minutes != rb->window_minutes || starts_a != starts_b) {
             return false;
+        }
+        for (uint8_t start = 1; start < starts_a; start++) {
+            if (ra->extra_hour[start - 1] != rb->extra_hour[start - 1] ||
+                ra->extra_minute[start - 1] != rb->extra_minute[start - 1]) {
+                return false;
+            }
         }
         if (a->entry[i].dose_ul != b->entry[i].dose_ul) {
             return false;

@@ -108,9 +108,9 @@ static void test_full_journal_rejects(void)
                               IRR_JOURNAL_MAX_PAYLOAD) != 0u) {
         n++;
     }
-    /* 512-byte region holds 3 x 143-byte records. */
-    TEST_ASSERT_EQUAL_UINT32(3u, n);
-    TEST_ASSERT_EQUAL_UINT32(3u, j.count);
+    /* 512-byte region holds 2 x 175-byte records (160 payload + framing). */
+    TEST_ASSERT_EQUAL_UINT32(2u, n);
+    TEST_ASSERT_EQUAL_UINT32(2u, j.count);
 }
 
 static void test_oversized_payload_rejected(void)

@@ -10,6 +10,8 @@ const updateRoles = {
 /* Fixed backend contracts, not negotiated capabilities: wc_api.h and http.h. */
 const updateStageLimit = 256;
 const updateChunkLimit = 4096;
+const updateFormat = (key, values) => t(key).replace(/\{(\w+)\}/g,
+  (_, name) => String(values[name] ?? ""));
 let updateView = null;
 let updateState = {
   role: "wc",
@@ -39,21 +41,17 @@ function renderUpdates(el) {
 
   /* Role picker. */
   const notice = document.createElement("p");
-  notice.textContent = "WC-CCU host recovery model only (256-byte staging limit). "
-    + "PC, VC and WC-PSU updates and individual device selection are unsupported. "
-    + "Owner mode rejects updates. Limits are fixed, not negotiated. CRC-32 checks integrity, not authenticity. "
-    + "Running firmware version, boot success and rollback are not observable through this API.";
+  notice.textContent = t("updates_notice");
   card.appendChild(notice);
   const roleRow = document.createElement("label");
   roleRow.className = "field";
   const roleLabel = document.createElement("span");
   roleLabel.textContent = t("updates_role");
   const roleSel = document.createElement("select");
-  for (const [key, label] of [["wc", "WC-CCU (connected API host model)"],
-    ["pc", "PC (unsupported)"], ["vc", "VC (unsupported)"], ["psu", "WC-PSU (unsupported)"]]) {
+  for (const key of ["wc", "pc", "vc", "psu"]) {
     const opt = document.createElement("option");
     opt.value = key;
-    opt.textContent = label;
+    opt.textContent = t("updates_role_" + key);
     opt.disabled = key !== "wc";
     roleSel.appendChild(opt);
   }
@@ -131,7 +129,7 @@ function renderUpdates(el) {
   });
   reviewRow.appendChild(review);
   const reviewText = document.createElement("span");
-  reviewText.textContent = "I reviewed this target, file and declared version for upload to the host model.";
+  reviewText.textContent = t("updates_review_ack");
   reviewRow.appendChild(reviewText);
   card.appendChild(reviewRow);
   const activationRow = document.createElement("label");
@@ -143,7 +141,7 @@ function renderUpdates(el) {
   });
   activationRow.appendChild(activationReview);
   const activationText = document.createElement("span");
-  activationText.textContent = "I reviewed the staged image below and request host-model activation, not proof of running firmware.";
+  activationText.textContent = t("updates_activation_ack");
   activationRow.appendChild(activationText);
   card.appendChild(activationRow);
 
@@ -162,9 +160,7 @@ function renderUpdates(el) {
   cancelBtn.textContent = t("diagnostics_cancel");
   cancelBtn.disabled = true;
   const cancellation = document.createElement("p");
-  cancellation.textContent = "Cancellation is unsupported: the API cannot discard staged bytes. "
-    + "Leaving or reloading this page does not cancel a transfer or clear backend state. "
-    + "Interrupted or uncertain transfers require backend recovery; this page does not resume or retry them.";
+  cancellation.textContent = t("updates_cancellation");
   card.appendChild(cancellation);
   actions.appendChild(uploadBtn);
   actions.appendChild(activateBtn);
@@ -181,13 +177,13 @@ function renderUpdates(el) {
 }
 
 function updateInputError() {
-  if (!Object.hasOwn(updateRoles, updateState.role)) return "Unknown update role.";
-  if (updateState.role !== "wc") return "Unsupported target: only the connected WC-CCU host model is exposed.";
+  if (!Object.hasOwn(updateRoles, updateState.role)) return t("updates_error_role_unknown");
+  if (updateState.role !== "wc") return t("updates_error_target_unsupported");
   if (!Number.isInteger(updateState.version) || updateState.version < 1 || updateState.version > 0xFFFFFFFF)
-    return "Version must be an integer from 1 to 4294967295.";
+    return t("updates_error_version");
   if (!updateState.file) return t("updates_no_file");
   if (!Number.isInteger(updateState.file.size) || updateState.file.size < 1 || updateState.file.size > updateStageLimit)
-    return "Image must contain 1 to 256 bytes for this host-model staging region.";
+    return t("updates_error_image_size");
   return "";
 }
 
@@ -203,29 +199,31 @@ function syncUpdateView() {
   v.activateBtn.disabled = s.phase !== "staged" || !s.activationReviewed;
   v.fill.style.width = (s.length ? Math.round(s.received / s.length * 100) : 0) + "%";
   v.statusLine.textContent = s.message;
-  v.summary.textContent = "Target: " + s.role + " (role " + updateRoles[s.role] + "); file: "
-    + (s.file ? s.file.name + "; bytes: " + s.file.size : "none") + "; declared version: " + s.version
-    + (s.hash === undefined ? "" : "; CRC-32: " + s.hash)
-    + "; phase: " + s.phase + ". " + (s.phase === "idle" ? updateInputError() : "");
+  v.summary.textContent = updateFormat("updates_summary", {
+    role: s.role, code: updateRoles[s.role],
+    file: s.file ? s.file.name + "; bytes: " + s.file.size : t("updates_none"),
+    version: s.version, hash: s.hash === undefined ? "" : "; CRC-32: " + s.hash,
+    phase: s.phase, error: s.phase === "idle" ? updateInputError() : "",
+  });
 }
 
 async function runUpload() {
   if (updateState.phase !== "idle") return;
   const error = updateInputError();
   if (error || !updateState.reviewed) {
-    updateState.message = error || "Review the target, file and version before upload.";
+    updateState.message = error || t("updates_review_required");
     syncUpdateView();
     return;
   }
   updateState.phase = "reading";
   updateState.received = 0;
   updateState.length = updateState.file.size;
-  updateState.message = "Reading reviewed image.";
+  updateState.message = t("updates_reading");
   syncUpdateView();
   let dispatched = false;
   try {
     const bytes = new Uint8Array(await updateState.file.arrayBuffer());
-    if (bytes.length !== updateState.length) throw new Error("Image length changed while reading.");
+    if (bytes.length !== updateState.length) throw new Error(t("updates_image_changed"));
     const hash = crc32(bytes);
     updateState.hash = hash;
     updateState.phase = "uploading";
@@ -238,27 +236,26 @@ async function runUpload() {
       length: bytes.length,
       hash: hash,
     });
-    if (!begin || begin.status !== "staging") throw new Error("Unexpected begin acknowledgement.");
+    if (!begin || begin.status !== "staging") throw new Error(t("updates_begin_unexpected"));
 
     const CHUNK = Math.min(updateChunkLimit, updateStageLimit);
     for (let off = 0; off < bytes.length; off += CHUNK) {
       const slice = bytes.subarray(off, Math.min(off + CHUNK, bytes.length));
       const ack = await postRaw("/updates/chunk", slice);
       const expected = off + slice.length;
-      if (!ack || ack.received !== expected) throw new Error("Unexpected received-byte acknowledgement; transfer state is uncertain.");
+      if (!ack || ack.received !== expected) throw new Error(t("updates_received_unexpected"));
       updateState.received = expected;
       updateState.message = t("updates_progress") + ": "
         + updateState.received + "/" + bytes.length + " B";
       syncUpdateView();
     }
     updateState.phase = "staged";
-    updateState.message = "Staging acknowledged. CRC verification occurs only on activation; running firmware version is unknown.";
+    updateState.message = t("updates_staging_acknowledged");
   } catch (e) {
     updateState.phase = dispatched ? "uncertain" : "idle";
     updateState.reviewed = false;
     updateState.message = e.message + (dispatched
-      ? " Backend state may have changed. No automatic retry, cancellation or activation is available; backend recovery is required."
-      : " No update request was sent.");
+      ? " " + t("updates_dispatch_changed") : " " + t("updates_not_sent"));
   }
   syncUpdateView();
 }
@@ -267,23 +264,23 @@ async function runActivate() {
   if (updateState.phase !== "staged" || !updateState.activationReviewed) return;
   updateState.phase = "activating";
   updateState.activationReviewed = false;
-  updateState.message = "Activation requested; awaiting host-model acknowledgement.";
+  updateState.message = t("updates_activation_requested");
   syncUpdateView();
   try {
     const r = await postJson("/updates/activate", {});
-    if (!r || r.status !== "active") throw new Error("Unexpected activation acknowledgement.");
+    if (!r || r.status !== "active") throw new Error(t("updates_activation_unexpected"));
     updateState.phase = "acknowledged";
-    updateState.message = "Host-model activation acknowledged. Running firmware version and boot success remain unobserved.";
+    updateState.message = t("updates_activation_acknowledged");
   } catch (e) {
     updateState.phase = "uncertain";
-    updateState.message = e.message + " Activation outcome is unconfirmed; do not retry automatically. Backend recovery is required.";
+    updateState.message = e.message + " " + t("updates_activation_unknown");
   }
   syncUpdateView();
 }
 
 /* POST raw bytes (non-JSON body). */
 async function postRaw(path, bytes) {
-  if (!bytes.length || bytes.length > updateChunkLimit) throw new Error("Invalid update chunk size.");
+  if (!bytes.length || bytes.length > updateChunkLimit) throw new Error(t("updates_chunk_invalid"));
   const r = await fetch(API + path, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },

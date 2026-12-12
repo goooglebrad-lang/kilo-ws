@@ -76,6 +76,7 @@ static irr_config_zone_t zone()
     irr_config_zone_t z{};
     z.pc_serial = 100; z.vc_serial = 1; z.soil_serial = 1;
     z.plant_count = 1; z.network = IRR_NETWORK_TRUNK; z.policy = IRR_CONFIG_OFF;
+    z.enabled = 1;
     return z;
 }
 static void boot_evidence(CcuRuntime &runtime)
@@ -545,7 +546,7 @@ static void assert_configured_dose_budget_boundary()
     TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(z, 1, id, revision, 0));
     TEST_ASSERT_EQUAL_UINT64(2, revision);
     irr_ccu_config_explanation_t explanation{};
-    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.explainZoneConfiguration(id, revision, explanation));
+    TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.explainZoneConfiguration(id, revision, 0, explanation));
     TEST_ASSERT_EQUAL_UINT64(validation.effective_dose_ul, explanation.effective_dose_ul);
     irr_operation_view_t absent{};
     TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_NOT_FOUND, owner.lookupOperation(123, absent));
@@ -591,6 +592,7 @@ static void test_owner_queue_pure_expired_snapshot_and_atomic_cancel()
     open(owner); boot_evidence(runtime);
     auto z = zone(); z.dose_ul = 5000; z.volume_limit_ul = 100000;
     z.max_runtime_us = 30000000;
+    z.manual_dose_ul = 5000; z.manual_basis = IRR_CONFIG_PER_ZONE; z.manual_max_runtime_us = 30000000;
     z.policy = IRR_CONFIG_SCHEDULE; z.recurrence.kind = IRR_RECUR_DAILY;
     z.recurrence.window_minutes = 1;
     uint64_t id = 0, revision = 0;

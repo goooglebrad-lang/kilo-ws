@@ -38,6 +38,7 @@
 #include "shared/comm/json.h"
 #include "shared/control/maintenance.h"
 #include "shared/control/provisioning.h"
+#include "shared/control/scheduler.h"
 #include "shared/data/config_store.h"
 #include "shared/data/history.h"
 #include "shared/data/query.h"
@@ -319,14 +320,19 @@ static bool wc_read_topology(irr_wc_topology_t *out)
 
 /* D11: append an EVENT history entry for each fault that became active since
  * the previous observation (pull-based fault -> event-log emission). The value
- * encodes the fault kind (1xx WC, 2xx PC, 3xx VC); the timestamp is the device
- * uptime so range queries see a valid epoch. */
+ * encodes the fault kind (1xx WC, 2xx PC, 3xx VC). Only a valid controller
+ * clock snapshot supplies UTC; uptime is never a civil timestamp. */
 /** @brief Append an EVENT history entry for a newly active fault code. */
 static void wc_append_fault_event(int32_t code)
 {
-    history_append(IRR_HISTORY_CH_EVENT,
-                   IRR_HISTORY_FLAG_TIME_VALID | IRR_HISTORY_FLAG_SAMPLE_VALID,
-                   g_wc.model.uptime_s, code);
+    irr_clock_snapshot_t clock;
+    uint8_t flags = IRR_HISTORY_FLAG_SAMPLE_VALID;
+    int64_t ts_epoch = 0;
+    if (irr_wc_api_read_clock(&clock) && clock.valid) {
+        ts_epoch = irr_calendar_to_epoch(&clock.utc);
+        flags |= IRR_HISTORY_FLAG_TIME_VALID;
+    }
+    history_append(IRR_HISTORY_CH_EVENT, flags, ts_epoch, code);
 }
 
 /** @brief Emit events for faults that became active since the previous snapshot. */
@@ -1499,6 +1505,13 @@ static void internal_error(irr_http_response_t *resp)
                           strlen("{\"error\":\"internal\"}"));
 }
 
+/** @brief Respond 503 when the durable store is unattached, unready or busy. */
+static void service_unavailable(irr_http_response_t *resp)
+{
+    irr_http_respond_json(resp, 503, "{\"error\":\"service_unavailable\"}",
+                          strlen("{\"error\":\"service_unavailable\"}"));
+}
+
 /* Emit an int reading, or null when the host cannot report it. */
 /** @brief Emit an int reading or null when invalid. */
 static void w_int_or_null(irr_json_writer_t *w, int32_t value, bool valid)
@@ -1555,6 +1568,255 @@ static bool query_int(const irr_http_request_t *req, const char *key, int64_t *o
     return false;
 }
 
+/* Parse an exact unsigned decimal (digits only), rejecting signs, whitespace,
+ * an empty value and uint64 overflow. */
+/** @brief Parse an exact non-negative decimal parameter value. */
+static bool query_decimal_u64(const char *s, size_t len, uint64_t *out)
+{
+    if (s == NULL || len == 0u) {
+        return false;
+    }
+    uint64_t value = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+        uint64_t digit = (uint64_t)(s[i] - '0');
+        if (value > (UINT64_MAX - digit) / 10u) {
+            return false;
+        }
+        value = value * 10u + digit;
+    }
+    *out = value;
+    return true;
+}
+
+/* Multi-series is bounded to four device/sensor pairs and reuses the scalar
+ * page cap so every series shares one aligned, bounded bucket window. */
+/** @brief Maximum device/sensor pairs in one multi-series query. */
+#define WC_TELEMETRY_SERIES_MAX 4u
+/** @brief Multi-series first-page bucket limit per series. */
+#define WC_TELEMETRY_SERIES_BUCKETS 16u
+
+/** @brief Telemetry query parameter validation outcome. */
+typedef enum {
+    WC_TELEMETRY_PARAMS_OK = 0,
+    WC_TELEMETRY_PARAMS_UNKNOWN,
+    WC_TELEMETRY_PARAMS_DUPLICATE,
+    WC_TELEMETRY_PARAMS_BAD_OFFSET,
+} wc_telemetry_params_t;
+
+/* Strictly validate GET /history/telemetry parameters: only the documented
+ * names are accepted, each may appear at most once, and bucket_offset must be
+ * an exact non-negative decimal that fits in uint64. */
+/** @brief Validate telemetry query names, duplicates and continuation offset. */
+static wc_telemetry_params_t query_telemetry_params(
+    const irr_http_request_t *req, bool *have_offset, uint64_t *offset)
+{
+    static const char *const allowed[] = {
+        "start", "end", "bucket", "range", "device", "sensor", "bucket_offset",
+    };
+    enum { WC_TELEMETRY_PARAM_COUNT =
+               sizeof(allowed) / sizeof(allowed[0]) };
+    enum { WC_TELEMETRY_OFFSET_INDEX = 6 };
+    bool seen[WC_TELEMETRY_PARAM_COUNT] = {false};
+    *have_offset = false;
+    *offset = 0u;
+
+    const char *q = req->query;
+    while (q != NULL && *q != '\0') {
+        const char *amp = strchr(q, '&');
+        size_t seg_len = amp != NULL ? (size_t)(amp - q) : strlen(q);
+        if (seg_len > 0u) {
+            const char *eq = memchr(q, '=', seg_len);
+            size_t key_len = eq != NULL ? (size_t)(eq - q) : seg_len;
+            size_t idx = WC_TELEMETRY_PARAM_COUNT;
+            for (size_t i = 0; i < WC_TELEMETRY_PARAM_COUNT; i++) {
+                if (strlen(allowed[i]) == key_len &&
+                    memcmp(allowed[i], q, key_len) == 0) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx == WC_TELEMETRY_PARAM_COUNT) {
+                return WC_TELEMETRY_PARAMS_UNKNOWN;
+            }
+            if (seen[idx]) {
+                return WC_TELEMETRY_PARAMS_DUPLICATE;
+            }
+            seen[idx] = true;
+            if (idx == WC_TELEMETRY_OFFSET_INDEX) {
+                size_t value_len = eq != NULL ? seg_len - key_len - 1u : 0u;
+                const char *value = eq != NULL ? eq + 1 : "";
+                if (!query_decimal_u64(value, value_len, offset)) {
+                    return WC_TELEMETRY_PARAMS_BAD_OFFSET;
+                }
+                *have_offset = true;
+            }
+        }
+        if (amp == NULL) {
+            break;
+        }
+        q = amp + 1;
+    }
+    return WC_TELEMETRY_PARAMS_OK;
+}
+
+/* Strictly validate GET /history/telemetry/series parameters: the same range
+ * names as the scalar query plus one `series` value. Device/sensor pairs are
+ * parsed separately so a malformed list never reaches the source. */
+/** @brief Validate multi-series query names, duplicates, offset and series span. */
+static wc_telemetry_params_t query_telemetry_series_params(
+    const irr_http_request_t *req, bool *have_offset, uint64_t *offset,
+    bool *have_series, const char **series, size_t *series_len)
+{
+    static const char *const allowed[] = {
+        "start", "end", "bucket", "range", "bucket_offset", "series",
+    };
+    enum { WC_SERIES_PARAM_COUNT = sizeof(allowed) / sizeof(allowed[0]) };
+    enum { WC_SERIES_OFFSET_INDEX = 4, WC_SERIES_LIST_INDEX = 5 };
+    bool seen[WC_SERIES_PARAM_COUNT] = {false};
+    *have_offset = false;
+    *offset = 0u;
+    *have_series = false;
+    *series = NULL;
+    *series_len = 0u;
+
+    const char *q = req->query;
+    while (q != NULL && *q != '\0') {
+        const char *amp = strchr(q, '&');
+        size_t seg_len = amp != NULL ? (size_t)(amp - q) : strlen(q);
+        if (seg_len > 0u) {
+            const char *eq = memchr(q, '=', seg_len);
+            size_t key_len = eq != NULL ? (size_t)(eq - q) : seg_len;
+            size_t idx = WC_SERIES_PARAM_COUNT;
+            for (size_t i = 0; i < WC_SERIES_PARAM_COUNT; i++) {
+                if (strlen(allowed[i]) == key_len &&
+                    memcmp(allowed[i], q, key_len) == 0) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx == WC_SERIES_PARAM_COUNT) {
+                return WC_TELEMETRY_PARAMS_UNKNOWN;
+            }
+            if (seen[idx]) {
+                return WC_TELEMETRY_PARAMS_DUPLICATE;
+            }
+            seen[idx] = true;
+            if (idx == WC_SERIES_OFFSET_INDEX) {
+                size_t value_len = eq != NULL ? seg_len - key_len - 1u : 0u;
+                const char *value = eq != NULL ? eq + 1 : "";
+                if (!query_decimal_u64(value, value_len, offset)) {
+                    return WC_TELEMETRY_PARAMS_BAD_OFFSET;
+                }
+                *have_offset = true;
+            } else if (idx == WC_SERIES_LIST_INDEX) {
+                *series = eq != NULL ? eq + 1 : "";
+                *series_len = eq != NULL ? seg_len - key_len - 1u : 0u;
+                *have_series = true;
+            }
+        }
+        if (amp == NULL) {
+            break;
+        }
+        q = amp + 1;
+    }
+    return WC_TELEMETRY_PARAMS_OK;
+}
+
+/** @brief One validated device/sensor series pair (canonical decimal tokens). */
+typedef struct {
+    char device[21];    /**< canonical device decimal */
+    char sensor[21];    /**< canonical sensor decimal */
+    uint64_t device_value; /**< parsed device value */
+    uint64_t sensor_value; /**< parsed sensor value */
+} wc_telemetry_series_pair_t;
+
+/** @brief Multi-series list parse outcome. */
+typedef enum {
+    WC_SERIES_PARSE_OK = 0,
+    WC_SERIES_PARSE_TOO_MANY,
+    WC_SERIES_PARSE_INVALID,
+    WC_SERIES_PARSE_DUPLICATE,
+} wc_series_parse_t;
+
+/* Canonical nonzero decimal: digits only, no leading zero, fits uint64. */
+/** @brief Parse one canonical nonzero unsigned decimal series token. */
+static bool series_decimal(const char *s, size_t len, uint64_t *out)
+{
+    if (s == NULL || len == 0u || len > 20u || s[0] == '0') {
+        return false;
+    }
+    return query_decimal_u64(s, len, out);
+}
+
+/** @brief Parse and validate `dev:sensor,dev:sensor...` (1..4 unique pairs). */
+static wc_series_parse_t parse_series_list(const char *value, size_t len,
+                                           wc_telemetry_series_pair_t *pairs,
+                                           size_t *count)
+{
+    *count = 0u;
+    if (value == NULL || len == 0u) {
+        return WC_SERIES_PARSE_INVALID;
+    }
+    size_t pair_total = 1u;
+    for (size_t i = 0u; i < len; i++) {
+        if (value[i] == ',') {
+            pair_total++;
+        }
+    }
+    if (pair_total > WC_TELEMETRY_SERIES_MAX) {
+        return WC_SERIES_PARSE_TOO_MANY;
+    }
+
+    size_t pos = 0u;
+    while (pos <= len) {
+        const char *seg = value + pos;
+        const char *sep = memchr(seg, ',', len - pos);
+        size_t seg_len = sep != NULL ? (size_t)(sep - seg) : len - pos;
+        if (seg_len == 0u) {
+            return WC_SERIES_PARSE_INVALID;
+        }
+        const char *colon = memchr(seg, ':', seg_len);
+        if (colon == NULL) {
+            return WC_SERIES_PARSE_INVALID;
+        }
+        size_t device_len = (size_t)(colon - seg);
+        size_t sensor_len = seg_len - device_len - 1u;
+        if (memchr(colon + 1, ':', sensor_len) != NULL) {
+            return WC_SERIES_PARSE_INVALID;
+        }
+        uint64_t device_value = 0u, sensor_value = 0u;
+        if (!series_decimal(seg, device_len, &device_value) ||
+            !series_decimal(colon + 1, sensor_len, &sensor_value)) {
+            return WC_SERIES_PARSE_INVALID;
+        }
+        for (size_t i = 0u; i < *count; i++) {
+            if (pairs[i].device_value == device_value &&
+                pairs[i].sensor_value == sensor_value) {
+                return WC_SERIES_PARSE_DUPLICATE;
+            }
+        }
+        if (*count >= WC_TELEMETRY_SERIES_MAX) {
+            return WC_SERIES_PARSE_TOO_MANY;
+        }
+        wc_telemetry_series_pair_t *pair = &pairs[*count];
+        memcpy(pair->device, seg, device_len);
+        pair->device[device_len] = '\0';
+        memcpy(pair->sensor, colon + 1, sensor_len);
+        pair->sensor[sensor_len] = '\0';
+        pair->device_value = device_value;
+        pair->sensor_value = sensor_value;
+        (*count)++;
+        if (sep == NULL) {
+            break;
+        }
+        pos = (size_t)(sep - value) + 1u;
+    }
+    return *count == 0u ? WC_SERIES_PARSE_INVALID : WC_SERIES_PARSE_OK;
+}
+
 /* ---- route handlers --------------------------------------------------- */
 
 /** @brief Handle GET /status. */
@@ -1597,6 +1859,26 @@ static void handle_status(const irr_http_request_t *req, irr_http_response_t *re
     irr_json_w_key(&w, "time_uncertainty_us");
     if (have_clock && clock.error_bound_us != UINT64_MAX)
         irr_json_w_uint(&w, clock.error_bound_us);
+    else irr_json_w_null(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_epoch_s");
+    if (have_clock && clock.valid)
+        irr_json_w_int(&w, irr_calendar_to_epoch(&clock.utc));
+    else irr_json_w_null(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_offset_min");
+    if (have_clock)
+        irr_json_w_int(&w, clock.fixed_offset_min);
+    else irr_json_w_null(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "clock_generation");
+    if (have_clock)
+        irr_json_w_uint(&w, clock.generation);
+    else irr_json_w_null(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "clock_boot_id");
+    if (have_clock)
+        irr_json_w_uint(&w, clock.boot_id);
     else irr_json_w_null(&w);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "degraded");
@@ -1706,6 +1988,208 @@ static void w_str_array(irr_json_writer_t *w, const char *const *names, const bo
     irr_json_w_array_end(w);
 }
 
+/* Fault-code vocabulary shared by /network projection, observation and ack
+ * validation. Code bytes are exact; ordering matches the JSON fault arrays. */
+static const char *const g_wc_fault_names[] = {"rs485", "config_flash", "oled", "buzzer"};
+static const char *const g_pc_fault_names[] = {
+    "leak", "config_storage", "pump", "valve",
+    "water_meter", "rs485", "flow", "pressure_diff",
+};
+static const char *const g_vc_fault_names[] = {
+    "valve", "pressure_sensor", "temp_sensor",
+    "light_sensor", "moisture_sensor", "moisture_timeout",
+};
+#define IRR_WC_FAULT_NAMES_WC 4u
+#define IRR_WC_FAULT_NAMES_PC 8u
+#define IRR_WC_FAULT_NAMES_VC 6u
+
+/** @brief Parse a canonical nonzero decimal serial (no sign/leading zero). */
+static bool wc_fault_serial(const char *text, uint32_t *out)
+{
+    if (text == NULL || out == NULL || text[0] == '\0' || text[0] == '0')
+        return false;
+    uint64_t value = 0u;
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        value = value * 10u + (uint64_t)(*p - '0');
+        if (value > UINT32_MAX) return false;
+    }
+    if (value == 0u) return false;
+    *out = (uint32_t)value;
+    return true;
+}
+
+/** @brief Test a code against the exact vocabulary for one source. */
+static bool wc_fault_code_known(uint8_t source, const char *code, size_t len)
+{
+    const char *const *names = NULL;
+    size_t count = 0u;
+    if (source == IRR_OPERATION_FAULT_SOURCE_WC) {
+        names = g_wc_fault_names;
+        count = IRR_WC_FAULT_NAMES_WC;
+    } else if (source == IRR_OPERATION_FAULT_SOURCE_PC) {
+        names = g_pc_fault_names;
+        count = IRR_WC_FAULT_NAMES_PC;
+    } else if (source == IRR_OPERATION_FAULT_SOURCE_VC) {
+        names = g_vc_fault_names;
+        count = IRR_WC_FAULT_NAMES_VC;
+    } else {
+        return false;
+    }
+    for (size_t i = 0u; i < count; ++i) {
+        if (strlen(names[i]) == len && memcmp(names[i], code, len) == 0)
+            return true;
+    }
+    return false;
+}
+
+/** @brief Append one observed key to a bounded caller-owned array. */
+static size_t wc_fault_add_key(irr_operation_fault_key_t *keys, size_t count,
+    size_t cap, uint8_t source, uint32_t serial, const char *code)
+{
+    if (keys == NULL || code == NULL || count >= cap) return count;
+    irr_operation_fault_key_t *key = &keys[count];
+    memset(key, 0, sizeof(*key));
+    key->source = source;
+    key->serial = serial;
+    size_t len = strlen(code);
+    if (len == 0u || len > IRR_OPERATION_STORE_FAULT_CODE_MAX) return count;
+    key->code_len = (uint8_t)len;
+    memcpy(key->code, code, len);
+    return count + 1u;
+}
+
+/** @brief True only when a stored ack's device is proven online and parseable. */
+static bool wc_fault_device_online(const irr_wc_topology_t *topo,
+    uint8_t source, uint32_t serial)
+{
+    if (source == IRR_OPERATION_FAULT_SOURCE_WC) return true;
+    if (source == IRR_OPERATION_FAULT_SOURCE_PC) {
+        uint8_t count = topo->pc_count;
+        if (count > IRR_WC_MAX_PCS) count = IRR_WC_MAX_PCS;
+        for (uint8_t i = 0u; i < count; ++i) {
+            uint32_t candidate = 0u;
+            if (topo->pcs[i].online &&
+                wc_fault_serial(topo->pcs[i].serial, &candidate) &&
+                candidate == serial) return true;
+        }
+        return false;
+    }
+    if (source == IRR_OPERATION_FAULT_SOURCE_VC) {
+        uint8_t count = topo->net_vc_count;
+        if (count > IRR_WC_MAX_VCS) count = IRR_WC_MAX_VCS;
+        for (uint8_t i = 0u; i < count; ++i) {
+            uint32_t candidate = 0u;
+            if (topo->net_vcs[i].online &&
+                wc_fault_serial(topo->net_vcs[i].serial, &candidate) &&
+                candidate == serial) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+/*
+ * Post-projection acknowledgement observation (WUI-24). Only evidence proven
+ * valid is reported: WC faults from wc_faults and fault keys from PCs/VCs that
+ * are online with a parseable nonzero serial (an empty list is valid absence).
+ * Offline/unknown/malformed devices are never reported; their stored acks are
+ * retained because absence cannot be proven. Pruning failures are swallowed so
+ * /network never fails or changes; a failed durable write fences the store.
+ */
+static void wc_fault_observe(const irr_wc_topology_t *topo)
+{
+    if (topo == NULL || g_world_src.fault_ack_prune == NULL ||
+        g_world_src.fault_ack_list == NULL) return;
+
+    enum {
+        RETAIN_MAX = IRR_WC_FAULT_NAMES_WC +
+            IRR_WC_MAX_PCS * IRR_WC_FAULT_NAMES_PC +
+            IRR_WC_MAX_VCS * IRR_WC_FAULT_NAMES_VC +
+            IRR_OPERATION_STORE_FAULT_ACK_CAPACITY
+    };
+    irr_operation_fault_key_t retain[RETAIN_MAX];
+    size_t retain_count = 0u;
+
+    irr_operation_fault_ack_t stored[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t stored_count = 0u;
+    if (g_world_src.fault_ack_list(stored, IRR_OPERATION_STORE_FAULT_ACK_CAPACITY,
+            &stored_count) != IRR_OPERATION_STORE_OK) return;
+    if (stored_count > IRR_OPERATION_STORE_FAULT_ACK_CAPACITY)
+        stored_count = IRR_OPERATION_STORE_FAULT_ACK_CAPACITY;
+
+    const bool wc_faults[IRR_WC_FAULT_NAMES_WC] = {
+        topo->wc_fault_rs485, topo->wc_fault_config_flash,
+        topo->wc_fault_oled, topo->wc_fault_buzzer,
+    };
+    for (size_t i = 0u; i < IRR_WC_FAULT_NAMES_WC; ++i) {
+        if (wc_faults[i]) {
+            retain_count = wc_fault_add_key(retain, retain_count, RETAIN_MAX,
+                IRR_OPERATION_FAULT_SOURCE_WC, 0u, g_wc_fault_names[i]);
+        }
+    }
+
+    uint8_t pc_count = topo->pc_count;
+    if (pc_count > IRR_WC_MAX_PCS) pc_count = IRR_WC_MAX_PCS;
+    for (uint8_t i = 0u; i < pc_count; ++i) {
+        const irr_wc_pc_t *pc = &topo->pcs[i];
+        uint32_t serial = 0u;
+        if (!pc->online || !wc_fault_serial(pc->serial, &serial)) continue;
+        const bool faults[IRR_WC_FAULT_NAMES_PC] = {
+            pc->fault_leak, pc->fault_config_storage, pc->fault_pump,
+            pc->fault_valve, pc->fault_water_meter, pc->fault_rs485,
+            pc->fault_flow, pc->fault_pressure_diff,
+        };
+        for (size_t j = 0u; j < IRR_WC_FAULT_NAMES_PC; ++j) {
+            if (faults[j]) {
+                retain_count = wc_fault_add_key(retain, retain_count, RETAIN_MAX,
+                    IRR_OPERATION_FAULT_SOURCE_PC, serial, g_pc_fault_names[j]);
+            }
+        }
+    }
+
+    uint8_t vc_count = topo->net_vc_count;
+    if (vc_count > IRR_WC_MAX_VCS) vc_count = IRR_WC_MAX_VCS;
+    for (uint8_t i = 0u; i < vc_count; ++i) {
+        const irr_wc_net_vc_t *vc = &topo->net_vcs[i];
+        uint32_t serial = 0u;
+        if (!vc->online || !wc_fault_serial(vc->serial, &serial)) continue;
+        const bool faults[IRR_WC_FAULT_NAMES_VC] = {
+            vc->fault_valve, vc->fault_pressure_sensor, vc->fault_temp_sensor,
+            vc->fault_light_sensor, vc->fault_moisture_sensor,
+            vc->fault_moisture_timeout,
+        };
+        for (size_t j = 0u; j < IRR_WC_FAULT_NAMES_VC; ++j) {
+            if (faults[j]) {
+                retain_count = wc_fault_add_key(retain, retain_count, RETAIN_MAX,
+                    IRR_OPERATION_FAULT_SOURCE_VC, serial, g_vc_fault_names[j]);
+            }
+        }
+    }
+
+    /* Only the entries built above are valid current observations. Keys added
+     * below merely retain acks for unqualifiable devices and must never be
+     * reported as observed fault transitions. */
+    const size_t observed_count = retain_count;
+
+    /* Keep acks whose device we cannot currently qualify; only proven-online
+     * devices may have their absent faults cleared. */
+    for (size_t i = 0u; i < stored_count && retain_count < RETAIN_MAX; ++i) {
+        if (!wc_fault_device_online(topo, stored[i].source, stored[i].serial)) {
+            irr_operation_fault_key_t *key = &retain[retain_count++];
+            memset(key, 0, sizeof(*key));
+            key->source = stored[i].source;
+            key->serial = stored[i].serial;
+            key->code_len = stored[i].code_len;
+            memcpy(key->code, stored[i].code, stored[i].code_len);
+        }
+    }
+
+    if (g_world_src.fault_events != NULL)
+        (void)g_world_src.fault_events(retain, observed_count);
+    (void)g_world_src.fault_ack_prune(retain, retain_count);
+}
+
 /** @brief Handle GET /network. */
 static void handle_network(const irr_http_request_t *req, irr_http_response_t *resp)
 {
@@ -1718,6 +2202,10 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
             strlen("{\"bus\":\"fault\",\"pc_count\":0,\"vc_count\":0,\"pcs\":[],\"vcs\":[]}"));
         return;
     }
+
+    /* Observe acknowledgements after a successful projection. This never
+     * alters or fails the response; unknown evidence is simply not pruned. */
+    wc_fault_observe(&topo);
 
     const char *bus = "ok";
     if (topo.wc_fault_rs485) {
@@ -1739,13 +2227,10 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
         }
     }
 
-    static const char *const wc_fault_names[] = {"rs485", "config_flash", "oled", "buzzer"};
-    const bool wc_faults[4] = {
+    const bool wc_faults[IRR_WC_FAULT_NAMES_WC] = {
         topo.wc_fault_rs485, topo.wc_fault_config_flash,
         topo.wc_fault_oled, topo.wc_fault_buzzer,
     };
-    static const char *const pc_fault_names[] = {"leak", "config_storage", "pump", "valve", "water_meter", "rs485", "flow", "pressure_diff"};
-    static const char *const vc_fault_names[] = {"valve", "pressure_sensor", "temp_sensor", "light_sensor", "moisture_sensor", "moisture_timeout"};
 
     char buf[8192];
     irr_json_writer_t w;
@@ -1761,7 +2246,7 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
     irr_json_w_uint(&w, topo.net_vc_count);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "wc_faults");
-    w_str_array(&w, wc_fault_names, wc_faults, 4);
+    w_str_array(&w, g_wc_fault_names, wc_faults, IRR_WC_FAULT_NAMES_WC);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "stats");
     irr_json_w_obj_begin(&w);
@@ -1800,13 +2285,13 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "fault_flags");
         {
-            const bool f[8] = {
+            const bool f[IRR_WC_FAULT_NAMES_PC] = {
                 topo.pcs[i].fault_leak, topo.pcs[i].fault_config_storage,
                 topo.pcs[i].fault_pump, topo.pcs[i].fault_valve,
                 topo.pcs[i].fault_water_meter, topo.pcs[i].fault_rs485,
                 topo.pcs[i].fault_flow, topo.pcs[i].fault_pressure_diff,
             };
-            w_str_array(&w, pc_fault_names, f, 8);
+            w_str_array(&w, g_pc_fault_names, f, IRR_WC_FAULT_NAMES_PC);
         }
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "flow_ml_min");
@@ -1854,13 +2339,865 @@ static void handle_network(const irr_http_request_t *req, irr_http_response_t *r
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "fault_flags");
         {
-            const bool f[6] = {
+            const bool f[IRR_WC_FAULT_NAMES_VC] = {
                 topo.net_vcs[i].fault_valve, topo.net_vcs[i].fault_pressure_sensor,
                 topo.net_vcs[i].fault_temp_sensor, topo.net_vcs[i].fault_light_sensor,
                 topo.net_vcs[i].fault_moisture_sensor, topo.net_vcs[i].fault_moisture_timeout,
             };
-            w_str_array(&w, vc_fault_names, f, 6);
+            w_str_array(&w, g_vc_fault_names, f, IRR_WC_FAULT_NAMES_VC);
         }
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+/** @brief Wire token for an acknowledgement source. */
+static const char *fault_ack_source_name(uint8_t source)
+{
+    switch (source) {
+    case IRR_OPERATION_FAULT_SOURCE_WC: return "wc";
+    case IRR_OPERATION_FAULT_SOURCE_PC: return "pc";
+    case IRR_OPERATION_FAULT_SOURCE_VC: return "vc";
+    case IRR_OPERATION_FAULT_SOURCE_OWNER: return "owner";
+    default: return "";
+    }
+}
+
+/** @brief Wire token for a canonical event type. */
+static const char *event_type_name(uint8_t event_type)
+{
+    switch (event_type) {
+    case IRR_OPERATION_EVENT_FAULT_RAISED: return "fault_raised";
+    case IRR_OPERATION_EVENT_FAULT_CLEARED: return "fault_cleared";
+    case IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED: return "fault_acknowledged";
+    case IRR_OPERATION_EVENT_OPERATION_ADMITTED: return "operation_admitted";
+    case IRR_OPERATION_EVENT_OPERATION_STARTED: return "operation_started";
+    case IRR_OPERATION_EVENT_OPERATION_TERMINAL: return "operation_terminal";
+    case IRR_OPERATION_EVENT_CONFIG_COMMITTED: return "config_committed";
+    case IRR_OPERATION_EVENT_CONFIG_RESET: return "config_reset";
+    default: return "";
+    }
+}
+
+/** @brief Wire token describing what a present event link identifies. */
+static const char *event_link_kind(uint8_t event_type)
+{
+    switch (event_type) {
+    case IRR_OPERATION_EVENT_OPERATION_ADMITTED:
+    case IRR_OPERATION_EVENT_OPERATION_STARTED:
+    case IRR_OPERATION_EVENT_OPERATION_TERMINAL:
+        return "operation";
+    case IRR_OPERATION_EVENT_CONFIG_COMMITTED:
+    case IRR_OPERATION_EVENT_CONFIG_RESET:
+        return "revision";
+    default:
+        return NULL;
+    }
+}
+
+/** @brief Wire token for a canonical severity. */
+static const char *event_severity_name(uint8_t severity)
+{
+    switch (severity) {
+    case IRR_OPERATION_EVENT_SEVERITY_UNKNOWN: return "unknown";
+    case IRR_OPERATION_EVENT_SEVERITY_INFO: return "info";
+    case IRR_OPERATION_EVENT_SEVERITY_WARNING: return "warning";
+    case IRR_OPERATION_EVENT_SEVERITY_ERROR: return "error";
+    case IRR_OPERATION_EVENT_SEVERITY_CRITICAL: return "critical";
+    default: return "";
+    }
+}
+
+/**
+ * @brief Strictly parse GET /history/events query parameters.
+ *
+ * Only "limit" and "cursor" are accepted, each at most once. Values must be
+ * non-empty unsigned decimals; limit must be 1..32. Signed, fractional,
+ * overflow and duplicate/unknown parameters are rejected.
+ */
+static bool history_events_query(const irr_http_request_t *req, bool *have_limit,
+                                 size_t *limit, bool *have_cursor,
+                                 uint64_t *cursor)
+{
+    *have_limit = false;
+    *limit = 32u;
+    *have_cursor = false;
+    *cursor = 0u;
+    const char *q = req->query;
+    bool seen_limit = false, seen_cursor = false;
+    while (q != NULL && *q != '\0') {
+        const char *amp = strchr(q, '&');
+        size_t seg_len = amp != NULL ? (size_t)(amp - q) : strlen(q);
+        if (seg_len == 0u) return false;
+        const char *eq = memchr(q, '=', seg_len);
+        size_t key_len = eq != NULL ? (size_t)(eq - q) : seg_len;
+        size_t value_len = eq != NULL ? seg_len - key_len - 1u : 0u;
+        const char *value = eq != NULL ? eq + 1 : "";
+        if (key_len == 5u && memcmp(q, "limit", 5u) == 0) {
+            if (seen_limit) return false;
+            seen_limit = true;
+            uint64_t parsed = 0u;
+            if (!query_decimal_u64(value, value_len, &parsed) ||
+                parsed < 1u || parsed > 32u) return false;
+            *limit = (size_t)parsed;
+            *have_limit = true;
+        } else if (key_len == 6u && memcmp(q, "cursor", 6u) == 0) {
+            if (seen_cursor) return false;
+            seen_cursor = true;
+            if (!query_decimal_u64(value, value_len, cursor)) return false;
+            *have_cursor = true;
+        } else {
+            return false;
+        }
+        if (amp == NULL) break;
+        q = amp + 1;
+    }
+    return true;
+}
+
+/** @brief Handle GET /history/events (bounded read-only canonical timeline). */
+static void handle_history_events(const irr_http_request_t *req,
+                                  irr_http_response_t *resp)
+{
+    if (g_world_src.fault_event_list == NULL) {
+        service_unavailable(resp);
+        return;
+    }
+    bool have_limit = false, have_cursor = false;
+    size_t limit = 32u;
+    uint64_t cursor = 0u;
+    if (!history_events_query(req, &have_limit, &limit, &have_cursor, &cursor)) {
+        bad_request(resp);
+        return;
+    }
+    (void)have_limit;
+    irr_operation_store_event_t events[32];
+    size_t count = 0u, retained = 0u;
+    uint64_t next_cursor = 0u;
+    bool truncated = false;
+    if (g_world_src.fault_event_list(have_cursor, cursor, limit, events,
+            sizeof(events) / sizeof(events[0]), &count, &next_cursor, &retained,
+            &truncated) != IRR_OPERATION_STORE_OK) {
+        service_unavailable(resp);
+        return;
+    }
+    if (count > sizeof(events) / sizeof(events[0]))
+        count = sizeof(events) / sizeof(events[0]);
+
+    char buf[16384];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "entries");
+    irr_json_w_array_begin(&w);
+    for (size_t i = 0u; i < count; ++i) {
+        const irr_operation_store_event_t *event = &events[i];
+        if (i != 0u) irr_json_w_comma(&w);
+        char event_id[24];
+        snprintf(event_id, sizeof(event_id), "%" PRIu64, event->event_id);
+        char code[IRR_OPERATION_STORE_EVENT_CODE_MAX + 1u];
+        memcpy(code, event->code, event->code_len);
+        code[event->code_len] = '\0';
+        char time_text[24];
+        snprintf(time_text, sizeof(time_text), "%" PRId64, (int64_t)event->time_us);
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "event_id");
+        irr_json_w_string(&w, event_id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "event_type");
+        irr_json_w_string(&w, event_type_name(event->event_type));
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "severity");
+        irr_json_w_string(&w, event_severity_name(event->severity));
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "source");
+        irr_json_w_string(&w, fault_ack_source_name(event->source));
+        irr_json_w_comma(&w);
+        if (event->source != IRR_OPERATION_FAULT_SOURCE_WC &&
+            event->source != IRR_OPERATION_FAULT_SOURCE_OWNER) {
+            char serial_text[16];
+            snprintf(serial_text, sizeof(serial_text), "%" PRIu32, event->serial);
+            irr_json_w_key(&w, "serial");
+            irr_json_w_string(&w, serial_text);
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_key(&w, "code");
+        irr_json_w_string(&w, code);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "time_us");
+        irr_json_w_string(&w, time_text);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "link");
+        if (event->link != 0u) {
+            char link_text[24];
+            snprintf(link_text, sizeof(link_text), "%" PRIu64, event->link);
+            irr_json_w_string(&w, link_text);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "link_kind");
+        const char *link_kind = event->link != 0u ? event_link_kind(event->event_type) : NULL;
+        if (link_kind != NULL) {
+            irr_json_w_string(&w, link_kind);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "volume_ul");
+        if (event->volume_known) {
+            char volume_text[24];
+            snprintf(volume_text, sizeof(volume_text), "%" PRIu64,
+                     event->volume_ul);
+            irr_json_w_string(&w, volume_text);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "volume_basis");
+        if (event->volume_known) {
+            irr_json_w_string(&w, "common_meter");
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "time_basis");
+        irr_json_w_string(&w, "owner_monotonic_us_not_utc");
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "next_cursor");
+    if (next_cursor != 0u) {
+        char next_text[24];
+        snprintf(next_text, sizeof(next_text), "%" PRIu64, next_cursor);
+        irr_json_w_string(&w, next_text);
+    } else {
+        irr_json_w_null(&w);
+    }
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "retained");
+    irr_json_w_int(&w, (int64_t)retained);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "truncated");
+    irr_json_w_bool(&w, truncated);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "complete");
+    irr_json_w_bool(&w, false);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+/**
+ * @brief Strict canonical non-negative owner-monotonic decimal.
+ *
+ * Rejects empty, sign, whitespace, leading zeroes and values above INT64_MAX.
+ */
+static bool canonical_owner_time(const char *s, size_t len, int64_t *out)
+{
+    if (s == NULL || out == NULL || len == 0u) return false;
+    if (s[0] == '0') {
+        if (len != 1u) return false;
+        *out = 0;
+        return true;
+    }
+    if (s[0] < '1' || s[0] > '9') return false;
+    uint64_t value = 0u;
+    for (size_t i = 0u; i < len; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        uint64_t digit = (uint64_t)(s[i] - '0');
+        if (value > ((uint64_t)INT64_MAX - digit) / 10u) return false;
+        value = value * 10u + digit;
+    }
+    *out = (int64_t)value;
+    return true;
+}
+
+/**
+ * @brief Strictly parse GET /history/usage/canonical query parameters.
+ *
+ * Only optional "start" and "end" are accepted, each at most once. Values are
+ * canonical non-negative int64 owner-monotonic instants; start must not exceed
+ * end. Unknown, duplicate, empty, signed, fractional, leading-zero and
+ * overflowing values are rejected.
+ */
+static bool canonical_usage_query(const irr_http_request_t *req,
+                                  bool *have_start, int64_t *start,
+                                  bool *have_end, int64_t *end)
+{
+    *have_start = false;
+    *have_end = false;
+    *start = 0;
+    *end = 0;
+    if (req->body_len != 0u || req->body_too_large) return false;
+    const char *q = req->query;
+    while (*q != '\0') {
+        const char *amp = strchr(q, '&');
+        size_t seg_len = amp != NULL ? (size_t)(amp - q) : strlen(q);
+        if (seg_len == 0u || (amp != NULL && amp[1] == '\0')) return false;
+        const char *eq = memchr(q, '=', seg_len);
+        size_t key_len = eq != NULL ? (size_t)(eq - q) : seg_len;
+        size_t value_len = eq != NULL ? seg_len - key_len - 1u : 0u;
+        const char *value = eq != NULL ? eq + 1 : "";
+        if (key_len == 5u && memcmp(q, "start", 5u) == 0) {
+            if (*have_start || !canonical_owner_time(value, value_len, start))
+                return false;
+            *have_start = true;
+        } else if (key_len == 3u && memcmp(q, "end", 3u) == 0) {
+            if (*have_end || !canonical_owner_time(value, value_len, end))
+                return false;
+            *have_end = true;
+        } else {
+            return false;
+        }
+        if (amp == NULL) break;
+        q = amp + 1;
+    }
+    return !(*have_start && *have_end && *start > *end);
+}
+
+/**
+ * @brief Handle GET /history/usage/canonical (retained terminal-event usage).
+ *
+ * Scans only the bounded retained canonical-event ring. Terminal events are
+ * selected by their committed owner-monotonic finished instant in [start,end),
+ * deduped by operation-id link (newest retained terminal wins), and their known
+ * common-meter volumes are summed with overflow detection. Volume classes are
+ * explicit: qualified counter includes known zeroes, zero_operations is the
+ * known-zero subset, and unknown_operations is disjoint from qualified.
+ * Never mixes scalar watering samples and never claims total consumption.
+ */
+static void handle_history_usage_canonical(const irr_http_request_t *req,
+                                           irr_http_response_t *resp)
+{
+    if (g_world_src.fault_event_list == NULL) {
+        service_unavailable(resp);
+        return;
+    }
+    bool have_start = false, have_end = false;
+    int64_t start = 0, end = 0;
+    if (!canonical_usage_query(req, &have_start, &start, &have_end, &end)) {
+        bad_request(resp);
+        return;
+    }
+
+    irr_operation_store_event_t events[IRR_OPERATION_STORE_EVENT_CAPACITY];
+    size_t count = 0u, retained = 0u;
+    uint64_t next_cursor = 0u;
+    bool truncated = false;
+    if (g_world_src.fault_event_list(false, 0u,
+            IRR_OPERATION_STORE_EVENT_CAPACITY, events,
+            sizeof(events) / sizeof(events[0]), &count, &next_cursor, &retained,
+            &truncated) != IRR_OPERATION_STORE_OK) {
+        service_unavailable(resp);
+        return;
+    }
+    if (count > sizeof(events) / sizeof(events[0]))
+        count = sizeof(events) / sizeof(events[0]);
+
+    uint64_t seen[IRR_OPERATION_STORE_EVENT_CAPACITY];
+    size_t seen_count = 0u;
+    uint64_t volume = 0u;
+    uint32_t qualified = 0u, zero = 0u, unknown = 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        const irr_operation_store_event_t *event = &events[i];
+        if (event->event_type != IRR_OPERATION_EVENT_OPERATION_TERMINAL ||
+            event->link == 0u)
+            continue;
+        if (have_start && event->time_us < start) continue;
+        if (have_end && event->time_us >= end) continue;
+        bool duplicate = false;
+        for (size_t j = 0u; j < seen_count; ++j) {
+            if (seen[j] == event->link) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        if (seen_count < sizeof(seen) / sizeof(seen[0]))
+            seen[seen_count++] = event->link;
+        if (!event->volume_known) {
+            unknown++;
+            continue;
+        }
+        qualified++;
+        if (event->volume_ul == 0u) zero++;
+        if (volume > UINT64_MAX - event->volume_ul) {
+            internal_error(resp);
+            return;
+        }
+        volume += event->volume_ul;
+    }
+
+    char buf[1024];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "volume_ul");
+    char volume_text[24];
+    snprintf(volume_text, sizeof(volume_text), "%" PRIu64, volume);
+    irr_json_w_string(&w, volume_text);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "qualified_operations");
+    irr_json_w_uint(&w, qualified);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "zero_operations");
+    irr_json_w_uint(&w, zero);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "unknown_operations");
+    irr_json_w_uint(&w, unknown);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "retained_events");
+    irr_json_w_uint(&w, (uint32_t)retained);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "truncated");
+    irr_json_w_bool(&w, truncated);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "complete");
+    irr_json_w_bool(&w, false);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_basis");
+    irr_json_w_string(&w, "owner_monotonic_us_not_utc");
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+/** @brief Handle GET /diagnostics/fault-acks. */
+static void handle_fault_acks_get(const irr_http_request_t *req,
+                                  irr_http_response_t *resp)
+{
+    (void)req;
+    if (g_world_src.fault_ack_list == NULL) {
+        service_unavailable(resp);
+        return;
+    }
+    irr_operation_fault_ack_t acks[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t count = 0u;
+    if (g_world_src.fault_ack_list(acks, IRR_OPERATION_STORE_FAULT_ACK_CAPACITY,
+            &count) != IRR_OPERATION_STORE_OK) {
+        service_unavailable(resp);
+        return;
+    }
+    if (count > IRR_OPERATION_STORE_FAULT_ACK_CAPACITY)
+        count = IRR_OPERATION_STORE_FAULT_ACK_CAPACITY;
+
+    char buf[4096];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "acks");
+    irr_json_w_array_begin(&w);
+    for (size_t i = 0u; i < count; ++i) {
+        if (i != 0u) irr_json_w_comma(&w);
+        char code[IRR_OPERATION_STORE_FAULT_CODE_MAX + 1u];
+        memcpy(code, acks[i].code, acks[i].code_len);
+        code[acks[i].code_len] = '\0';
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "source");
+        irr_json_w_string(&w, fault_ack_source_name(acks[i].source));
+        irr_json_w_comma(&w);
+        /* WC faults carry no device identity; omit serial rather than send 0. */
+        if (acks[i].source != 0u) {
+            char serial_text[16];
+            snprintf(serial_text, sizeof(serial_text), "%" PRIu32, acks[i].serial);
+            irr_json_w_key(&w, "serial");
+            irr_json_w_string(&w, serial_text);
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_key(&w, "code");
+        irr_json_w_string(&w, code);
+        irr_json_w_comma(&w);
+        { char acked_text[24];
+          snprintf(acked_text, sizeof(acked_text), "%" PRId64, (int64_t)acks[i].acked_us);
+          irr_json_w_key(&w, "acked_us");
+          irr_json_w_string(&w, acked_text); }
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+/**
+ * @brief Strictly parse {"source":...,"serial":...,"code":...}.
+ *
+ * Rejects unknown/duplicate/missing fields, escapes, non-ASCII bytes, leading
+ * zeros, wrong serial presence and codes outside the exact source vocabulary.
+ */
+static bool parse_fault_ack_body(const irr_http_request_t *req, uint8_t *source,
+                                 uint32_t *serial, char *code, size_t code_cap)
+{
+    if (req->body_len == 0u || req->body_len > 256u) return false;
+    for (size_t i = 0u; i < req->body_len; ++i) {
+        unsigned char c = req->body[i];
+        if (c == '\\' || c >= 0x80u ||
+            (c < 0x20u && c != '\t' && c != '\r' && c != '\n')) return false;
+    }
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    char source_text[8] = {0};
+    char serial_text[24] = {0};
+    bool have_source = false, have_serial = false, have_code = false;
+    unsigned seen = 0u;
+    if (!irr_json_begin_object(&r)) return false;
+    char key[16];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        unsigned bit;
+        if (strcmp(key, "source") == 0) bit = 1u;
+        else if (strcmp(key, "serial") == 0) bit = 2u;
+        else if (strcmp(key, "code") == 0) bit = 4u;
+        else return false;
+        if ((seen & bit) != 0u) return false;
+        seen |= bit;
+        if (bit == 1u) {
+            if (!irr_json_read_string(&r, source_text, sizeof(source_text)))
+                return false;
+            have_source = true;
+        } else if (bit == 2u) {
+            if (!irr_json_read_string(&r, serial_text, sizeof(serial_text)))
+                return false;
+            have_serial = true;
+        } else {
+            if (!irr_json_read_string(&r, code, code_cap)) return false;
+            have_code = true;
+        }
+    }
+    if (irr_json_reader_status(&r) != IRR_JSON_R_OK || !irr_json_end_object(&r) ||
+        !have_source || !have_code) return false;
+    if (strcmp(source_text, "wc") == 0) *source = IRR_OPERATION_FAULT_SOURCE_WC;
+    else if (strcmp(source_text, "pc") == 0) *source = IRR_OPERATION_FAULT_SOURCE_PC;
+    else if (strcmp(source_text, "vc") == 0) *source = IRR_OPERATION_FAULT_SOURCE_VC;
+    else return false;
+    size_t code_len = strlen(code);
+    if (code_len == 0u || code_len > IRR_OPERATION_STORE_FAULT_CODE_MAX)
+        return false;
+    if (*source == IRR_OPERATION_FAULT_SOURCE_WC) {
+        if (have_serial) return false;
+        *serial = 0u;
+    } else {
+        if (!have_serial || !wc_fault_serial(serial_text, serial)) return false;
+    }
+    return wc_fault_code_known(*source, code, code_len);
+}
+
+/**
+ * @brief Handle POST /diagnostics/fault-acks/ack.
+ *
+ * Informational acknowledgement only: a 200 means the exact key was durably
+ * appended, not that any fault/readiness/safety state changed. Acknowledging a
+ * fault that is not currently present is accepted; the next valid observation
+ * prunes it. WC must omit serial; PC/VC must supply a nonzero canonical serial.
+ */
+static void handle_fault_acks_ack(const irr_http_request_t *req,
+                                  irr_http_response_t *resp)
+{
+    if (g_world_src.fault_ack == NULL) {
+        service_unavailable(resp);
+        return;
+    }
+    uint8_t source = 0u;
+    uint32_t serial = 0u;
+    char code[IRR_OPERATION_STORE_FAULT_CODE_MAX + 1u];
+    if (!parse_fault_ack_body(req, &source, &serial, code, sizeof(code))) {
+        bad_request(resp);
+        return;
+    }
+    irr_operation_store_status_t status = g_world_src.fault_ack(source, serial,
+        code, strlen(code));
+    if (status == IRR_OPERATION_STORE_OK) {
+        /* Return the durable ack time when it can be read back; the ack itself
+         * already succeeded, so a failed list read must not fail the request. */
+        irr_operation_fault_ack_t acks[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+        size_t count = 0u;
+        char body[96];
+        int n = -1;
+        if (g_world_src.fault_ack_list != NULL &&
+            g_world_src.fault_ack_list(acks, IRR_OPERATION_STORE_FAULT_ACK_CAPACITY,
+                                       &count) == IRR_OPERATION_STORE_OK) {
+            if (count > IRR_OPERATION_STORE_FAULT_ACK_CAPACITY)
+                count = IRR_OPERATION_STORE_FAULT_ACK_CAPACITY;
+            for (size_t i = 0u; i < count; ++i) {
+                if (acks[i].source == source && acks[i].serial == serial &&
+                    acks[i].code_len == strlen(code) &&
+                    memcmp(acks[i].code, code, strlen(code)) == 0) {
+                    n = snprintf(body, sizeof(body),
+                                 "{\"ok\":true,\"acked_us\":\"%" PRId64 "\"}",
+                                 (int64_t)acks[i].acked_us);
+                    break;
+                }
+            }
+        }
+        if (n < 0 || (size_t)n >= sizeof(body)) {
+            memcpy(body, "{\"ok\":true}", 11u);
+            n = 11;
+        }
+        irr_http_respond_json(resp, 200, body, (size_t)n);
+    } else if (status == IRR_OPERATION_STORE_ERR_ARGUMENT) {
+        bad_request(resp);
+    } else {
+        service_unavailable(resp);
+    }
+}
+
+/* ---- WUI-13 per-sensor soil calibration -------------------------------- */
+
+/** @brief Parse a canonical unsigned decimal (no sign or leading zero). */
+static bool soil_parse_u32(const char *text, uint32_t *out, bool allow_zero)
+{
+    if (text == NULL || out == NULL || text[0] == '\0') return false;
+    if (text[0] == '0' && text[1] != '\0') return false;
+    uint64_t value = 0u;
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        value = value * 10u + (uint64_t)(*p - '0');
+        if (value > UINT32_MAX) return false;
+    }
+    if (!allow_zero && value == 0u) return false;
+    *out = (uint32_t)value;
+    return true;
+}
+
+/** @brief Parse a canonical signed decimal (optional '-', no leading zero). */
+static bool soil_parse_i32(const char *text, int32_t *out)
+{
+    if (text == NULL || out == NULL || text[0] == '\0') return false;
+    bool negative = false;
+    const char *p = text;
+    if (*p == '-') {
+        negative = true;
+        ++p;
+    } else if (*p == '+') {
+        return false;
+    }
+    if (*p == '\0') return false;
+    if (*p == '0' && p[1] != '\0') return false;
+    if (negative && p[0] == '0') return false; /* reject noncanonical "-0" */
+    uint64_t value = 0u;
+    for (; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        value = value * 10u + (uint64_t)(*p - '0');
+        if (value > 2147483648ULL) return false;
+    }
+    if (negative)
+        *out = value == 2147483648ULL ? INT32_MIN : -(int32_t)value;
+    else {
+        if (value > (uint64_t)INT32_MAX) return false;
+        *out = (int32_t)value;
+    }
+    return true;
+}
+
+/**
+ * @brief Strictly parse the soil-calibration POST body.
+ *
+ * All five fields are required, exactly once, as decimal strings. Unknown,
+ * duplicate, missing, escaped, non-ASCII and non-string values are rejected.
+ * Values are range-checked before they reach the durable store.
+ */
+static bool parse_soil_calibration_body(const irr_http_request_t *req,
+    uint32_t *sensor_serial, uint16_t *dry_permille, uint16_t *wet_permille,
+    uint16_t *gain_permille, int32_t *offset_permille)
+{
+    if (req->body_len == 0u || req->body_len > 256u) return false;
+    for (size_t i = 0u; i < req->body_len; ++i) {
+        unsigned char c = req->body[i];
+        if (c == '\\' || c >= 0x80u ||
+            (c < 0x20u && c != '\t' && c != '\r' && c != '\n')) return false;
+    }
+    irr_json_reader_t r;
+    irr_json_reader_init(&r, (const char *)req->body, req->body_len);
+    char sensor_text[16] = {0};
+    char dry_text[16] = {0};
+    char wet_text[16] = {0};
+    char gain_text[16] = {0};
+    char offset_text[16] = {0};
+    unsigned seen = 0u;
+    if (!irr_json_begin_object(&r)) return false;
+    char key[32];
+    while (irr_json_next_key(&r, key, sizeof(key))) {
+        unsigned bit;
+        char *dst;
+        if (strcmp(key, "sensor_serial") == 0) {
+            bit = 1u; dst = sensor_text;
+        } else if (strcmp(key, "dry_permille") == 0) {
+            bit = 2u; dst = dry_text;
+        } else if (strcmp(key, "wet_permille") == 0) {
+            bit = 4u; dst = wet_text;
+        } else if (strcmp(key, "gain_permille") == 0) {
+            bit = 8u; dst = gain_text;
+        } else if (strcmp(key, "offset_permille") == 0) {
+            bit = 16u; dst = offset_text;
+        } else {
+            return false;
+        }
+        if ((seen & bit) != 0u) return false;
+        seen |= bit;
+        if (!irr_json_read_string(&r, dst, 16)) return false;
+    }
+    if (irr_json_reader_status(&r) != IRR_JSON_R_OK || !irr_json_end_object(&r) ||
+        seen != 31u)
+        return false;
+
+    uint32_t sensor = 0u, dry = 0u, wet = 0u, gain = 0u;
+    int32_t offset = 0;
+    if (!soil_parse_u32(sensor_text, &sensor, false) ||
+        !soil_parse_u32(dry_text, &dry, true) ||
+        !soil_parse_u32(wet_text, &wet, true) ||
+        !soil_parse_u32(gain_text, &gain, true) ||
+        !soil_parse_i32(offset_text, &offset))
+        return false;
+    if (dry > IRR_OPERATION_CALIBRATION_PERMILLE_MAX ||
+        wet > IRR_OPERATION_CALIBRATION_PERMILLE_MAX || dry >= wet ||
+        gain < IRR_OPERATION_CALIBRATION_GAIN_MIN ||
+        gain > IRR_OPERATION_CALIBRATION_GAIN_MAX ||
+        offset < IRR_OPERATION_CALIBRATION_OFFSET_MIN ||
+        offset > IRR_OPERATION_CALIBRATION_OFFSET_MAX)
+        return false;
+    *sensor_serial = sensor;
+    *dry_permille = (uint16_t)dry;
+    *wet_permille = (uint16_t)wet;
+    *gain_permille = (uint16_t)gain;
+    *offset_permille = offset;
+    return true;
+}
+
+/**
+ * @brief Handle POST /config/soil-calibrations.
+ *
+ * A 200 means the owner durably captured the record (or returned an existing
+ * identical revision with no new append). The record is operator-entered
+ * evidence, never a claim of device readback or moisture authority. The exact
+ * serial must first be qualified by the world source as a known soil sensor;
+ * unknown/foreign identities are rejected without an append.
+ */
+static void handle_soil_calibrations_post(const irr_http_request_t *req,
+                                          irr_http_response_t *resp)
+{
+    uint32_t sensor_serial = 0u;
+    uint16_t dry = 0u, wet = 0u, gain = 0u;
+    int32_t offset = 0;
+    if (!parse_soil_calibration_body(req, &sensor_serial, &dry, &wet, &gain,
+                                     &offset)) {
+        bad_request(resp);
+        return;
+    }
+    if (g_world_src.soil_calibration_capture == NULL ||
+        g_world_src.soil_sensor_known == NULL) {
+        service_unavailable(resp);
+        return;
+    }
+    /* Capture is an operator reference for an own-VC soil sensor, never an
+     * unqualified serial claim. Reject unknown/foreign identities before any
+     * durable append so the calibration table and revision stay untouched. */
+    if (!g_world_src.soil_sensor_known(g_world_src.soil_sensor_ctx,
+                                       sensor_serial)) {
+        const char *body = "{\"error\":\"unknown_soil_sensor\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    irr_operation_calibration_t record;
+    memset(&record, 0, sizeof(record));
+    bool unchanged = false;
+    irr_operation_store_status_t status = g_world_src.soil_calibration_capture(
+        sensor_serial, dry, wet, gain, offset, &record, &unchanged);
+    if (status == IRR_OPERATION_STORE_OK ||
+        status == IRR_OPERATION_STORE_DUPLICATE) {
+        char body[160];
+        int n = snprintf(body, sizeof(body),
+            "{\"sensor_serial\":\"%" PRIu32 "\",\"revision\":\"%" PRIu32 "\"%s}",
+            record.sensor_serial, record.revision,
+            unchanged ? ",\"unchanged\":true" : "");
+        if (n < 0 || (size_t)n >= sizeof(body)) {
+            internal_error(resp);
+            return;
+        }
+        irr_http_respond_json(resp, 200, body, (size_t)n);
+    } else if (status == IRR_OPERATION_STORE_ERR_ARGUMENT) {
+        bad_request(resp);
+    } else {
+        service_unavailable(resp);
+    }
+}
+
+/** @brief Handle GET /config/soil-calibrations (pure bounded listing). */
+static void handle_soil_calibrations_get(const irr_http_request_t *req,
+                                         irr_http_response_t *resp)
+{
+    (void)req;
+    if (g_world_src.soil_calibration_list == NULL) {
+        service_unavailable(resp);
+        return;
+    }
+    irr_operation_calibration_t records[IRR_OPERATION_STORE_CALIBRATION_CAPACITY];
+    size_t count = 0u;
+    if (g_world_src.soil_calibration_list(records,
+            IRR_OPERATION_STORE_CALIBRATION_CAPACITY, &count) !=
+        IRR_OPERATION_STORE_OK) {
+        service_unavailable(resp);
+        return;
+    }
+    if (count > IRR_OPERATION_STORE_CALIBRATION_CAPACITY)
+        count = IRR_OPERATION_STORE_CALIBRATION_CAPACITY;
+
+    char buf[4096];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "calibrations");
+    irr_json_w_array_begin(&w);
+    for (size_t i = 0u; i < count; ++i) {
+        char serial_text[16];
+        char revision_text[16];
+        char captured_text[24];
+        if (i != 0u) irr_json_w_comma(&w);
+        snprintf(serial_text, sizeof(serial_text), "%" PRIu32,
+                 records[i].sensor_serial);
+        snprintf(revision_text, sizeof(revision_text), "%" PRIu32,
+                 records[i].revision);
+        snprintf(captured_text, sizeof(captured_text), "%" PRId64,
+                 (int64_t)records[i].captured_us);
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "sensor_serial");
+        irr_json_w_string(&w, serial_text);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "dry_permille");
+        irr_json_w_uint(&w, records[i].dry_permille);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "wet_permille");
+        irr_json_w_uint(&w, records[i].wet_permille);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "gain_permille");
+        irr_json_w_uint(&w, records[i].gain_permille);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "offset_permille");
+        irr_json_w_int(&w, records[i].offset_permille);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "revision");
+        irr_json_w_string(&w, revision_text);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "captured_us");
+        irr_json_w_string(&w, captured_text);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "source");
+        irr_json_w_string(&w, "operator");
         irr_json_w_obj_end(&w);
     }
     irr_json_w_array_end(&w);
@@ -2036,18 +3373,551 @@ static void handle_checkrun_cancel(const irr_http_request_t *req, irr_http_respo
     irr_http_respond_json(resp, 200, "{\"status\":\"cancelled\"}", 22);
 }
 
+/* Declared telemetry ranges. Rolling ranges are computed from an end anchor;
+ * calendar ranges are computed from the controller's valid local clock and a
+ * fixed offset (no DST) and require that clock to be usable. */
+typedef struct {
+    const char *id;
+    int64_t seconds;
+    bool rolling;
+    bool supported;
+    const char *requires;
+} wc_telemetry_range_t;
+
+static const wc_telemetry_range_t g_telemetry_ranges[] = {
+    {"rolling_300s", 300, true, true, NULL},
+    {"rolling_3600s", 3600, true, true, NULL},
+    {"rolling_86400s", 86400, true, true, NULL},
+    {"rolling_604800s", 604800, true, true, NULL},
+    {"calendar_day", 0, false, true, "valid_controller_clock"},
+    {"calendar_week", 0, false, true, "valid_controller_clock"},
+    {"calendar_month", 0, false, true, "valid_controller_clock"},
+    {"calendar_year", 0, false, true, "valid_controller_clock"},
+};
+#define WC_TELEMETRY_RANGE_COUNT \
+    (sizeof(g_telemetry_ranges) / sizeof(g_telemetry_ranges[0]))
+
+/** @brief Find a declared telemetry range by token, or NULL. */
+static const wc_telemetry_range_t *find_telemetry_range(const char *id)
+{
+    for (size_t i = 0; i < WC_TELEMETRY_RANGE_COUNT; i++) {
+        if (strcmp(g_telemetry_ranges[i].id, id) == 0) {
+            return &g_telemetry_ranges[i];
+        }
+    }
+    return NULL;
+}
+
+/** @brief Bucket quality token derived from valid and gap counts. */
+static const char *bucket_quality(uint32_t count, uint32_t gaps)
+{
+    if (count > 0u && gaps > 0u) {
+        return "partial";
+    }
+    if (count > 0u) {
+        return "measured";
+    }
+    if (gaps > 0u) {
+        return "gap_only";
+    }
+    return "empty";
+}
+
+/** @brief Local civil boundaries for a calendar telemetry range. */
+typedef struct {
+    const char *range_id;  /**< Declared range token. */
+    int64_t start_utc;     /**< Half-open UTC query start. */
+    int64_t end_utc;       /**< Half-open UTC query end. */
+    int64_t local_start;   /**< Civil epoch seconds in the fixed offset. */
+    int64_t local_end;     /**< Civil epoch seconds in the fixed offset. */
+    int16_t utc_offset_min; /**< Fixed controller local offset (no DST). */
+} wc_calendar_bounds_t;
+
+/** @brief Civil epoch seconds for a date at local midnight. */
+static int64_t civil_midnight_epoch(int year, int month, int day)
+{
+    irr_calendar_t c = {0};
+    c.year = (uint16_t)year;
+    c.month = (uint8_t)month;
+    c.day = (uint8_t)day;
+    c.valid = true;
+    return irr_calendar_to_epoch(&c);
+}
+
+/**
+ * @brief Derive calendar range boundaries from a validated clock snapshot.
+ *
+ * Day is local today 00:00, week is local Monday 00:00 (day-count weekday,
+ * not locale), month/year are the first local day. The end is the clock's
+ * local civil time clamped to the next period boundary. Both civil boundaries
+ * are shifted by the fixed offset to obtain UTC sample-query seconds.
+ *
+ * @return false when the snapshot lacks a usable local calendar.
+ */
+static bool calendar_range_bounds(const wc_telemetry_range_t *range,
+                                  const irr_clock_snapshot_t *snap,
+                                  wc_calendar_bounds_t *out)
+{
+    const irr_calendar_t *local = &snap->local;
+    if (!snap->valid || !local->valid || local->month < 1u || local->month > 12u ||
+        local->day < 1u || local->day > 31u) {
+        return false;
+    }
+
+    const int year = (int)local->year;
+    const int month = (int)local->month;
+    const int day = (int)local->day;
+    const int days_in_month = irr_days_in_month(year, month);
+    if (days_in_month == 0 || day > days_in_month) {
+        return false;
+    }
+
+    int64_t local_start = 0;
+    int64_t next_start = 0;
+    if (strcmp(range->id, "calendar_day") == 0) {
+        local_start = civil_midnight_epoch(year, month, day);
+        int ny = year;
+        int nm = month;
+        int nd = day + 1;
+        if (nd > days_in_month) {
+            nd = 1;
+            nm++;
+            if (nm > 12) {
+                nm = 1;
+                ny++;
+            }
+        }
+        next_start = civil_midnight_epoch(ny, nm, nd);
+    } else if (strcmp(range->id, "calendar_week") == 0) {
+        const int64_t today = civil_midnight_epoch(year, month, day);
+        const int weekday = irr_epoch_weekday(today); /* Monday == 0 */
+        local_start = today - (int64_t)weekday * 86400;
+        next_start = local_start + 7 * 86400;
+    } else if (strcmp(range->id, "calendar_month") == 0) {
+        local_start = civil_midnight_epoch(year, month, 1);
+        int ny = year;
+        int nm = month + 1;
+        if (nm > 12) {
+            nm = 1;
+            ny++;
+        }
+        next_start = civil_midnight_epoch(ny, nm, 1);
+    } else if (strcmp(range->id, "calendar_year") == 0) {
+        local_start = civil_midnight_epoch(year, 1, 1);
+        next_start = civil_midnight_epoch(year + 1, 1, 1);
+    } else {
+        return false;
+    }
+
+    const int64_t local_now = irr_calendar_to_epoch(local);
+    const int64_t local_end = local_now < next_start ? local_now : next_start;
+    const int64_t offset_sec = (int64_t)snap->fixed_offset_min * 60;
+
+    out->range_id = range->id;
+    out->start_utc = local_start - offset_sec;
+    out->end_utc = local_end - offset_sec;
+    out->local_start = local_start;
+    out->local_end = local_end;
+    out->utc_offset_min = snap->fixed_offset_min;
+    return true;
+}
+
+/** @brief Emit the common half-open UTC query bounds and end anchor.
+ *
+ * Calendar ranges append their civil basis after the unchanged UTC fields;
+ * rolling and caller metadata keep the original shape.
+ */
+static void w_telemetry_range(irr_json_writer_t *w, int64_t start, int64_t end,
+                              const char *anchor,
+                              const wc_calendar_bounds_t *calendar)
+{
+    irr_json_w_key(w, "range");
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "start");
+    irr_json_w_int(w, start);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "end");
+    irr_json_w_int(w, end);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "basis");
+    irr_json_w_string(w, "utc_epoch_s");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "start_inclusive");
+    irr_json_w_bool(w, true);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "end_exclusive");
+    irr_json_w_bool(w, true);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "anchor");
+    irr_json_w_string(w, anchor);
+    if (calendar != NULL) {
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "kind");
+        irr_json_w_string(w, "calendar");
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "range");
+        irr_json_w_string(w, calendar->range_id);
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "local_start");
+        irr_json_w_int(w, calendar->local_start);
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "local_end");
+        irr_json_w_int(w, calendar->local_end);
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "utc_offset_min");
+        irr_json_w_int(w, (int64_t)calendar->utc_offset_min);
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "time_basis");
+        irr_json_w_string(w, "controller_local_fixed_offset_not_utc");
+    }
+    irr_json_w_obj_end(w);
+}
+
+/** @brief Fixed scalar first-page bucket limit used by bucket continuation. */
+#define WC_TELEMETRY_SCALAR_BUCKETS 16u
+
+/** @brief Emit bucket totals, returned entries and capacity truncation.
+ *
+ * The first page (no continuation) keeps the original shape: offset 0 is
+ * implicit and truncation compares the whole range with the fixed page limit.
+ * A continuation page reports its effective offset and the next offset (or
+ * null at the end) so a client can request the following page unambiguously.
+ */
+static void w_telemetry_bucket_bounds(irr_json_writer_t *w, uint64_t total,
+                                      uint32_t returned, uint64_t capacity,
+                                      bool continued, uint64_t offset)
+{
+    const uint64_t remaining = total > offset ? total - offset : 0u;
+    const bool truncated = remaining > capacity;
+    irr_json_w_key(w, "bucket_bounds");
+    irr_json_w_obj_begin(w);
+    if (continued) {
+        irr_json_w_key(w, "offset");
+        irr_json_w_uint(w, offset);
+        irr_json_w_comma(w);
+    }
+    irr_json_w_key(w, "total");
+    irr_json_w_uint(w, total);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "returned");
+    irr_json_w_uint(w, returned);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "truncated");
+    irr_json_w_bool(w, truncated);
+    if (continued) {
+        irr_json_w_comma(w);
+        irr_json_w_key(w, "next_offset");
+        if (truncated) {
+            irr_json_w_uint(w, offset + capacity);
+        } else {
+            irr_json_w_null(w);
+        }
+    }
+    irr_json_w_obj_end(w);
+}
+
+/** @brief Emit typed coverage and always-false completeness. */
+static void w_telemetry_coverage(irr_json_writer_t *w,
+                                 const irr_query_coverage_t *c)
+{
+    irr_json_w_key(w, "coverage");
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "source");
+    irr_json_w_string(w, "hot");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "retained");
+    irr_json_w_uint(w, c->retained);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "capacity");
+    irr_json_w_uint(w, c->capacity);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "matching");
+    irr_json_w_uint(w, c->matching);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "evicted");
+    irr_json_w_uint(w, c->evicted);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "gaps");
+    irr_json_w_uint(w, c->gaps);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "wrapped");
+    irr_json_w_bool(w, c->wrapped);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "ring_exhausted");
+    irr_json_w_bool(w, c->ring_exhausted);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "unknown_time");
+    irr_json_w_uint(w, c->unknown_time);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "invalid_samples");
+    irr_json_w_uint(w, c->invalid_samples);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "unreadable_slots");
+    irr_json_w_uint(w, c->unreadable);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "empty_slots");
+    irr_json_w_uint(w, c->empty);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "complete");
+    irr_json_w_bool(w, c->complete);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "qualification");
+    irr_json_w_string(w, "retained_only_not_complete_history");
+    irr_json_w_obj_end(w);
+}
+
+/** @brief Emit the scalar-channel series identity (unclassified by contract). */
+static void w_scalar_series(irr_json_writer_t *w)
+{
+    irr_json_w_key(w, "series");
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "kind");
+    irr_json_w_string(w, "history_channel");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "channel");
+    irr_json_w_string(w, "any");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "quantity");
+    irr_json_w_string(w, "unclassified_scalar");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "canonical_unit");
+    irr_json_w_null(w);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "conversion");
+    irr_json_w_string(w, "unsupported_no_canonical_unit");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "calibration");
+    irr_json_w_string(w, "unsupported_no_calibration_revision");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "interchangeable");
+    irr_json_w_bool(w, false);
+    irr_json_w_obj_end(w);
+}
+
+/** @brief Map a sensor token to typed quantity/unit/measurement metadata. */
+static void sensor_identity(const char *sensor, const char **quantity,
+                            const char **unit, const char **measurement)
+{
+    *quantity = "unknown";
+    *unit = NULL;
+    *measurement = "unknown";
+    if (strcmp(sensor, "light") == 0) {
+        *quantity = "illuminance";
+        *unit = "lux";
+        *measurement = "supported";
+    } else if (strcmp(sensor, "temp") == 0) {
+        *quantity = "temperature";
+        *unit = "millidegree_celsius";
+        *measurement = "supported";
+    } else if (strcmp(sensor, "moisture") == 0) {
+        *quantity = "soil_moisture_fraction";
+        *unit = "percent";
+        *measurement = "supported";
+    } else if (strcmp(sensor, "pressure") == 0) {
+        *quantity = "pressure";
+        *unit = "pascal";
+        *measurement = "device_dependent";
+    } else if (strcmp(sensor, "flow") == 0) {
+        *quantity = "volume_flow";
+        *unit = "millilitre_per_minute";
+        *measurement = "supported";
+    }
+}
+
+/** @brief Emit one rolling-sensor-ring coverage object (per series). */
+static void w_sensor_coverage(irr_json_writer_t *w,
+                              const irr_wc_sensor_history_t *h)
+{
+    irr_json_w_key(w, "coverage");
+    irr_json_w_obj_begin(w);
+    /* Only a consistent counter pair is evidence; otherwise keep the legacy
+     * unknown shape instead of emitting garbage or retained > capacity. */
+    const bool counters = h->capacity > 0u && h->retained <= h->capacity;
+    irr_json_w_key(w, "source");
+    irr_json_w_string(w, "rolling_sensor_ring");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "retained");
+    if (counters) {
+        irr_json_w_uint(w, h->retained);
+    } else {
+        irr_json_w_null(w);
+    }
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "capacity");
+    if (counters) {
+        irr_json_w_uint(w, h->capacity);
+    } else {
+        irr_json_w_null(w);
+    }
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "ring_exhausted");
+    if (counters) {
+        irr_json_w_bool(w, h->ring_exhausted);
+    } else {
+        irr_json_w_string(w, "unknown");
+    }
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "complete");
+    irr_json_w_bool(w, false);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "qualification");
+    irr_json_w_string(w, "rolling_window_only_not_full_history");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "retention_metadata");
+    irr_json_w_string(w, counters ? "bounded_sensor_ring_source_counters"
+                                  : "unsupported_sensor_source_exposes_no_counters");
+    irr_json_w_obj_end(w);
+}
+
+/** @brief Emit typed sensor series identity and rolling-window qualification. */
+static void w_sensor_series(irr_json_writer_t *w, const char *device,
+                            const char *sensor, int64_t bucket,
+                            const irr_wc_sensor_history_t *h)
+{
+    const char *quantity = NULL, *unit = NULL, *measurement = NULL;
+    sensor_identity(sensor, &quantity, &unit, &measurement);
+    irr_json_w_key(w, "series");
+    irr_json_w_obj_begin(w);
+    irr_json_w_key(w, "kind");
+    irr_json_w_string(w, "device_sensor");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "device");
+    irr_json_w_string(w, device);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "parameter");
+    irr_json_w_string(w, sensor);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "quantity");
+    irr_json_w_string(w, quantity);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "canonical_unit");
+    if (unit != NULL) {
+        irr_json_w_string(w, unit);
+    } else {
+        irr_json_w_null(w);
+    }
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "measurement");
+    irr_json_w_string(w, measurement);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "conversion");
+    irr_json_w_string(w, unit != NULL ? "identity" : "unsupported");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "calibration");
+    irr_json_w_string(w, "unsupported_no_calibration_revision");
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "interchangeable");
+    irr_json_w_bool(w, false);
+    irr_json_w_comma(w);
+    irr_json_w_key(w, "bucket_sec");
+    irr_json_w_int(w, bucket);
+    irr_json_w_obj_end(w);
+
+    irr_json_w_comma(w);
+    w_sensor_coverage(w, h);
+}
+
 /** @brief Handle GET /history/telemetry. */
 static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    bool have_offset = false;
+    uint64_t bucket_offset = 0u;
+    switch (query_telemetry_params(req, &have_offset, &bucket_offset)) {
+    case WC_TELEMETRY_PARAMS_UNKNOWN: {
+        const char *body = "{\"error\":\"unknown_parameter\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_TELEMETRY_PARAMS_DUPLICATE: {
+        const char *body = "{\"error\":\"duplicate_parameter\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_TELEMETRY_PARAMS_BAD_OFFSET: {
+        const char *body = "{\"error\":\"bucket_offset_invalid\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_TELEMETRY_PARAMS_OK:
+    default:
+        break;
+    }
+
     int64_t start = 0, end = 0, bucket = 100;
-    if (!query_int(req, "start", &start) || !query_int(req, "end", &end)) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+    const bool have_start = query_int(req, "start", &start);
+    const bool have_end = query_int(req, "end", &end);
+    char range_token[24];
+    const bool have_range = wc_query_str(req, "range", range_token,
+                                         sizeof(range_token));
+    const wc_telemetry_range_t *range = NULL;
+    const char *anchor = "caller_supplied";
+    wc_calendar_bounds_t calendar = {0};
+    bool is_calendar = false;
+    if (have_range) {
+        range = find_telemetry_range(range_token);
+        if (range == NULL || !range->supported) {
+            const char *body = "{\"error\":\"unsupported_range\"}";
+            irr_http_respond_json(resp, 400, body, strlen(body));
+            return;
+        }
+        if (range->rolling) {
+            if (!have_end || have_start) {
+                const char *body = "{\"error\":\"range_conflict\"}";
+                irr_http_respond_json(resp, 400, body, strlen(body));
+                return;
+            }
+            if (end < INT64_MIN + range->seconds) {
+                bad_request(resp);
+                return;
+            }
+            start = end - range->seconds;
+            anchor = "rolling_end";
+        } else {
+            if (have_start || have_end) {
+                const char *body = "{\"error\":\"range_conflict\"}";
+                irr_http_respond_json(resp, 400, body, strlen(body));
+                return;
+            }
+            irr_clock_snapshot_t clock;
+            if (!irr_wc_api_read_clock(&clock) || !clock.valid ||
+                !calendar_range_bounds(range, &clock, &calendar)) {
+                const char *body = "{\"error\":\"clock_unavailable\"}";
+                irr_http_respond_json(resp, 400, body, strlen(body));
+                return;
+            }
+            start = calendar.start_utc;
+            end = calendar.end_utc;
+            anchor = "controller_local_fixed_offset";
+            is_calendar = true;
+        }
+    } else if (!have_start || !have_end) {
+        bad_request(resp);
         return;
     }
     (void)query_int(req, "bucket", &bucket);
-    if (bucket <= 0 || end <= start) {
-        irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
+    if (bucket <= 0 || end < start || (!is_calendar && end <= start)) {
+        bad_request(resp);
         return;
+    }
+    const uint64_t span = (uint64_t)end - (uint64_t)start;
+    const uint64_t bucket_total = span / (uint64_t)bucket +
+        ((span % (uint64_t)bucket) != 0u ? 1u : 0u);
+
+    if (have_offset && bucket_offset > bucket_total) {
+        const char *body = "{\"error\":\"bucket_offset_out_of_range\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    int64_t page_start = start;
+    if (have_offset) {
+        if (bucket_offset < bucket_total) {
+            /* The offset is bounded by bucket_total, so the shifted edge stays
+             * inside (start, end) and cannot overflow the signed delta. */
+            const uint64_t step = bucket_offset * (uint64_t)bucket;
+            page_start = (int64_t)((uint64_t)start + step);
+        } else {
+            page_start = end; /* offset == total: empty final page */
+        }
     }
 
     /* Per-device/sensor series (D7): forward to the sim's rolling sensor ring. */
@@ -2058,11 +3928,30 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
     const bool have_device = wc_query_str(req, "device", device, sizeof(device));
     const bool have_sensor = wc_query_str(req, "sensor", sensor, sizeof(sensor));
 
+    if (have_device != have_sensor) {
+        const char *body = "{\"error\":\"device_sensor_pair_required\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    if (have_device && g_world_src.read_sensor_history == NULL) {
+        /* Do not silently reinterpret a typed device/sensor request as the
+         * unclassified scalar channel. */
+        const char *body = "{\"error\":\"telemetry_source_unsupported\"}";
+        irr_http_respond_json(resp, 501, body, strlen(body));
+        return;
+    }
+
     if (have_device && have_sensor && g_world_src.read_sensor_history != NULL) {
-        irr_wc_sensor_history_t h;
-        g_world_src.read_sensor_history(device, sensor, start, end,
+        irr_wc_sensor_history_t h = {0};
+        g_world_src.read_sensor_history(device, sensor, page_start, end,
                                         (uint32_t)bucket, &h);
-        char buf[4096];
+        uint32_t returned = 0;
+        for (uint32_t i = 0; i < IRR_WC_SENSOR_BUCKETS; i++) {
+            if (h.buckets[i].has_data) {
+                returned++;
+            }
+        }
+        char buf[12288];
         irr_json_writer_t w;
         irr_json_writer_init(&w, buf, sizeof(buf));
         irr_json_w_obj_begin(&w);
@@ -2075,8 +3964,16 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
         irr_json_w_key(&w, "bucket_sec");
         irr_json_w_int(&w, bucket);
         irr_json_w_comma(&w);
+        w_telemetry_range(&w, start, end, anchor, is_calendar ? &calendar : NULL);
+        irr_json_w_comma(&w);
+        w_telemetry_bucket_bounds(&w, bucket_total, returned,
+                                  IRR_WC_SENSOR_BUCKETS, have_offset,
+                                  have_offset ? bucket_offset : 0u);
+        irr_json_w_comma(&w);
         irr_json_w_key(&w, "uncertain");
         irr_json_w_uint(&w, 0);
+        irr_json_w_comma(&w);
+        w_sensor_series(&w, device, sensor, bucket, &h);
         irr_json_w_comma(&w);
         irr_json_w_key(&w, "buckets");
         irr_json_w_array_begin(&w);
@@ -2100,6 +3997,9 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
             irr_json_w_key(&w, "gaps");
             irr_json_w_uint(&w, 0);
             irr_json_w_comma(&w);
+            irr_json_w_key(&w, "quality");
+            irr_json_w_string(&w, bucket_quality(b->count, 0u));
+            irr_json_w_comma(&w);
             irr_json_w_key(&w, "min");
             irr_json_w_int(&w, b->min);
             irr_json_w_comma(&w);
@@ -2120,17 +4020,30 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
         return;
     }
 
-    irr_query_bucket_t buckets[16];
+    irr_query_bucket_t buckets[WC_TELEMETRY_SCALAR_BUCKETS];
     uint32_t uncertain = 0;
-    uint32_t n = irr_query_aggregate(hist(), IRR_QUERY_CHANNEL_ANY, start, end, bucket,
-                                     buckets, 16u, &uncertain);
+    uint32_t n = irr_query_aggregate(hist(), IRR_QUERY_CHANNEL_ANY, page_start,
+                                     end, bucket, buckets,
+                                     WC_TELEMETRY_SCALAR_BUCKETS, &uncertain);
+    irr_query_coverage_t coverage;
+    irr_query_coverage_fill(hist(), IRR_QUERY_CHANNEL_ANY, &coverage);
 
-    char buf[2048];
+    char buf[4096];
     irr_json_writer_t w;
     irr_json_writer_init(&w, buf, sizeof(buf));
     irr_json_w_obj_begin(&w);
     irr_json_w_key(&w, "bucket_sec");
     irr_json_w_int(&w, bucket);
+    irr_json_w_comma(&w);
+    w_telemetry_range(&w, start, end, anchor, is_calendar ? &calendar : NULL);
+    irr_json_w_comma(&w);
+    w_telemetry_bucket_bounds(&w, bucket_total, n,
+                              WC_TELEMETRY_SCALAR_BUCKETS, have_offset,
+                              have_offset ? bucket_offset : 0u);
+    irr_json_w_comma(&w);
+    w_telemetry_coverage(&w, &coverage);
+    irr_json_w_comma(&w);
+    w_scalar_series(&w);
     irr_json_w_comma(&w);
     irr_json_w_key(&w, "uncertain");
     irr_json_w_uint(&w, uncertain);
@@ -2151,6 +4064,9 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
         irr_json_w_key(&w, "gaps");
         irr_json_w_uint(&w, buckets[i].gaps);
         irr_json_w_comma(&w);
+        irr_json_w_key(&w, "quality");
+        irr_json_w_string(&w, bucket_quality(buckets[i].count, buckets[i].gaps));
+        irr_json_w_comma(&w);
         irr_json_w_key(&w, "min");
         irr_json_w_int(&w, buckets[i].has_data ? buckets[i].min : 0);
         irr_json_w_comma(&w);
@@ -2163,6 +4079,256 @@ static void handle_telemetry(const irr_http_request_t *req, irr_http_response_t 
     }
     irr_json_w_array_end(&w);
     irr_json_w_obj_end(&w);
+    respond_json_body(resp, 200, &w);
+}
+
+/** @brief Handle GET /history/telemetry/series (bounded multi-series). */
+static void handle_telemetry_series(const irr_http_request_t *req,
+                                    irr_http_response_t *resp)
+{
+    bool have_offset = false;
+    uint64_t bucket_offset = 0u;
+    bool have_series = false;
+    const char *series_value = NULL;
+    size_t series_len = 0u;
+    switch (query_telemetry_series_params(req, &have_offset, &bucket_offset,
+                                          &have_series, &series_value,
+                                          &series_len)) {
+    case WC_TELEMETRY_PARAMS_UNKNOWN: {
+        const char *body = "{\"error\":\"unknown_parameter\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_TELEMETRY_PARAMS_DUPLICATE: {
+        const char *body = "{\"error\":\"duplicate_parameter\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_TELEMETRY_PARAMS_BAD_OFFSET: {
+        const char *body = "{\"error\":\"bucket_offset_invalid\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_TELEMETRY_PARAMS_OK:
+    default:
+        break;
+    }
+
+    if (!have_series) {
+        const char *body = "{\"error\":\"series_parameter_required\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    wc_telemetry_series_pair_t pairs[WC_TELEMETRY_SERIES_MAX];
+    size_t pair_count = 0u;
+    switch (parse_series_list(series_value, series_len, pairs, &pair_count)) {
+    case WC_SERIES_PARSE_TOO_MANY: {
+        const char *body = "{\"error\":\"series_too_many\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_SERIES_PARSE_DUPLICATE: {
+        const char *body = "{\"error\":\"series_duplicate\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_SERIES_PARSE_INVALID: {
+        const char *body = "{\"error\":\"series_invalid\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    case WC_SERIES_PARSE_OK:
+    default:
+        break;
+    }
+
+    int64_t start = 0, end = 0, bucket = 100;
+    const bool have_start = query_int(req, "start", &start);
+    const bool have_end = query_int(req, "end", &end);
+    char range_token[24];
+    const bool have_range = wc_query_str(req, "range", range_token,
+                                         sizeof(range_token));
+    const wc_telemetry_range_t *range = NULL;
+    const char *anchor = "caller_supplied";
+    wc_calendar_bounds_t calendar = {0};
+    bool is_calendar = false;
+    if (have_range) {
+        range = find_telemetry_range(range_token);
+        if (range == NULL || !range->supported) {
+            const char *body = "{\"error\":\"unsupported_range\"}";
+            irr_http_respond_json(resp, 400, body, strlen(body));
+            return;
+        }
+        if (range->rolling) {
+            if (!have_end || have_start) {
+                const char *body = "{\"error\":\"range_conflict\"}";
+                irr_http_respond_json(resp, 400, body, strlen(body));
+                return;
+            }
+            if (end < INT64_MIN + range->seconds) {
+                bad_request(resp);
+                return;
+            }
+            start = end - range->seconds;
+            anchor = "rolling_end";
+        } else {
+            if (have_start || have_end) {
+                const char *body = "{\"error\":\"range_conflict\"}";
+                irr_http_respond_json(resp, 400, body, strlen(body));
+                return;
+            }
+            irr_clock_snapshot_t clock;
+            if (!irr_wc_api_read_clock(&clock) || !clock.valid ||
+                !calendar_range_bounds(range, &clock, &calendar)) {
+                const char *body = "{\"error\":\"clock_unavailable\"}";
+                irr_http_respond_json(resp, 400, body, strlen(body));
+                return;
+            }
+            start = calendar.start_utc;
+            end = calendar.end_utc;
+            anchor = "controller_local_fixed_offset";
+            is_calendar = true;
+        }
+    } else if (!have_start || !have_end) {
+        bad_request(resp);
+        return;
+    }
+    (void)query_int(req, "bucket", &bucket);
+    if (bucket <= 0 || end < start || (!is_calendar && end <= start)) {
+        bad_request(resp);
+        return;
+    }
+    const uint64_t span = (uint64_t)end - (uint64_t)start;
+    const uint64_t bucket_total = span / (uint64_t)bucket +
+        ((span % (uint64_t)bucket) != 0u ? 1u : 0u);
+
+    if (have_offset && bucket_offset > bucket_total) {
+        const char *body = "{\"error\":\"bucket_offset_out_of_range\"}";
+        irr_http_respond_json(resp, 400, body, strlen(body));
+        return;
+    }
+    int64_t page_start = start;
+    if (have_offset) {
+        if (bucket_offset < bucket_total) {
+            const uint64_t step = bucket_offset * (uint64_t)bucket;
+            page_start = (int64_t)((uint64_t)start + step);
+        } else {
+            page_start = end;
+        }
+    }
+    const uint64_t page_index = have_offset ? bucket_offset : 0u;
+    const uint64_t remaining = bucket_total > page_index
+        ? bucket_total - page_index : 0u;
+    const uint32_t slots = remaining > WC_TELEMETRY_SERIES_BUCKETS
+        ? WC_TELEMETRY_SERIES_BUCKETS : (uint32_t)remaining;
+
+    if (g_world_src.read_sensor_history == NULL) {
+        const char *body = "{\"error\":\"telemetry_source_unsupported\"}";
+        irr_http_respond_json(resp, 503, body, strlen(body));
+        return;
+    }
+
+    /* The JSON body is assembled completely before it is sent, so a source
+     * that cannot supply any pair fails the whole request with no partial
+     * series. */
+    char buf[24576];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "series");
+    irr_json_w_array_begin(&w);
+    for (size_t p = 0u; p < pair_count; p++) {
+        const wc_telemetry_series_pair_t *pair = &pairs[p];
+        irr_wc_sensor_history_t h;
+        memset(&h, 0, sizeof(h));
+        g_world_src.read_sensor_history(pair->device, pair->sensor, page_start,
+                                        end, (uint32_t)bucket, &h);
+        if (h.count > IRR_WC_SENSOR_BUCKETS) {
+            internal_error(resp);
+            return;
+        }
+        if (p != 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "device");
+        irr_json_w_string(&w, pair->device);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "sensor");
+        irr_json_w_string(&w, pair->sensor);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "parameter");
+        if (h.parameter[0] != '\0') {
+            irr_json_w_string(&w, h.parameter);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "unit");
+        if (h.unit[0] != '\0') {
+            irr_json_w_string(&w, h.unit);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "buckets");
+        irr_json_w_array_begin(&w);
+        for (uint32_t i = 0u; i < slots; i++) {
+            const irr_wc_sensor_bucket_t *b = &h.buckets[i];
+            const uint32_t count = b->has_data ? b->count : 0u;
+            if (i != 0u) {
+                irr_json_w_comma(&w);
+            }
+            irr_json_w_obj_begin(&w);
+            irr_json_w_key(&w, "t");
+            irr_json_w_int(&w, page_start + (int64_t)i * bucket);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "count");
+            irr_json_w_uint(&w, count);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "gaps");
+            irr_json_w_uint(&w, 0u);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "quality");
+            irr_json_w_string(&w, bucket_quality(count, 0u));
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "min");
+            irr_json_w_int(&w, b->has_data ? b->min : 0);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "max");
+            irr_json_w_int(&w, b->has_data ? b->max : 0);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "mean");
+            irr_json_w_int(&w, b->has_data ? b->mean : 0);
+            irr_json_w_obj_end(&w);
+        }
+        irr_json_w_array_end(&w);
+        irr_json_w_comma(&w);
+        w_sensor_coverage(&w, &h);
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+    w_telemetry_range(&w, start, end, anchor, is_calendar ? &calendar : NULL);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "bucket_sec");
+    irr_json_w_int(&w, bucket);
+    irr_json_w_comma(&w);
+    w_telemetry_bucket_bounds(&w, bucket_total, slots,
+                              WC_TELEMETRY_SERIES_BUCKETS, have_offset,
+                              have_offset ? bucket_offset : 0u);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "complete");
+    irr_json_w_bool(&w, false);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "time_basis");
+    irr_json_w_string(&w, is_calendar
+        ? "controller_local_fixed_offset_not_utc" : "utc_epoch_s");
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
     respond_json_body(resp, 200, &w);
 }
 
@@ -2185,7 +4351,7 @@ static void handle_update_begin(const irr_http_request_t *req, irr_http_response
         int64_t v = 0;
         if (strcmp(key, "role") == 0 || strcmp(key, "version") == 0 ||
             strcmp(key, "length") == 0 || strcmp(key, "hash") == 0) {
-            if (!irr_json_read_int(&r, &v)) {
+            if (!irr_json_read_int(&r, &v) || v < 0 || v > UINT32_MAX) {
                 irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
                 return;
             }
@@ -2223,6 +4389,7 @@ static void handle_update_begin(const irr_http_request_t *req, irr_http_response
 /** @brief Handle POST /updates/chunk. */
 static void handle_update_chunk(const irr_http_request_t *req, irr_http_response_t *resp)
 {
+    if (owner_reject_legacy(resp)) return;
     /* Body: {"data":"<base64 or raw?>"} -- host model uses raw body bytes. */
     if (req->body_len == 0u) {
         irr_http_respond_json(resp, 400, "{\"error\":\"bad_request\"}", 22);
@@ -2380,6 +4547,365 @@ static void handle_telemetry_devices(const irr_http_request_t *req, irr_http_res
         irr_json_w_obj_end(&w);
         irr_json_w_obj_end(&w);
     }
+    irr_json_w_array_end(&w);
+    irr_json_w_obj_end(&w);
+    if (w.overflow) {
+        internal_error(resp);
+        return;
+    }
+    respond_json_body(resp, 200, &w);
+}
+
+/* Typed telemetry catalog parameters. Quantity kinds are deliberately distinct
+ * for every percent-valued parameter: a shared unit never implies that battery,
+ * moisture and tank capacity are interchangeable. Conversion and calibration
+ * are reported as unsupported where the retained store has no such metadata. */
+typedef struct {
+    const char *id;
+    const char *scope;
+    const char *quantity;
+    const char *unit; /**< NULL when no canonical unit is known. */
+    const char *measurement;
+    bool conversion_supported;
+} wc_catalog_parameter_t;
+
+static const wc_catalog_parameter_t g_catalog_parameters[] = {
+    {"current.battery_pct", "current", "battery_state_of_charge", "percent", "supported", true},
+    {"current.flow_ml_min", "current", "volume_flow", "millilitre_per_minute", "supported", true},
+    {"current.capacity_pct", "current", "tank_fill_fraction", "percent", "supported", true},
+    {"current.capacity_ml", "current", "volume", "millilitre", "supported", true},
+    {"current.water_ml", "current", "volume", "millilitre", "supported", true},
+    {"vc.light_lux", "vc", "illuminance", "lux", "supported", true},
+    {"vc.temp_mc", "vc", "temperature", "millidegree_celsius", "supported", true},
+    {"vc.moisture_pct", "vc", "soil_moisture_fraction", "percent", "supported", true},
+    {"vc.pressure_pa", "vc", "pressure", "pascal", "model_only_not_measured", true},
+    {"pc.flow_ml_min", "pc", "volume_flow", "millilitre_per_minute", "supported", true},
+    {"pc.delivered_ml", "pc", "volume", "millilitre", "supported", true},
+    {"pc.pressure_in_pa", "pc", "pressure", "pascal", "supported", true},
+    {"pc.pressure_out_pa", "pc", "pressure", "pascal", "supported", true},
+    {"history.telemetry.scalar", "history_channel", "unclassified_scalar", NULL, "unsupported", false},
+};
+#define WC_CATALOG_PARAMETER_COUNT \
+    (sizeof(g_catalog_parameters) / sizeof(g_catalog_parameters[0]))
+
+/** @brief Latest retained sample with a trusted epoch, or false when none. */
+static bool latest_trusted_epoch(const irr_history_t *h, int64_t *out)
+{
+    bool found = false;
+    int64_t best = 0;
+    uint32_t cap = irr_history_capacity(h);
+    for (uint32_t slot = 0; slot < cap; slot++) {
+        irr_history_sample_t s;
+        if (irr_history_read_physical(h, slot, &s) != IRR_HISTORY_OK) {
+            continue;
+        }
+        if ((s.flags & IRR_HISTORY_FLAG_TIME_VALID) == 0u) {
+            continue;
+        }
+        if (!found || s.ts_epoch > best) {
+            found = true;
+            best = s.ts_epoch;
+        }
+    }
+    if (found && out != NULL) {
+        *out = best;
+    }
+    return found;
+}
+
+/** @brief Handle GET /telemetry/catalog. */
+static void handle_telemetry_catalog(const irr_http_request_t *req,
+                                     irr_http_response_t *resp)
+{
+    int64_t anchor_epoch = 0;
+    char end_token[24];
+    const bool have_end_arg = wc_query_str(req, "end", end_token,
+                                           sizeof(end_token));
+    if (have_end_arg && !query_int(req, "end", &anchor_epoch)) {
+        bad_request(resp);
+        return;
+    }
+    const bool have_anchor = have_end_arg ||
+        latest_trusted_epoch(hist(), &anchor_epoch);
+    const char *anchor_kind = have_end_arg
+        ? "caller_supplied"
+        : (have_anchor ? "retained_latest" : "unknown");
+
+    irr_wc_topology_t topo;
+    const bool have_topology = wc_read_topology(&topo);
+    irr_query_coverage_t coverage;
+    irr_query_coverage_fill(hist(), IRR_QUERY_CHANNEL_ANY, &coverage);
+
+    char buf[16384];
+    irr_json_writer_t w;
+    irr_json_writer_init(&w, buf, sizeof(buf));
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "schema");
+    irr_json_w_int(&w, 1);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "value_model");
+    irr_json_w_string(&w, "legacy_signed_scalar_with_typed_identity");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "qualification");
+    irr_json_w_string(&w, "retained_catalog_not_complete_history");
+    irr_json_w_comma(&w);
+
+    irr_json_w_key(&w, "bounds");
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "basis");
+    irr_json_w_string(&w, "utc_epoch_s");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "start_inclusive");
+    irr_json_w_bool(&w, true);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "end_exclusive");
+    irr_json_w_bool(&w, true);
+    irr_json_w_obj_end(&w);
+    irr_json_w_comma(&w);
+
+    irr_json_w_key(&w, "end_anchor");
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "kind");
+    irr_json_w_string(&w, anchor_kind);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "epoch");
+    if (have_anchor) {
+        irr_json_w_int(&w, anchor_epoch);
+    } else {
+        irr_json_w_null(&w);
+    }
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "channel");
+    irr_json_w_string(&w, "any");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "end_exclusive");
+    irr_json_w_bool(&w, true);
+    irr_json_w_obj_end(&w);
+    irr_json_w_comma(&w);
+
+    irr_json_w_key(&w, "ranges");
+    irr_json_w_array_begin(&w);
+    for (size_t i = 0; i < WC_TELEMETRY_RANGE_COUNT; i++) {
+        const wc_telemetry_range_t *r = &g_telemetry_ranges[i];
+        if (i != 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "id");
+        irr_json_w_string(&w, r->id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "kind");
+        irr_json_w_string(&w, r->rolling ? "rolling" : "calendar");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "seconds");
+        if (r->rolling) {
+            irr_json_w_int(&w, r->seconds);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "supported");
+        irr_json_w_bool(&w, r->supported);
+        if (r->requires != NULL) {
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "requires");
+            irr_json_w_string(&w, r->requires);
+        }
+        irr_json_w_comma(&w);
+        if (r->rolling) {
+            const bool start_ok = r->supported && have_anchor &&
+                anchor_epoch >= INT64_MIN + r->seconds;
+            irr_json_w_key(&w, "start");
+            if (start_ok) {
+                irr_json_w_int(&w, anchor_epoch - r->seconds);
+            } else {
+                irr_json_w_null(&w);
+            }
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "end");
+            if (r->supported && have_anchor) {
+                irr_json_w_int(&w, anchor_epoch);
+            } else {
+                irr_json_w_null(&w);
+            }
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "reason");
+            irr_json_w_string(&w, start_ok ? "rolling_from_end_anchor"
+                                          : "end_anchor_underflow");
+        } else {
+            irr_json_w_key(&w, "start");
+            irr_json_w_null(&w);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "end");
+            irr_json_w_null(&w);
+            irr_json_w_comma(&w);
+            irr_json_w_key(&w, "reason");
+            irr_json_w_string(&w, "requires_valid_controller_clock");
+        }
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+
+    irr_json_w_key(&w, "buckets");
+    irr_json_w_obj_begin(&w);
+    irr_json_w_key(&w, "bounded");
+    irr_json_w_bool(&w, true);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "max_scalar_buckets");
+    irr_json_w_uint(&w, 16u);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "max_sensor_buckets");
+    irr_json_w_uint(&w, IRR_WC_SENSOR_BUCKETS);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "min_width_s");
+    irr_json_w_int(&w, 1);
+    irr_json_w_obj_end(&w);
+    irr_json_w_comma(&w);
+
+    irr_json_w_key(&w, "devices_status");
+    irr_json_w_string(&w, have_topology ? "supported" : "unsupported");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "devices_reason");
+    irr_json_w_string(&w, have_topology ? "topology_projection"
+                                       : "no_topology_source");
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "devices");
+    irr_json_w_array_begin(&w);
+    bool first_device = true;
+    for (uint8_t i = 0; have_topology && i < topo.pc_count; i++) {
+        const irr_wc_pc_t *pc = &topo.pcs[i];
+        if (!first_device) {
+            irr_json_w_comma(&w);
+        }
+        first_device = false;
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "kind");
+        irr_json_w_string(&w, "pc");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "serial");
+        irr_json_w_string(&w, pc->serial);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pc");
+        irr_json_w_uint(&w, pc->id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "online");
+        irr_json_w_bool(&w, pc->online);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "lifecycle");
+        irr_json_w_string(&w, pc->online ? "online" : "offline");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "retired");
+        irr_json_w_null(&w);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "identity_source");
+        irr_json_w_string(&w, "topology_projection");
+        irr_json_w_obj_end(&w);
+    }
+    for (uint8_t i = 0; have_topology && i < topo.net_vc_count; i++) {
+        const irr_wc_net_vc_t *vc = &topo.net_vcs[i];
+        if (!first_device) {
+            irr_json_w_comma(&w);
+        }
+        first_device = false;
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "kind");
+        irr_json_w_string(&w, "vc");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "serial");
+        irr_json_w_string(&w, vc->serial);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "pc");
+        irr_json_w_uint(&w, vc->pc_id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "line");
+        irr_json_w_uint(&w, vc->line_id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "online");
+        irr_json_w_bool(&w, vc->online);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "lifecycle");
+        irr_json_w_string(&w, vc->online ? "online" : "offline");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "retired");
+        irr_json_w_null(&w);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "identity_source");
+        irr_json_w_string(&w, "topology_projection");
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+
+    irr_json_w_key(&w, "parameters");
+    irr_json_w_array_begin(&w);
+    for (size_t i = 0; i < WC_CATALOG_PARAMETER_COUNT; i++) {
+        const wc_catalog_parameter_t *p = &g_catalog_parameters[i];
+        if (i != 0u) {
+            irr_json_w_comma(&w);
+        }
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "id");
+        irr_json_w_string(&w, p->id);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "scope");
+        irr_json_w_string(&w, p->scope);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "quantity");
+        irr_json_w_string(&w, p->quantity);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "canonical_unit");
+        if (p->unit != NULL) {
+            irr_json_w_string(&w, p->unit);
+        } else {
+            irr_json_w_null(&w);
+        }
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "measurement");
+        irr_json_w_string(&w, p->measurement);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "interchangeable");
+        irr_json_w_bool(&w, false);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "compatible_with");
+        irr_json_w_array_begin(&w);
+        irr_json_w_array_end(&w);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "conversion");
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "status");
+        irr_json_w_string(&w, p->conversion_supported
+                                 ? "identity"
+                                 : "unsupported_no_canonical_unit");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "supported");
+        irr_json_w_bool(&w, p->conversion_supported);
+        irr_json_w_obj_end(&w);
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "calibration");
+        irr_json_w_obj_begin(&w);
+        irr_json_w_key(&w, "status");
+        irr_json_w_string(&w, "unsupported");
+        irr_json_w_comma(&w);
+        irr_json_w_key(&w, "revision");
+        irr_json_w_null(&w);
+        irr_json_w_obj_end(&w);
+        irr_json_w_obj_end(&w);
+    }
+    irr_json_w_array_end(&w);
+    irr_json_w_comma(&w);
+
+    w_telemetry_coverage(&w, &coverage);
+    irr_json_w_comma(&w);
+    irr_json_w_key(&w, "unsupported");
+    irr_json_w_array_begin(&w);
+    irr_json_w_string(&w, "retired_identity");
+    irr_json_w_comma(&w);
+    irr_json_w_string(&w, "calendar_ranges");
+    irr_json_w_comma(&w);
+    irr_json_w_string(&w, "calibration_revision");
+    irr_json_w_comma(&w);
+    irr_json_w_string(&w, "history_scalar_unit");
     irr_json_w_array_end(&w);
     irr_json_w_obj_end(&w);
     if (w.overflow) {
@@ -5181,16 +7707,23 @@ static const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/control/arm", irr_wc_configuration_arm},
     {"GET", "/api/v1/config/owner", irr_wc_configuration_status},
     {"GET", "/api/v1/config/owner/zones", irr_wc_configuration_zones},
+    {"GET", "/api/v1/config/owner/export", irr_wc_configuration_export},
     {"GET", "/api/v1/config/owner/preview", irr_wc_configuration_preview},
     {"POST", "/api/v1/config/owner/validate", irr_wc_configuration_validate},
+    {"POST", "/api/v1/config/owner/import/validate", irr_wc_configuration_import_validate},
+    {"POST", "/api/v1/config/owner/import/apply", irr_wc_configuration_import_apply},
+    {"POST", "/api/v1/config/owner/import/reset", irr_wc_configuration_import_reset},
     {"GET", "/api/v1/config/owner/explain", irr_wc_configuration_explain},
     {"POST", "/api/v1/config/owner/zones", irr_wc_configuration_upsert},
     {"POST", "/api/v1/config/owner/zones/delete", irr_wc_configuration_delete},
     {"GET", "/api/v1/status", handle_status},
     {"GET", "/api/v1/devices", handle_devices},
     {"GET", "/api/v1/network", handle_network},
+    {"GET", "/api/v1/diagnostics/fault-acks", handle_fault_acks_get},
+    {"POST", "/api/v1/diagnostics/fault-acks/ack", handle_fault_acks_ack},
     {"GET", "/api/v1/telemetry/current", handle_telemetry_current},
     {"GET", "/api/v1/telemetry/devices", handle_telemetry_devices},
+    {"GET", "/api/v1/telemetry/catalog", handle_telemetry_catalog},
     {"GET", "/api/v1/watering/status", handle_watering_status},
     {"GET", "/api/v1/control", handle_control},
     {"POST", "/api/v1/control/mode", handle_control_mode},
@@ -5213,6 +7746,8 @@ static const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/config/zones/vc/reassign", handle_config_zones_vc_reassign},
     {"GET", "/api/v1/config/network", handle_config_network_get},
     {"POST", "/api/v1/config/network", handle_config_network_post},
+    {"GET", "/api/v1/config/soil-calibrations", handle_soil_calibrations_get},
+    {"POST", "/api/v1/config/soil-calibrations", handle_soil_calibrations_post},
     {"GET", "/api/v1/config/settings", handle_config_settings_get},
     {"POST", "/api/v1/config/settings", handle_config_settings_post},
     {"POST", "/api/v1/watering/start", handle_watering_start},
@@ -5229,12 +7764,15 @@ static const irr_http_route_t g_routes[] = {
     {"POST", "/api/v1/check-runs", handle_checkrun_start},
     {"GET", "/api/v1/check-runs", handle_checkrun_list},
     {"POST", "/api/v1/check-runs/cancel", handle_checkrun_cancel},
+    {"GET", "/api/v1/history/events", handle_history_events},
+    {"GET", "/api/v1/history/telemetry/series", handle_telemetry_series},
     {"GET", "/api/v1/history/telemetry", handle_telemetry},
     {"GET", "/api/v1/history/logs", handle_history_logs},
     {"GET", "/api/v1/history/pages", handle_history_pages},
     {"GET", "/api/v1/history/export", handle_history_export},
     {"GET", "/api/v1/history/export/qualified", handle_history_export_qualified},
     {"GET", "/api/v1/history/usage", handle_history_usage},
+    {"GET", "/api/v1/history/usage/canonical", handle_history_usage_canonical},
     {"POST", "/api/v1/updates/begin", handle_update_begin},
     {"POST", "/api/v1/updates/chunk", handle_update_chunk},
     {"POST", "/api/v1/updates/activate", handle_update_activate},

@@ -38,8 +38,12 @@ extern "C" {
 #define IRR_HTTP_MAX_QUERY 256
 /** @brief Request/header line buffer size in bytes, including the terminator. */
 #define IRR_HTTP_MAX_HEADER_LINE 1024
-/** @brief Maximum accepted request body size in bytes. */
-#define IRR_HTTP_MAX_BODY 4096
+/** @brief Maximum accepted request body size in bytes.
+ *
+ * Host/simulator HTTP only: large enough for a full 36-zone configuration
+ * import (~15 KiB) with a strict 32 KiB bound. Target firmware does not compile
+ * this server; raising it does not change target RAM budgets. */
+#define IRR_HTTP_MAX_BODY 32768
 /** @brief Content-Type and Accept-Encoding buffer size in bytes, including the
  *         terminator. */
 #define IRR_HTTP_MAX_CONTENT_TYPE 64

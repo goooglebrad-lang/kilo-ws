@@ -11,12 +11,14 @@ class Element {
   get textContent() { return [this.ownText, ...this.children.map(child => child.textContent)].join(" "); }
   set innerHTML(value) { this.ownText = value; this.children = []; }
   addEventListener(name, fn) { this[name] = fn; }
+  setAttribute() {}
 }
 
 function harness() {
   const elements = {}, state = { telemetryReceivedAt: 0, environmentReceivedAt: 0 };
   const context = vm.createContext({ console, performance: { now: () => 0 }, SNAPSHOT_MAX_AGE_MS: 6000,
-    state, snapshotFresh: () => true, liveHealth: () => "unknown",
+    state, snapshotFresh: () => true, liveHealth: () => "unknown", currentBudget: () => null,
+    currentRoute: () => "dashboard",
     setState: patch => Object.assign(state, patch),
     document: { createElement: tag => new Element(tag),
       getElementById: id => elements[id] ||= new Element("div") },
@@ -100,4 +102,20 @@ test("dashboard and diagnostics suppress unqualified VC pressure even with optim
     assert.match(el.textContent, /321 lx/); assert.match(el.textContent, /23.00/);
     assert.doesNotMatch(el.textContent, /987654|pressure|\bPa\b/i);
   }
+});
+
+test("Home shows on-time only when uptime is explicitly qualified", () => {
+  const h = harness();
+  h.state.telemetry = { uptime_s: 1296000, battery_pct: 80, flow_ml_min: 5, capacity_pct: 50,
+    valid: { battery: true, flow: true, capacity: true } };
+  h.state.telemetryReceivedAt = 0;
+  h.state.status = {};
+  const el = h.run("document.createElement('div')");
+  h.context.el = el;
+  h.run("renderStatusCard(el, state.telemetry, null, state.status)");
+  assert.match(el.textContent, /Uptime unavailable/i);
+  assert.doesNotMatch(el.textContent, /1296000|15 days/);
+  h.state.telemetry = { ...h.state.telemetry, valid: { ...h.state.telemetry.valid, uptime: true } };
+  h.run("renderStatusCard(el, state.telemetry, null, state.status)");
+  assert.match(el.textContent, /Uptime 15 d/);
 });

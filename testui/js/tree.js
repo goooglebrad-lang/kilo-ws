@@ -161,4 +161,5 @@ function renderTree(topology) {
   }
 
   tree.appendChild(ul);
+  syncFixtureControls();
 }

@@ -21,6 +21,9 @@ static unsigned identities;
 static irr_operation_page_t history_page;
 static irr_operation_store_status_t history_status;
 static unsigned history_reads;
+static irr_operation_view_t history_entries[IRR_OPERATION_STORE_SLOTS];
+static uint16_t history_entry_count;
+static bool history_scan_mode;
 static irr_ccu_queue_snapshot_t queue_snapshot;
 static bool queue_available;
 static unsigned queue_reads, queue_cancels;
@@ -115,10 +118,21 @@ static bool owner_budget(void *ctx, irr_budget_t *out,
 static irr_operation_store_status_t owner_history(void *ctx, uint16_t offset,
     const uint8_t *generation, irr_operation_page_t *out)
 {
-    (void)ctx; (void)offset; (void)generation;
+    (void)ctx; (void)generation;
     ++history_reads;
-    *out = history_page;
-    return history_status;
+    if (!history_scan_mode) { *out = history_page; return history_status; }
+    if (history_status != IRR_OPERATION_STORE_OK) return history_status;
+    if (offset > history_entry_count) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    memset(out, 0, sizeof(*out));
+    out->identity = identity;
+    memcpy(out->generation, history_page.generation, sizeof(out->generation));
+    out->total = history_entry_count;
+    out->offset = offset;
+    out->retained_highwater_id = history_entry_count ? history_entries[0].id : 0;
+    for (uint16_t i = offset; i < history_entry_count && out->count < IRR_OPERATION_PAGE_SIZE; ++i)
+        out->entries[out->count++] = history_entries[i];
+    out->has_more = (unsigned)offset + out->count < history_entry_count;
+    return IRR_OPERATION_STORE_OK;
 }
 
 void setUp(void)
@@ -155,6 +169,9 @@ void setUp(void)
     history_page.entries[0].finished_us = IRR_TIME_NEVER;
     history_status = IRR_OPERATION_STORE_OK;
     history_reads = 0;
+    history_scan_mode = false;
+    history_entry_count = 0;
+    memset(history_entries, 0, sizeof(history_entries));
     lookup_status = IRR_OPERATION_STORE_OK; lookup_calls = 0;
     memset(&queue_snapshot, 0, sizeof(queue_snapshot));
     memcpy(queue_snapshot.authority, identity.bytes, 16);
@@ -650,6 +667,211 @@ static void test_history_stale_unavailable_and_invalid_projection(void)
     call(irr_wc_operation_history, NULL, NULL);
     TEST_ASSERT_NOT_NULL(strstr(response, "history_unavailable"));
 }
+static const char *filter_generation =
+    "1111111111111111111111111111111111111111111111111111111111111111";
+
+static void history_entry(unsigned index, uint64_t id, uint64_t zone, unsigned trigger,
+                          unsigned outcome, int64_t accepted)
+{
+    irr_operation_view_t *v = &history_entries[index];
+    memset(v, 0, sizeof(*v));
+    v->id = id;
+    v->zone_id = zone;
+    v->trigger = (irr_operation_trigger_t)trigger;
+    v->phase = IRR_OP_PHASE_TERMINAL;
+    v->outcome = (irr_operation_outcome_t)outcome;
+    v->accepted_us = accepted;
+    v->started_us = accepted;
+    v->finished_us = accepted;
+    v->requested_ul = 100;
+    v->reserved_ul = 100;
+    v->common_meter_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    v->estimated_destination_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    v->uncertain_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    v->effective_revision = 4;
+    v->client_key.bytes[0] = (uint8_t)index;
+}
+
+static void attach_scan(void)
+{
+    attach();
+    history_scan_mode = true;
+    history_entry_count = 6;
+    history_entry(0, 600, 17, IRR_OP_TRIGGER_MANUAL, IRR_OP_OUTCOME_SUCCESS, 100);
+    history_entry(1, 590, 17, IRR_OP_TRIGGER_SCHEDULED, IRR_OP_OUTCOME_FAILED, 200);
+    history_entry(2, 580, 18, IRR_OP_TRIGGER_MANUAL, IRR_OP_OUTCOME_SUCCESS, 300);
+    history_entry(3, 570, 17, IRR_OP_TRIGGER_MANUAL, IRR_OP_OUTCOME_SUCCESS, 400);
+    history_entry(4, 560, 17, IRR_OP_TRIGGER_MOISTURE, IRR_OP_OUTCOME_CANCELLED, 500);
+    history_entry(5, 550, 17, IRR_OP_TRIGGER_MANUAL, IRR_OP_OUTCOME_SUCCESS, 600);
+}
+
+static void test_history_filters_apply_to_bounded_scan_and_report_scope(void)
+{
+    attach_scan();
+    call(irr_wc_operation_history, NULL, "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":5"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":4"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"600\""));
+    TEST_ASSERT_NULL(strstr(response, "\"id\":\"580\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"filtered\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"filters\":{\"zone_id\":\"17\",\"trigger\":null,\"outcome\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"complete_history\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"scan\":{\"scope\":\"bounded_recent_projection\",\"limit\":8,\"scanned\":6"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"truncated\":false,\"retained_gap\":true,\"complete\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"utc\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"time_basis\":\"per_operation_monotonic_us_not_utc\""));
+    TEST_ASSERT_EQUAL_UINT(2, history_reads);
+    TEST_ASSERT_EQUAL_UINT(0, starts + stops + aborts);
+
+    call(irr_wc_operation_history, NULL, "zone_id=17&trigger=2&outcome=1");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":3"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"trigger\":2,\"outcome\":1"));
+    TEST_ASSERT_NULL(strstr(response, "\"id\":\"590\""));
+
+    call(irr_wc_operation_history, NULL, "zone_id=18");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":1"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"580\""));
+
+    call(irr_wc_operation_history, NULL, "outcome=3");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":1"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"590\""));
+
+    call(irr_wc_operation_history, NULL, "trigger=1");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":1"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"560\""));
+
+    call(irr_wc_operation_history, NULL, "zone_id=999");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":0"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"entries\":[]"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"retained_highwater_id\":\"600\""));
+    TEST_ASSERT_NULL(strstr(response, "history_unavailable"));
+}
+
+static void test_history_utc_range_is_half_open_and_explicitly_not_claimed(void)
+{
+    attach_scan();
+    call(irr_wc_operation_history, NULL, "start=200&end=600");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":4"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"590\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"560\""));
+    TEST_ASSERT_NULL(strstr(response, "\"id\":\"600\""));
+    TEST_ASSERT_NULL(strstr(response, "\"id\":\"550\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"range\":{\"applied\":true,\"field\":\"accepted_us\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"semantics\":\"[start,end)\""));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"utc\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"start\":\"200\",\"end\":\"600\""));
+
+    call(irr_wc_operation_history, NULL, "start=200&end=200");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":0"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"entries\":[]"));
+
+    call(irr_wc_operation_history, NULL, "start=0");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":6"));
+}
+
+static void test_history_filter_paging_requires_and_preserves_generation(void)
+{
+    attach_scan();
+    call(irr_wc_operation_history, NULL, "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":4"));
+    char query[256];
+    (void)snprintf(query, sizeof(query), "offset=4&generation=%s&zone_id=17", filter_generation);
+    call(irr_wc_operation_history, NULL, query);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":5"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"offset\":4"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"id\":\"550\""));
+    TEST_ASSERT_NULL(strstr(response, "\"id\":\"560\""));
+
+    unsigned reads = history_reads;
+    call(irr_wc_operation_history, NULL, "offset=4&zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    TEST_ASSERT_EQUAL_UINT(reads, history_reads);
+
+    (void)snprintf(query, sizeof(query), "offset=6&generation=%s&zone_id=17", filter_generation);
+    call(irr_wc_operation_history, NULL, query);
+    TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+
+    (void)snprintf(query, sizeof(query), "offset=0&generation=%s&zone_id=17", filter_generation);
+    call(irr_wc_operation_history, NULL, query);
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    call(irr_wc_operation_history, NULL,
+        "zone_id=17&generation=2222222222222222222222222222222222222222222222222222222222222222");
+    TEST_ASSERT_NOT_NULL(strstr(response, "409 Conflict"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "snapshot_changed"));
+}
+
+static void test_history_filter_queries_are_strict_and_never_call_owner(void)
+{
+    attach_scan();
+    const char *bad[] = {
+        "zone=17", "filter=1", "limit=4", "zone_id=", "trigger=", "outcome=", "start=", "end=",
+        "zone_id", "start", "=17", "zone_id=-17", "zone_id=+17", "trigger=-1", "outcome=-1",
+        "start=-1", "end=-1", "offset=-1", "zone_id=17.0", "trigger=1.0", "start=1e3",
+        "zone_id=017", "trigger=01", "outcome=00", "start=0100", "end=00",
+        "zone_id=0", "trigger=6", "outcome=5", "zone_id=18446744073709551616",
+        "start=18446744073709551616", "end=18446744073709551616",
+        "start=9223372036854775807", "end=9223372036854775807",
+        "start=200&end=100", "zone_id=17&zone_id=17", "trigger=1&trigger=1",
+        "outcome=1&outcome=1", "start=1&start=2", "end=1&end=2",
+        "zone_id=17&unknown=1"
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        call(irr_wc_operation_history, NULL, bad[i]);
+        TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    }
+    call(irr_wc_operation_history, "{}", "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400 Bad Request"));
+    TEST_ASSERT_EQUAL_UINT(0, history_reads);
+    TEST_ASSERT_EQUAL_UINT(0, starts + stops + aborts);
+}
+
+static void test_history_filter_errors_differ_from_empty_results(void)
+{
+    attach_scan();
+    history_status = IRR_OPERATION_STORE_ERR_STORAGE;
+    call(irr_wc_operation_history, NULL, "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "history_unavailable"));
+    TEST_ASSERT_NULL(strstr(response, "\"entries\""));
+
+    history_status = IRR_OPERATION_STORE_ERR_CONFLICT;
+    call(irr_wc_operation_history, NULL, "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "409"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "snapshot_changed"));
+
+    history_status = IRR_OPERATION_STORE_ERR_ARGUMENT;
+    call(irr_wc_operation_history, NULL, "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "400"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "invalid_query"));
+
+    history_status = IRR_OPERATION_STORE_OK;
+    history_entries[3].id = 0;
+    call(irr_wc_operation_history, NULL, "zone_id=17");
+    TEST_ASSERT_NOT_NULL(strstr(response, "503"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "invalid_history_projection"));
+    TEST_ASSERT_NULL(strstr(response, "\"entries\""));
+}
+
+static void test_history_unfiltered_query_keeps_single_page_behavior(void)
+{
+    attach_scan();
+    call(irr_wc_operation_history, NULL, "offset=0");
+    TEST_ASSERT_NOT_NULL(strstr(response, "200 OK"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"total_projected\":6"));
+    TEST_ASSERT_NOT_NULL(strstr(response, "\"next_offset\":4"));
+    TEST_ASSERT_NULL(strstr(response, "\"filtered\""));
+    TEST_ASSERT_EQUAL_UINT(1, history_reads);
+}
+
 static void test_history_maximum_width_full_page_fits(void)
 {
     attach();
@@ -924,6 +1146,12 @@ int main(void)
     RUN_TEST(test_history_strict_queries_never_call_owner);
     RUN_TEST(test_history_stale_unavailable_and_invalid_projection);
     RUN_TEST(test_history_maximum_width_full_page_fits);
+    RUN_TEST(test_history_filters_apply_to_bounded_scan_and_report_scope);
+    RUN_TEST(test_history_utc_range_is_half_open_and_explicitly_not_claimed);
+    RUN_TEST(test_history_filter_paging_requires_and_preserves_generation);
+    RUN_TEST(test_history_filter_queries_are_strict_and_never_call_owner);
+    RUN_TEST(test_history_filter_errors_differ_from_empty_results);
+    RUN_TEST(test_history_unfiltered_query_keeps_single_page_behavior);
     RUN_TEST(test_keyed_start_and_duplicate_outcomes_are_lossless);
     RUN_TEST(test_strict_start_rejects_invalid_input_before_owner);
     RUN_TEST(test_lifecycle_readback_and_failed_source_replacement);

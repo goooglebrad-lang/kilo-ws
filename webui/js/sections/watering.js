@@ -3,6 +3,9 @@
 let wateringLoad = 0;
 let wateringDispose = () => {};
 
+const wateringFormat = (key, values) => t(key).replace(/\{(\w+)\}/g,
+  (_, name) => String(values[name] ?? ""));
+
 function leaveWatering() {
   ++wateringLoad;
   wateringDispose();
@@ -53,6 +56,7 @@ const wateringPolicyFields = {
     ["pc_serial", "Commissioned PC serial", "4294967295"],
     ["vc_serial", "Commissioned VC serial", "4294967295"],
     ["soil_serial", "Commissioned soil sensor serial", "4294967295"],
+    ["soil_calibration_revision", "Soil calibration revision (0 = explicitly uncalibrated)", "4294967294", true],
     ["outlet", "Outlet (0-3)", "3"], ["plant_count", "Plant count", "255"],
     ["network", "Network", "2", false, ["None", "Pyramid", "Trunk"]],
     ["policy", "Policy", "2", false, ["OFF", "Schedule", "Moisture"]],
@@ -60,14 +64,24 @@ const wateringPolicyFields = {
     ["dose_ul", "Dose (uL, according to basis)", "18446744073709551615", true],
     ["volume_limit_ul", "Hard volume limit (uL)", "18446744073709551615", true],
     ["max_runtime_us", "Hard runtime limit (us)", "9223372036854775807", true],
+    ["manual_dose_ul", "Manual dose (uL, according to manual basis)", "18446744073709551615", true],
+    ["manual_basis", "Manual dose basis", "1", false, ["Per zone", "Per plant"]],
+    ["manual_max_runtime_us", "Manual hard runtime limit (us)", "9223372036854775807", true],
   ],
   recurrence: [
     ["kind", "Recurrence", "4", false, ["None", "Daily", "Weekly", "Every N days", "Monthly"]],
-    ["weekday_mask", "Weekday mask (Sunday=1, Monday=2, ... Saturday=64)", "127"],
+    ["weekday_mask", "Weekday mask (Monday=1, Tuesday=2, ... Sunday=64)", "127"],
     ["n_days", "Interval (days)", "65535"], ["day_of_month", "Day of month", "31"],
-    ["anchor_epoch", "Anchor day (UTC epoch seconds)", "9223372036854775807", true],
-    ["hour", "Hour (UTC)", "23"], ["minute", "Minute (UTC)", "59"],
+    ["anchor_epoch", "Anchor day (controller-local civil epoch seconds, not UTC)", "9223372036854775807", true],
+    ["hour", "Hour (controller-local time)", "23"], ["minute", "Minute (controller-local time)", "59"],
     ["window_minutes", "Occurrence / moisture window (minutes)", "65535"],
+    ["start_count", "Start times (1-4)", "4"],
+    ["extra_hour_1", "Extra start hour 1 (controller-local time)", "23"],
+    ["extra_minute_1", "Extra start minute 1 (controller-local time)", "59"],
+    ["extra_hour_2", "Extra start hour 2 (controller-local time)", "23"],
+    ["extra_minute_2", "Extra start minute 2 (controller-local time)", "59"],
+    ["extra_hour_3", "Extra start hour 3 (controller-local time)", "23"],
+    ["extra_minute_3", "Extra start minute 3 (controller-local time)", "59"],
   ],
   moisture: [
     ["daily_cap_ul", "Daily cap (uL)", "18446744073709551615", true],
@@ -78,6 +92,7 @@ const wateringPolicyFields = {
     ["max_sample_age_us", "Maximum soil sample age (us)", "9223372036854775807", true],
     ["sensor_warmup_us", "Sensor warmup (us)", "9223372036854775807", true],
     ["max_campaign_doses", "Maximum campaign doses", "4294967295"],
+    ["campaign_max_elapsed_s", "Campaign elapsed cap (seconds, 0=off)", "4294967293", true],
   ],
 };
 
@@ -484,38 +499,6 @@ function renderOwnerWatering(el, initialOwner) {
     feedback.textContent = t("watering_arm_ack") + " " + result.effective_revision;
     await refreshReadiness();
   });
-  button("watering_stop", async () => {
-    const id = operationInput.value;
-    if (!/^[1-9][0-9]*$/.test(id)) throw new Error(t("watering_operation_required"));
-    const seq = ++sequence, expected = intent, raw = intentRaw;
-    if (expected || storageFault) {
-      if (storageFault || provenanceBlocked || !wateringAuthorityValid(expected.authority) || expected.id !== id) {
-        throw new Error(t("watering_provenance_blocked"));
-      }
-      try {
-        const identity = await authority();
-        if (!current(seq, expected, raw)) return;
-        if (identity !== expected.authority) { blockProvenance(); return; }
-        const view = await getJson("/operations?id=" + encodeURIComponent(id));
-        if (!current(seq, expected, raw) || operationInput.value !== id) return;
-        if (view.id !== id || !wateringViewMatches(view, expected)) { blockProvenance(); return; }
-      } catch (e) { if (!current(seq, expected, raw)) return; blockProvenance(); throw e; }
-    }
-    if (!current(seq, expected, raw)) return;
-    try { await postJson("/operations/stop", { id }); }
-    catch (e) { if (current(seq, expected, raw)) throw e; return; }
-    if (!current(seq, expected, raw)) return;
-    feedback.textContent = t("watering_stop_pending");
-    await poll();
-  });
-  button("watering_abort", async () => {
-    const seq = ++sequence, expected = intent, raw = intentRaw;
-    try { await postJson("/operations/abort", {}); }
-    catch (e) { if (current(seq, expected, raw)) throw e; return; }
-    if (!current(seq, expected, raw)) return;
-    feedback.textContent = t("watering_abort_pending");
-    if (/^[1-9][0-9]*$/.test(operationInput.value)) await poll();
-  });
   button("watering_refresh_operation", poll);
   operationInput.addEventListener("input", () => { ++sequence; clearTimeout(timer); status.textContent = ""; });
   const refresh = async (nextOwner = null) => {
@@ -540,7 +523,8 @@ function renderOwnerWatering(el, initialOwner) {
     empty.value = ""; empty.textContent = t("watering_select_zone"); zonesInput.appendChild(empty);
     zones.forEach(z => {
       const option = document.createElement("option");
-      option.value = z.id; option.textContent = "Zone " + z.id + " / VC " + z.vc_serial;
+      option.value = z.id;
+      option.textContent = wateringFormat("watering_zone_option", { id: z.id, vc: z.vc_serial });
       zonesInput.appendChild(option);
     });
     zonesInput.value = zones.some(z => z.id === selected) ? selected : "";
@@ -558,15 +542,21 @@ function renderOwnerWatering(el, initialOwner) {
   summary.textContent = t("watering_policy_editor"); editor.appendChild(summary);
   const draftStatus = document.createElement("p"); editor.appendChild(draftStatus);
   const notice = document.createElement("p"); notice.textContent = t("watering_policy_notice"); editor.appendChild(notice);
-  const controls = {}, groups = {};
-  let editRevision, originalZone, editGeneration = 0, saving = false;
+  const controls = {}, groups = {}, fieldWrappers = {};
+  let editRevision, originalZone, editGeneration = 0, draftEpoch = 0, saving = false;
   const changed = () => {
     ++editGeneration; invalidateValidation();
-    draftStatus.textContent = t("watering_policy_draft") + ": " + editRevision; visibility();
+    draftStatus.textContent = t("watering_policy_draft") + ": " + editRevision;
+    syncCalibrationReference(); syncCalibrationCapture(); refreshCalibration(); visibility();
   };
   for (const [group, fields] of Object.entries(wateringPolicyFields)) {
     const fieldset = document.createElement("fieldset"); groups[group] = fieldset; editor.appendChild(fieldset);
     const legend = document.createElement("legend"); legend.textContent = t("watering_policy_" + group); fieldset.appendChild(legend);
+    if (group === "zone" || group === "recurrence") {
+      const help = helpButton(group === "zone" ? "help_owner_policy_name" : "help_owner_recurrence_name");
+      attachHelp(help, () => t(group === "zone" ? "help_owner_policy_text" : "help_owner_recurrence_text"));
+      fieldset.appendChild(help);
+    }
     for (const field of fields) {
       const [name, label, , , choices] = field;
       const wrapper = document.createElement("label"); wrapper.className = "field";
@@ -581,9 +571,359 @@ function renderOwnerWatering(el, initialOwner) {
       else { input.type = "text"; input.inputMode = "numeric"; }
       input.value = "0"; input.disabled = true;
       input.addEventListener(choices ? "change" : "input", changed);
-      wrapper.appendChild(input); fieldset.appendChild(wrapper); controls[group + "." + name] = input;
+      wrapper.appendChild(input); fieldset.appendChild(wrapper);
+      controls[group + "." + name] = input; fieldWrappers[group + "." + name] = wrapper;
     }
   }
+  /* Human-readable anchor date for anchored every-N-days recurrence. The
+   * scheduler uses day_index(epoch) = floor(epoch / 86400), so a YYYY-MM-DD
+   * civil date maps to days-since-1970 * 86400 without browser timezone or DST
+   * involvement. The raw anchor_epoch field stays authoritative for exact
+   * round-trip; this control never rounds or rewrites it. */
+  const anchorDaySeconds = 86400n;
+  const anchorDaysInMonth = (year, month) => [31,
+    year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28,
+    31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  const anchorDaysFromCivil = (year, month, day) => {
+    const y = BigInt(month <= 2 ? year - 1 : year), m = BigInt(month), d = BigInt(day);
+    const era = y / 400n, yoe = y - era * 400n;
+    const doy = (153n * (m + (m > 2n ? -3n : 9n)) + 2n) / 5n + d - 1n;
+    return era * 146097n + yoe * 365n + yoe / 4n - yoe / 100n + doy - 719468n;
+  };
+  const anchorDateFromEpoch = value => {
+    if (!/^(0|[1-9][0-9]*)$/.test(value)) return null;
+    const epoch = BigInt(value);
+    if (epoch % anchorDaySeconds !== 0n) return null;
+    const days = epoch / anchorDaySeconds;
+    if (days > 2932896n) return null;
+    const z = days + 719468n, era = z / 146097n, doe = z - era * 146097n;
+    const yoe = (doe - doe / 1460n + doe / 36524n - doe / 146096n) / 365n;
+    let year = yoe + era * 400n;
+    const doy = doe - (365n * yoe + yoe / 4n - yoe / 100n);
+    const mp = (5n * doy + 2n) / 153n;
+    const day = doy - (153n * mp + 2n) / 5n + 1n;
+    const month = mp + (mp < 10n ? 3n : -9n);
+    if (month <= 2n) ++year;
+    return String(year).padStart(4, "0") + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+  };
+  const anchorEpochFromDate = text => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text || "");
+    if (!match) return null;
+    const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    if (year < 1 || month < 1 || month > 12 || day < 1 || day > anchorDaysInMonth(year, month)) return null;
+    return (anchorDaysFromCivil(year, month, day) * anchorDaySeconds).toString();
+  };
+  const anchorDateGroup = document.createElement("label");
+  anchorDateGroup.className = "field";
+  const anchorDateCaption = document.createElement("span");
+  anchorDateCaption.textContent = t("watering_policy_field_anchor_date");
+  const anchorDateInput = document.createElement("input");
+  anchorDateInput.type = "date";
+  anchorDateInput.setAttribute("aria-label", t("watering_policy_field_anchor_date"));
+  const anchorDateState = document.createElement("span");
+  anchorDateState.setAttribute("aria-live", "polite");
+  anchorDateGroup.appendChild(anchorDateCaption);
+  anchorDateGroup.appendChild(anchorDateInput);
+  anchorDateGroup.appendChild(anchorDateState);
+  groups.recurrence.appendChild(anchorDateGroup);
+  const syncAnchorDate = () => {
+    const raw = controls["recurrence.anchor_epoch"].value;
+    anchorDateGroup.hidden = groups.recurrence.hidden || controls["recurrence.kind"].value !== "3";
+    anchorDateInput.disabled = controls["recurrence.anchor_epoch"].disabled;
+    const date = anchorDateFromEpoch(raw);
+    if (date !== null) {
+      anchorDateInput.value = date;
+      anchorDateInput.removeAttribute("aria-invalid");
+      anchorDateState.textContent = "";
+    } else {
+      anchorDateInput.value = "";
+      anchorDateInput.removeAttribute("aria-invalid");
+      anchorDateState.textContent = t("watering_policy_anchor_not_midnight");
+    }
+  };
+  anchorDateInput.addEventListener("change", () => {
+    if (controls["recurrence.anchor_epoch"].disabled) return;
+    const epoch = anchorEpochFromDate(anchorDateInput.value);
+    if (epoch === null) {
+      anchorDateInput.setAttribute("aria-invalid", "true");
+      anchorDateState.textContent = t("watering_policy_anchor_invalid");
+      return;
+    }
+    controls["recurrence.anchor_epoch"].value = epoch;
+    changed();
+    anchorDateInput.removeAttribute("aria-invalid");
+    anchorDateState.textContent = "";
+  });
+  /* Accessible weekday selector bound to the exact weekday_mask field:
+   * bit 1 = Monday, bit 64 = Sunday, matching the scheduler. */
+  const weekdayBits = [["mon", 1], ["tue", 2], ["wed", 4], ["thu", 8],
+    ["fri", 16], ["sat", 32], ["sun", 64]];
+  const weekdayGroup = document.createElement("div");
+  weekdayGroup.className = "field weekday-group";
+  weekdayGroup.setAttribute("role", "group");
+  weekdayGroup.setAttribute("aria-label", t("watering_policy_weekdays"));
+  groups.recurrence.appendChild(weekdayGroup);
+  const weekdayBoxes = [];
+  const maskInput = controls["recurrence.weekday_mask"];
+  for (const [name, bit] of weekdayBits) {
+    const wrap = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.setAttribute("aria-label", t("watering_weekday_" + name));
+    box.addEventListener("change", () => {
+      let mask = 0;
+      for (const [b, candidate] of weekdayBoxes) if (candidate.checked) mask |= b;
+      maskInput.value = String(mask);
+      changed();
+    });
+    wrap.appendChild(box);
+    const caption = document.createElement("span");
+    caption.textContent = t("watering_weekday_" + name);
+    wrap.appendChild(caption);
+    weekdayGroup.appendChild(wrap);
+    weekdayBoxes.push([bit, box]);
+  }
+  const syncWeekdays = () => {
+    const valid = /^(0|[1-9][0-9]{0,3})$/.test(maskInput.value);
+    const mask = valid ? Number(maskInput.value) : NaN;
+    for (const [bit, box] of weekdayBoxes) {
+      box.checked = Number.isInteger(mask) && (mask & bit) !== 0;
+      box.disabled = maskInput.disabled;
+    }
+    weekdayGroup.hidden = groups.recurrence.hidden;
+  };
+  maskInput.addEventListener("input", syncWeekdays);
+  /* Bounded 1..4 start times: Add/Remove only edit start_count and hide unused
+   * extra-time fields; exact hour/minute values stay in their own fields. */
+  const startsGroup = document.createElement("div");
+  startsGroup.className = "field start-times";
+  startsGroup.setAttribute("role", "group");
+  startsGroup.setAttribute("aria-label", t("watering_start_times"));
+  groups.recurrence.appendChild(startsGroup);
+  const startCount = controls["recurrence.start_count"];
+  const startAdd = document.createElement("button");
+  startAdd.type = "button"; startAdd.textContent = t("watering_start_add");
+  const startRemove = document.createElement("button");
+  startRemove.type = "button"; startRemove.textContent = t("watering_start_remove");
+  startAdd.addEventListener("click", () => {
+    const n = Number(startCount.value);
+    if (!Number.isInteger(n) || n < 1 || n >= 4 || startCount.disabled) return;
+    startCount.value = String(n + 1); changed();
+  });
+  startRemove.addEventListener("click", () => {
+    const n = Number(startCount.value);
+    if (!Number.isInteger(n) || n <= 1 || n > 4 || startCount.disabled) return;
+    startCount.value = String(n - 1); changed();
+  });
+  startsGroup.appendChild(startAdd); startsGroup.appendChild(startRemove);
+  const syncStarts = () => {
+    const n = Number(startCount.value);
+    const valid = Number.isInteger(n) && n >= 1 && n <= 4;
+    startAdd.disabled = !valid || n >= 4 || startCount.disabled;
+    startRemove.disabled = !valid || n <= 1 || startCount.disabled;
+    const hidden = groups.recurrence.hidden || controls["recurrence.kind"].value === "0";
+    startsGroup.hidden = hidden;
+    for (let i = 1; i <= 3; ++i) {
+      for (const name of ["extra_hour_" + i, "extra_minute_" + i]) {
+        const wrapper = fieldWrappers["recurrence." + name];
+        if (wrapper) wrapper.hidden = hidden || !valid || i + 1 > n;
+      }
+    }
+  };
+  startCount.addEventListener("input", syncStarts);
+  /* Per-sensor soil calibration. The list is owner evidence for the draft's
+   * soil_serial; capture is durable immediately and never part of the zone
+   * draft or its save request. */
+  const calibrationPanel = document.createElement("fieldset");
+  calibrationPanel.className = "calibration-panel";
+  const calibrationLegend = document.createElement("legend");
+  calibrationLegend.textContent = t("watering_calibration_title");
+  calibrationPanel.appendChild(calibrationLegend);
+  const calibrationWarning = document.createElement("p");
+  calibrationWarning.textContent = t("watering_calibration_warning");
+  calibrationPanel.appendChild(calibrationWarning);
+  const calibrationList = document.createElement("p");
+  calibrationList.setAttribute("aria-live", "polite");
+  calibrationPanel.appendChild(calibrationList);
+  const calibrationValues = document.createElement("p");
+  calibrationValues.setAttribute("aria-live", "polite");
+  calibrationPanel.appendChild(calibrationValues);
+  const calibrationForm = document.createElement("div");
+  calibrationForm.className = "calibration-fields";
+  calibrationPanel.appendChild(calibrationForm);
+  const calibrationInputs = {};
+  for (const [name, key] of [["dry_permille", "watering_calibration_dry"],
+    ["wet_permille", "watering_calibration_wet"], ["gain_permille", "watering_calibration_gain"],
+    ["offset_permille", "watering_calibration_offset"]]) {
+    const label = document.createElement("label"); label.className = "field";
+    const caption = document.createElement("span"); caption.textContent = t(key); label.appendChild(caption);
+    const input = document.createElement("input");
+    input.type = "text"; input.inputMode = "numeric"; input.value = "";
+    input.setAttribute("aria-label", t(key));
+    label.appendChild(input); calibrationForm.appendChild(label);
+    calibrationInputs[name] = input;
+  }
+  const calibrationNotice = document.createElement("p");
+  calibrationNotice.setAttribute("aria-live", "polite");
+  calibrationPanel.appendChild(calibrationNotice);
+  const calibrationError = document.createElement("p");
+  calibrationError.setAttribute("role", "alert");
+  calibrationPanel.appendChild(calibrationError);
+  const calibrationCapture = document.createElement("button");
+  calibrationCapture.type = "button"; calibrationCapture.textContent = t("watering_calibration_capture");
+  calibrationCapture.addEventListener("click", () => Promise.resolve().then(captureCalibration).catch(fail));
+  calibrationPanel.appendChild(calibrationCapture);
+  editor.appendChild(calibrationPanel);
+  const calibrationReference = document.createElement("span");
+  calibrationReference.setAttribute("aria-live", "polite");
+  fieldWrappers["zone.soil_calibration_revision"].appendChild(calibrationReference);
+  let calibrationSerial = null, calibrationSequence = 0, calibrationState = null, captureBusy = false;
+  const calibrationUnsigned = (text, min, max) => {
+    if (typeof text !== "string" || !/^(0|[1-9][0-9]*)$/.test(text)) return null;
+    const value = BigInt(text);
+    return value >= BigInt(min) && value <= BigInt(max) ? text : null;
+  };
+  const calibrationSigned = (text, min, max) => {
+    if (typeof text !== "string" || !/^(0|-?[1-9][0-9]*)$/.test(text)) return null;
+    const value = BigInt(text);
+    return value >= BigInt(min) && value <= BigInt(max) ? text : null;
+  };
+  const calibrationSerialValue = () => calibrationUnsigned(controls["zone.soil_serial"].value, "1", "4294967295");
+  const calibrationEntry = record => {
+    if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error(t("watering_calibration_unavailable"));
+    const serial = calibrationUnsigned(record.sensor_serial, "1", "4294967295");
+    const revision = calibrationUnsigned(record.revision, "1", "4294967295");
+    const captured = calibrationUnsigned(record.captured_us, "0", "9223372036854775807");
+    if (serial === null || revision === null || captured === null || record.source !== "operator" ||
+        !Number.isInteger(record.dry_permille) || !Number.isInteger(record.wet_permille) ||
+        !Number.isInteger(record.gain_permille) || !Number.isInteger(record.offset_permille) ||
+        record.dry_permille < 0 || record.dry_permille > 1000 || record.wet_permille < 0 ||
+        record.wet_permille > 1000 || record.dry_permille >= record.wet_permille ||
+        record.gain_permille < 1 || record.gain_permille > 4000 ||
+        record.offset_permille < -1000 || record.offset_permille > 1000) {
+      throw new Error(t("watering_calibration_unavailable"));
+    }
+    return { sensor_serial: serial, revision, captured_us: captured,
+      dry_permille: record.dry_permille, wet_permille: record.wet_permille,
+      gain_permille: record.gain_permille, offset_permille: record.offset_permille, source: record.source };
+  };
+  function syncCalibrationReference() {
+    const value = controls["zone.soil_calibration_revision"].value;
+    const serial = calibrationSerialValue();
+    if (value === "0") calibrationReference.textContent = t("watering_calibration_uncalibrated");
+    else if (calibrationUnsigned(value, "1", "4294967294") !== null) {
+      calibrationReference.textContent = wateringFormat("watering_calibration_reference",
+        { revision: value, serial: serial || "?" });
+    } else calibrationReference.textContent = t("watering_calibration_invalid_revision");
+  }
+  function syncCalibrationCapture() {
+    const editable = editRevision !== undefined && !saving;
+    for (const input of Object.values(calibrationInputs)) input.disabled = !editable;
+    calibrationCapture.disabled = captureBusy || !editable || !calibrationSerialValue();
+  }
+  const renderCalibration = () => {
+    const serial = calibrationSerialValue();
+    if (editRevision === undefined) {
+      calibrationList.textContent = t("watering_calibration_not_editable");
+      calibrationValues.textContent = "";
+    } else if (!serial) {
+      calibrationList.textContent = t("watering_calibration_invalid_serial");
+      calibrationValues.textContent = "";
+    } else if (!calibrationState || calibrationState.serial !== serial || calibrationState.status === "pending") {
+      calibrationList.textContent = wateringFormat("watering_calibration_pending_for", { serial });
+      calibrationValues.textContent = "";
+    } else if (calibrationState.status === "error") {
+      calibrationList.textContent = wateringFormat("watering_calibration_unavailable_for", { serial });
+      calibrationValues.textContent = "";
+    } else {
+      const entry = calibrationState.entries.find(item => item.sensor_serial === serial);
+      if (!entry) {
+        calibrationList.textContent = wateringFormat("watering_calibration_no_entry", { serial });
+        calibrationValues.textContent = "";
+      } else {
+        const draftRevision = controls["zone.soil_calibration_revision"].value;
+        calibrationList.textContent = wateringFormat("watering_calibration_current",
+          { serial, revision: entry.revision });
+        calibrationValues.textContent = wateringFormat("watering_calibration_values", entry) +
+          (draftRevision === entry.revision ? " | " + t("watering_calibration_reference_matches") :
+            draftRevision === "0" ? "" : " | " + wateringFormat("watering_calibration_reference_mismatch",
+              { revision: draftRevision, stored: entry.revision }));
+      }
+    }
+    syncCalibrationReference();
+    syncCalibrationCapture();
+  };
+  const refreshCalibration = async (force = false) => {
+    const serial = calibrationSerialValue();
+    if (editRevision === undefined || !serial) {
+      ++calibrationSequence; calibrationSerial = null; calibrationState = null;
+      renderCalibration(); return;
+    }
+    if (!force && serial === calibrationSerial && calibrationState) {
+      renderCalibration(); return;
+    }
+    calibrationSerial = serial;
+    const seq = ++calibrationSequence;
+    calibrationState = { serial, status: "pending" };
+    renderCalibration();
+    try {
+      const result = await inspect("calibration", "/config/soil-calibrations");
+      if (disposed || seq !== calibrationSequence || calibrationSerialValue() !== serial) return;
+      if (!result || !Array.isArray(result.calibrations)) throw new Error(t("watering_calibration_unavailable"));
+      const entries = result.calibrations.map(calibrationEntry);
+      if (new Set(entries.map(entry => entry.sensor_serial)).size !== entries.length) {
+        throw new Error(t("watering_calibration_unavailable"));
+      }
+      calibrationState = { serial, status: "ready", entries };
+    } catch (e) {
+      if (disposed || seq !== calibrationSequence || calibrationSerialValue() !== serial) return;
+      calibrationState = { serial, status: "error" };
+    }
+    renderCalibration();
+  };
+  const captureCalibration = async () => {
+    if (disposed || captureBusy || editRevision === undefined) return;
+    const serial = calibrationSerialValue();
+    calibrationError.textContent = ""; calibrationNotice.textContent = "";
+    if (!serial) { calibrationError.textContent = t("watering_calibration_invalid_serial"); return; }
+    const dry = calibrationUnsigned(calibrationInputs.dry_permille.value, "0", "1000");
+    if (dry === null) { calibrationError.textContent = t("watering_calibration_invalid_dry"); return; }
+    const wet = calibrationUnsigned(calibrationInputs.wet_permille.value, "0", "1000");
+    if (wet === null) { calibrationError.textContent = t("watering_calibration_invalid_wet"); return; }
+    const gain = calibrationUnsigned(calibrationInputs.gain_permille.value, "1", "4000");
+    if (gain === null) { calibrationError.textContent = t("watering_calibration_invalid_gain"); return; }
+    const offset = calibrationSigned(calibrationInputs.offset_permille.value, "-1000", "1000");
+    if (offset === null) { calibrationError.textContent = t("watering_calibration_invalid_offset"); return; }
+    if (BigInt(dry) >= BigInt(wet)) {
+      calibrationError.textContent = t("watering_calibration_invalid_order"); return;
+    }
+    const epoch = draftEpoch;
+    captureBusy = true; syncCalibrationCapture();
+    try {
+      const result = await postJson("/config/soil-calibrations", { sensor_serial: serial,
+        dry_permille: dry, wet_permille: wet, gain_permille: gain, offset_permille: offset });
+      if (disposed || epoch !== draftEpoch || calibrationSerialValue() !== serial) return;
+      const revision = result && calibrationUnsigned(result.revision, "1", "4294967295");
+      if (!result || result.sensor_serial !== serial || revision === null) {
+        throw new Error(t("watering_calibration_unavailable"));
+      }
+      controls["zone.soil_calibration_revision"].value = revision;
+      changed();
+      calibrationNotice.textContent = wateringFormat(result.unchanged === true ?
+        "watering_calibration_unchanged" : "watering_calibration_captured", { serial, revision });
+      await refreshCalibration(true);
+    } catch (e) {
+      if (disposed || epoch !== draftEpoch) return;
+      calibrationError.textContent = e && e.status === 400 ? t("watering_calibration_error_invalid") :
+        e && e.status === 409 ? t("watering_calibration_error_conflict") :
+        e && e.status === 503 ? t("watering_calibration_error_unavailable") :
+        t("watering_calibration_error_unknown");
+    } finally {
+      captureBusy = false;
+      if (!disposed) syncCalibrationCapture();
+    }
+  };
+  controls["zone.soil_serial"].addEventListener("change", () => { renderCalibration(); refreshCalibration(); });
   const visibility = () => {
     const policy = controls["zone.policy"].value;
     groups.recurrence.hidden = policy === "0";
@@ -594,6 +934,7 @@ function renderOwnerWatering(el, initialOwner) {
     for (const [name, kind] of [["weekday_mask", "2"], ["n_days", "3"], ["anchor_epoch", "3"], ["day_of_month", "4"]]) {
       controls["recurrence." + name].disabled = editRevision === undefined || controls["recurrence.kind"].value !== kind;
     }
+    syncWeekdays(); syncStarts(); syncAnchorDate();
   };
   const loadDraft = zone => {
     for (const [group, fields] of Object.entries(wateringPolicyFields)) for (const field of fields) {
@@ -614,8 +955,10 @@ function renderOwnerWatering(el, initialOwner) {
     }
     // Persisted IDs cannot be changed into a different zone or a new allocation.
     controls["zone.id"].readOnly = true;
+    ++draftEpoch; calibrationError.textContent = ""; calibrationNotice.textContent = "";
     ++editGeneration; draftStatus.textContent = t("watering_policy_loaded") + ": " + editRevision;
     json.value = JSON.stringify(originalZone, null, 2); visibility();
+    refreshCalibration(true);
   };
   const readDraft = () => {
     if (editRevision === undefined) throw new Error(t("watering_edit_selected"));
@@ -680,14 +1023,21 @@ function renderOwnerWatering(el, initialOwner) {
   const validationText = (result, body) => {
     const reasons = {
       valid: "zone", invalid_identity_or_shape: "zone", positive_dose_required: "dose_ul",
-      scaled_dose_overflow: "dose_ul", finite_positive_runtime_required: "max_runtime_us",
+      invalid_manual_basis: "manual_basis",
+      scaled_dose_overflow: ["dose_ul", "manual_dose_ul"],
+      finite_positive_runtime_required: ["max_runtime_us", "manual_max_runtime_us"],
       ceiling_below_effective_dose: "volume_limit_ul", invalid_recurrence: "recurrence",
       runtime_exceeds_window: "max_runtime_us", soil_binding_required: "soil_serial",
+      own_vc_soil_source_required: "soil_serial",
+      moisture_requires_delivery_vc: "vc_serial",
+      too_many_start_times: "start_count",
+      invalid_start_time: "start_times", duplicate_start_time: "start_times",
       invalid_moisture_limits: "moisture", conflicting_route: "binding",
       commissioning_projection_or_budget: "binding",
     };
     if (!result || result.revision !== body.expected_revision || result.permission !== false || result.reservation !== false ||
-        typeof result.valid !== "boolean" || !Object.hasOwn(reasons, result.reason) || reasons[result.reason] !== result.field ||
+        typeof result.valid !== "boolean" || !Object.hasOwn(reasons, result.reason) ||
+        !(Array.isArray(reasons[result.reason]) ? reasons[result.reason].includes(result.field) : reasons[result.reason] === result.field) ||
         result.valid !== (result.reason === "valid")) throw new Error(t("watering_inspection_unavailable"));
     const prefix = t("watering_validation_notice") + " | " + t("watering_revision") + ": " + result.revision;
     if (!result.valid) {
@@ -741,7 +1091,19 @@ function renderOwnerWatering(el, initialOwner) {
       }
       await refresh();
     } catch (e) {
-      if (!disposed) { draftStatus.textContent = t("watering_policy_preserved") + ": " + editRevision; throw e; }
+      if (!disposed) {
+        draftStatus.textContent = t("watering_policy_preserved") + ": " + editRevision;
+        const revision = controls["zone.soil_calibration_revision"].value;
+        if (revision !== "0" && e && e.status) {
+          const reason = e.body && (e.body.reason || e.body.error) || String(e.status);
+          const template = e.status === 400 ? t("watering_calibration_save_invalid") :
+            e.status === 409 ? t("watering_calibration_save_stale") :
+            e.status === 503 ? t("watering_calibration_save_unavailable") : null;
+          if (template) throw new Error(wateringFormat(template,
+            { revision, serial: calibrationSerialValue() || "?", reason }));
+        }
+        throw e;
+      }
     } finally { saving = false; if (!disposed) save.disabled = false; }
   });
   const explanation = add("p");
@@ -765,10 +1127,33 @@ function renderOwnerWatering(el, initialOwner) {
       moisture_dose: moisture ? "derived" : "inactive", runtime: active ? "stored" : "inactive",
       ceiling: active ? "stored" : "inactive", soil_binding: moisture ? "stored" : "inactive", presence_history: "unsupported" };
     if (keys.some(key => result.classifications[key] !== expected[key])) throw new Error(t("watering_inspection_unavailable"));
+    const cap = result.moisture_elapsed_cap;
+    const decimal = (value, max, positive = false) => wateringInspectionDecimal(value) &&
+      BigInt(value) <= max && (!positive || value !== "0");
+    if (!cap || typeof cap !== "object" || Array.isArray(cap) || cap.time_basis !== "controller_local_civil" ||
+        !["runtime_unavailable", "disabled", "clock_unavailable", "start_unknown", "known"].includes(cap.status) ||
+        (moisture ? cap.cap_s !== result.zone.moisture.campaign_max_elapsed_s : cap.cap_s !== null) ||
+        (!moisture && cap.status !== "runtime_unavailable") ||
+        (cap.status === "disabled" && cap.cap_s !== "0") ||
+        (["clock_unavailable", "start_unknown", "known"].includes(cap.status) && (!moisture || cap.cap_s === "0")) ||
+        (cap.status === "known" ? !decimal(cap.elapsed_s, 253402300799n) ||
+          !decimal(cap.campaign_start_local_epoch_s, 253402300799n, true) :
+          cap.elapsed_s !== null || cap.campaign_start_local_epoch_s !== null) ||
+        (["known", "start_unknown"].includes(cap.status) ? !decimal(cap.observed_local_epoch_s, 253402300799n, true) :
+          cap.observed_local_epoch_s !== null)) throw new Error(t("watering_inspection_unavailable"));
+    if (cap.status === "known") {
+      const difference = BigInt(cap.observed_local_epoch_s) - BigInt(cap.campaign_start_local_epoch_s);
+      if (BigInt(cap.elapsed_s) !== (difference > 0n ? difference : 0n)) throw new Error(t("watering_inspection_unavailable"));
+    }
+    const capText = t("watering_elapsed_snapshot") + ": " + t("watering_elapsed_" + cap.status) +
+      (cap.cap_s === null ? "" : " | " + t("watering_elapsed_cap") + ": " + cap.cap_s) +
+      (cap.elapsed_s === null ? "" : " | " + t("watering_elapsed_value") + ": " + cap.elapsed_s) +
+      (cap.observed_local_epoch_s === null ? "" : " | " + t("watering_elapsed_observed") + ": " + cap.observed_local_epoch_s) +
+      (cap.campaign_start_local_epoch_s === null ? "" : " | " + t("watering_elapsed_start") + ": " + cap.campaign_start_local_epoch_s);
     return t("watering_explanation_notice") + " | " + t("watering_revision") + ": " + savedRevision +
       " | recurrence_role: " + result.recurrence_role + " | plant_multiplier: " + result.plant_multiplier +
       " | effective_dose_ul: " + result.effective_dose_ul + " | " + normalized +
-      keys.map(key => " | " + key + ": " + result.classifications[key]).join("");
+      keys.map(key => " | " + key + ": " + result.classifications[key]).join("") + " | " + capText;
   };
   function invalidateExplanation() {
     ++explanationGeneration; cancelInspection("explanation");
@@ -820,7 +1205,7 @@ function renderOwnerWatering(el, initialOwner) {
   const liveQueue = document.createElement("div"); el.appendChild(liveQueue);
   try { disposeQueue = renderOwnerQueue(liveQueue); }
   catch (e) { liveQueue.textContent = t("status_unavailable"); }
-  visibility(); invalidatePreview(); invalidateValidation(); invalidateExplanation();
+  visibility(); renderCalibration(); invalidatePreview(); invalidateValidation(); invalidateExplanation();
   update();
   refreshReadiness();
   refresh(initialOwner).catch(fail);
@@ -888,7 +1273,7 @@ function renderManualWatering(el) {
         body.vc_serial = input.value;
       }
       postJson("/watering/" + op, body).then(() => {
-        report({ message: t("watering_" + op) + " ok" });
+        report({ message: t("watering_" + op) + " " + t("watering_ok") });
       }).catch(report);
     });
     actions.appendChild(btn);

@@ -203,6 +203,28 @@ li.collapsed > ul {
   color: #444;
 }
 
+.field .provenance {
+  color: #777;
+  font-size: 0.78rem;
+}
+
+.gate-note {
+  margin: 0.25rem 0 0.5rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #b26b00;
+  border-radius: 0.25rem;
+  background: #fff4e0;
+  color: #6b3f00;
+  font-size: 0.85rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .gate-note {
+    background: #3a2a10;
+    color: #ffd79a;
+  }
+}
+
 input {
   padding: 0.2rem;
   font: inherit;

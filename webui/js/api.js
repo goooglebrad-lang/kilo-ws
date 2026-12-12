@@ -24,8 +24,9 @@ async function getJson(path, options) {
   return apiResult(r);
 }
 
-async function postJson(path, body) {
+async function postJson(path, body, options = {}) {
   const r = await fetch(API + path, {
+    ...options,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

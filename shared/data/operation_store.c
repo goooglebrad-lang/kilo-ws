@@ -35,6 +35,14 @@ enum { BUDGET_CONFIG_TANK = 1, BUDGET_CONFIG_ZONE = 2,
 #define IRR_OP_STORE_OPEN_SIZE 76u
 #define IRR_OP_STORE_CLOSE_SIZE 120u
 #define IRR_OP_STORE_REVOKE_SIZE 17u
+/* Fault ack: version,source,serial,code_len,code[,acked_us]. */
+#define IRR_OP_STORE_FAULT_KEY_SIZE 7u
+#define IRR_OP_STORE_FAULT_ACK_EXTRA 8u
+#define IRR_OP_STORE_FAULT_ACK_MAX_SIZE \
+    (IRR_OP_STORE_FAULT_KEY_SIZE + IRR_OPERATION_STORE_FAULT_CODE_MAX + \
+     IRR_OP_STORE_FAULT_ACK_EXTRA)
+/* Canonical event: version,type,severity,source,serial,code_len,code,time. */
+#define IRR_OP_STORE_EVENT_KEY_SIZE 9u
 
 /** @brief Validate a provisioned store identity. */
 bool irr_operation_store_identity_valid(const irr_operation_store_identity_t *identity)
@@ -58,6 +66,18 @@ _Static_assert(IRR_OP_STORE_DISPATCH_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
                "DISPATCH_INTENT payload exceeds journal capacity");
 _Static_assert(IRR_OP_STORE_TERMINAL_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
                "TERMINAL payload exceeds journal capacity");
+_Static_assert(IRR_OP_STORE_FAULT_ACK_MAX_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
+               "fault acknowledgement payload exceeds journal capacity");
+_Static_assert(IRR_OPERATION_STORE_EVENT_MAX_PAYLOAD <= IRR_JOURNAL_MAX_PAYLOAD,
+               "canonical event payload exceeds journal capacity");
+_Static_assert(IRR_OPERATION_STORE_EVENT_MAX_PAYLOAD <= 160u,
+               "canonical event payload exceeds the 160-byte contract");
+_Static_assert(IRR_OP_STORE_EVENT_KEY_SIZE == IRR_OPERATION_STORE_EVENT_HEADER_SIZE,
+               "canonical event header size mismatch");
+_Static_assert(IRR_OPERATION_STORE_CALIBRATION_SIZE <= IRR_JOURNAL_MAX_PAYLOAD,
+               "calibration payload exceeds journal capacity");
+_Static_assert(IRR_OPERATION_STORE_CALIBRATION_SIZE <= 160u,
+               "calibration payload exceeds the 160-byte contract");
 _Static_assert(IRR_OPERATION_STORE_ACTIVE_CAPACITY <= IRR_OPERATION_STORE_SLOTS,
                "active capacity exceeds store slots");
 _Static_assert(sizeof(irr_operation_budget_t) <= IRR_OPERATION_BUDGET_WORKSPACE_MAX_BYTES,
@@ -77,6 +97,31 @@ static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/** @brief Store a little-endian 16-bit value. */
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+/** @brief Load a little-endian 16-bit value. */
+static uint16_t get_u16(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+/** @brief Store a little-endian signed 32-bit value. */
+static void put_i32(uint8_t *p, int32_t v)
+{
+    put_u32(p, (uint32_t)v);
+}
+
+/** @brief Load a little-endian signed 32-bit value. */
+static int32_t get_i32(const uint8_t *p)
+{
+    return (int32_t)get_u32(p);
 }
 
 /** @brief Store a little-endian 64-bit value. */
@@ -237,7 +282,8 @@ static bool apply_rebind(irr_operation_store_t *s, const uint8_t *p, uint8_t len
  * The owner codec additionally validates recurrence and all structural fields. */
 static bool pristine_policy(const uint8_t *p, uint8_t len)
 {
-    if (!((len == 80u && p[0] == 1u) || (len == 98u && p[0] == 2u)) ||
+    if (!((len == 80u && p[0] == 1u) || (len == 98u && p[0] == 2u) ||
+          (len == 105u && p[0] == 3u)) ||
         (p[1] & ~3u) != 0u) return false;
     for (unsigned i = 10; i < 34; ++i)
         if (p[i] != (((p[1] & 3u) == 1u) ? 255u : 0u)) return false;
@@ -495,6 +541,16 @@ static uint32_t find_oldest_terminal_slot(const irr_operation_store_t *store)
 static void reset_entries(irr_operation_store_t *store)
 {
     memset(store->entries, 0, sizeof(store->entries));
+    memset(store->fault_acks, 0, sizeof(store->fault_acks));
+    store->fault_ack_count = 0u;
+    memset(store->events, 0, sizeof(store->events));
+    store->event_count = 0u;
+    store->event_next = 0u;
+    store->event_truncated = false;
+    memset(store->fault_presence, 0, sizeof(store->fault_presence));
+    store->fault_presence_count = 0u;
+    memset(store->soil_calibrations, 0, sizeof(store->soil_calibrations));
+    store->soil_calibration_count = 0u;
     store->active_count = 0u;
     store->next_id = 1u;
     store->recovery_latched = false;
@@ -872,6 +928,496 @@ static bool apply_terminal(irr_operation_store_t *store, const uint8_t *payload,
     return true;
 }
 
+/** @brief Validate the exact canonical key shape shared by ACK and CLEAR. */
+static bool fault_key_fields_valid(uint8_t source, uint32_t serial,
+                                   const uint8_t *code, uint8_t code_len)
+{
+    if (code == NULL || code_len == 0u ||
+        code_len > IRR_OPERATION_STORE_FAULT_CODE_MAX) return false;
+    if (source == IRR_OPERATION_FAULT_SOURCE_WC) {
+        if (serial != 0u) return false;
+    } else if (source == IRR_OPERATION_FAULT_SOURCE_PC ||
+               source == IRR_OPERATION_FAULT_SOURCE_VC) {
+        if (serial == 0u) return false;
+    } else {
+        return false;
+    }
+    for (uint8_t i = 0u; i < code_len; ++i)
+        if (code[i] < 0x21u || code[i] > 0x7Eu) return false;
+    return true;
+}
+
+/** @brief Compare two acknowledgement keys exactly (all code bytes). */
+bool irr_operation_store_fault_key_match(const irr_operation_fault_key_t *a,
+    const irr_operation_fault_key_t *b)
+{
+    if (a == NULL || b == NULL) return false;
+    return a->source == b->source && a->serial == b->serial &&
+        a->code_len == b->code_len &&
+        memcmp(a->code, b->code, a->code_len) == 0;
+}
+
+static int find_fault_ack_slot(const irr_operation_store_t *store,
+                               const irr_operation_fault_key_t *key)
+{
+    for (uint32_t i = 0u; i < store->fault_ack_count; ++i) {
+        irr_operation_fault_key_t stored;
+        stored.source = store->fault_acks[i].source;
+        stored.serial = store->fault_acks[i].serial;
+        stored.code_len = store->fault_acks[i].code_len;
+        memcpy(stored.code, store->fault_acks[i].code, stored.code_len);
+        if (irr_operation_store_fault_key_match(&stored, key)) return (int)i;
+    }
+    return -1;
+}
+
+/** @brief Canonically encode one ACK (with time) or CLEAR (key only). */
+static uint8_t encode_fault_record(uint8_t *p, uint8_t source, uint32_t serial,
+    const uint8_t *code, uint8_t code_len, irr_time_us acked_us, bool clear)
+{
+    if (!fault_key_fields_valid(source, serial, code, code_len) ||
+        (!clear && !time_is_valid(acked_us))) return 0u;
+    p[0] = IRR_OPERATION_STORE_FAULT_ACK_VERSION;
+    p[1] = source;
+    put_u32(p + 2, serial);
+    p[6] = code_len;
+    memcpy(p + IRR_OP_STORE_FAULT_KEY_SIZE, code, code_len);
+    uint32_t off = IRR_OP_STORE_FAULT_KEY_SIZE + code_len;
+    if (!clear) {
+        put_time(p + off, acked_us);
+        off += IRR_OP_STORE_FAULT_ACK_EXTRA;
+    }
+    return (uint8_t)off;
+}
+
+/** @brief Strictly decode one ACK/CLEAR payload and its exact key shape. */
+static bool decode_fault_record(const uint8_t *p, uint8_t len,
+    irr_operation_fault_key_t *key, irr_time_us *acked_us, bool clear)
+{
+    if (p == NULL || key == NULL || len < IRR_OP_STORE_FAULT_KEY_SIZE + 1u ||
+        p[0] != IRR_OPERATION_STORE_FAULT_ACK_VERSION) return false;
+    uint8_t source = p[1];
+    uint32_t serial = get_u32(p + 2);
+    uint8_t code_len = p[6];
+    uint32_t expected = IRR_OP_STORE_FAULT_KEY_SIZE + (uint32_t)code_len +
+        (clear ? 0u : IRR_OP_STORE_FAULT_ACK_EXTRA);
+    if (expected != len || !fault_key_fields_valid(source, serial, p + 7, code_len))
+        return false;
+    memset(key, 0, sizeof(*key));
+    key->source = source;
+    key->serial = serial;
+    key->code_len = code_len;
+    memcpy(key->code, p + IRR_OP_STORE_FAULT_KEY_SIZE, code_len);
+    if (!clear) {
+        irr_time_us t = get_time(p + IRR_OP_STORE_FAULT_KEY_SIZE + code_len);
+        if (!time_is_valid(t)) return false;
+        *acked_us = t;
+    }
+    return true;
+}
+
+/** @brief Replay one ACK (insert/replace) or CLEAR (remove) record. */
+static bool apply_fault_record(irr_operation_store_t *store,
+    const uint8_t *payload, uint8_t len, bool clear)
+{
+    irr_operation_fault_key_t key;
+    irr_time_us acked_us = IRR_TIME_NEVER;
+    if (!decode_fault_record(payload, len, &key, &acked_us, clear)) return false;
+    int slot = find_fault_ack_slot(store, &key);
+    if (clear) {
+        if (slot < 0) return true; /* clearing an absent key is a no-op */
+        for (uint32_t i = (uint32_t)slot; i + 1u < store->fault_ack_count; ++i)
+            store->fault_acks[i] = store->fault_acks[i + 1u];
+        store->fault_ack_count--;
+        memset(&store->fault_acks[store->fault_ack_count], 0,
+               sizeof(store->fault_acks[store->fault_ack_count]));
+        return true;
+    }
+    if (slot >= 0) {
+        /* Replacement keeps the stable insertion position. */
+        store->fault_acks[slot].acked_us = acked_us;
+        return true;
+    }
+    if (store->fault_ack_count >= IRR_OPERATION_STORE_FAULT_ACK_CAPACITY)
+        return false;
+    irr_operation_fault_ack_t *entry = &store->fault_acks[store->fault_ack_count++];
+    memset(entry, 0, sizeof(*entry));
+    entry->source = key.source;
+    entry->serial = key.serial;
+    entry->code_len = key.code_len;
+    memcpy(entry->code, key.code, key.code_len);
+    entry->acked_us = acked_us;
+    return true;
+}
+
+/* ---- per-sensor soil calibration (WUI-13 first slice) ------------------- */
+
+/** @brief Validate the complete numeric calibration contract. */
+static bool calibration_values_valid(uint32_t sensor_serial, uint16_t dry,
+    uint16_t wet, uint16_t gain, int32_t offset, irr_time_us captured_us)
+{
+    if (sensor_serial == 0u) return false;
+    if (dry > IRR_OPERATION_CALIBRATION_PERMILLE_MAX ||
+        wet > IRR_OPERATION_CALIBRATION_PERMILLE_MAX || dry >= wet)
+        return false;
+    if (gain < IRR_OPERATION_CALIBRATION_GAIN_MIN ||
+        gain > IRR_OPERATION_CALIBRATION_GAIN_MAX) return false;
+    if (offset < IRR_OPERATION_CALIBRATION_OFFSET_MIN ||
+        offset > IRR_OPERATION_CALIBRATION_OFFSET_MAX) return false;
+    return time_is_valid(captured_us);
+}
+
+/** @brief Find the current calibration slot by sensor serial, or -1. */
+static int find_calibration_slot(const irr_operation_store_t *store,
+                                 uint32_t sensor_serial)
+{
+    for (uint32_t i = 0u; i < store->soil_calibration_count; ++i)
+        if (store->soil_calibrations[i].sensor_serial == sensor_serial)
+            return (int)i;
+    return -1;
+}
+
+/** @brief True when every measured calibration value is identical. */
+static bool calibration_values_equal(const irr_operation_calibration_t *a,
+                                     const irr_operation_calibration_t *b)
+{
+    return a->dry_permille == b->dry_permille &&
+        a->wet_permille == b->wet_permille &&
+        a->gain_permille == b->gain_permille &&
+        a->offset_permille == b->offset_permille;
+}
+
+/** @brief Canonically encode one v1 calibration payload; 0 on invalid input. */
+static uint8_t encode_calibration(uint8_t *p,
+    const irr_operation_calibration_t *calibration)
+{
+    if (p == NULL || calibration == NULL ||
+        calibration->revision == 0u ||
+        calibration->source != IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR ||
+        !calibration_values_valid(calibration->sensor_serial,
+            calibration->dry_permille, calibration->wet_permille,
+            calibration->gain_permille, calibration->offset_permille,
+            calibration->captured_us))
+        return 0u;
+    p[0] = IRR_OPERATION_STORE_CALIBRATION_VERSION;
+    put_u32(p + 1, calibration->sensor_serial);
+    put_u16(p + 5, calibration->dry_permille);
+    put_u16(p + 7, calibration->wet_permille);
+    put_u16(p + 9, calibration->gain_permille);
+    put_i32(p + 11, calibration->offset_permille);
+    put_time(p + 15, calibration->captured_us);
+    put_u32(p + 23, calibration->revision);
+    p[27] = calibration->source;
+    return (uint8_t)IRR_OPERATION_STORE_CALIBRATION_SIZE;
+}
+
+/** @brief Strictly decode one v1 calibration payload. */
+static bool decode_calibration(const uint8_t *p, uint8_t len,
+                               irr_operation_calibration_t *out)
+{
+    if (p == NULL || out == NULL ||
+        len != IRR_OPERATION_STORE_CALIBRATION_SIZE ||
+        p[0] != IRR_OPERATION_STORE_CALIBRATION_VERSION) return false;
+    uint32_t sensor_serial = get_u32(p + 1);
+    uint16_t dry = get_u16(p + 5);
+    uint16_t wet = get_u16(p + 7);
+    uint16_t gain = get_u16(p + 9);
+    int32_t offset = get_i32(p + 11);
+    irr_time_us captured_us = get_time(p + 15);
+    uint32_t revision = get_u32(p + 23);
+    uint8_t source = p[27];
+    if (revision == 0u ||
+        source != IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR ||
+        !calibration_values_valid(sensor_serial, dry, wet, gain, offset,
+                                  captured_us))
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->sensor_serial = sensor_serial;
+    out->dry_permille = dry;
+    out->wet_permille = wet;
+    out->gain_permille = gain;
+    out->offset_permille = offset;
+    out->captured_us = captured_us;
+    out->revision = revision;
+    out->source = source;
+    return true;
+}
+
+/** @brief Insert one calibration keeping the table serial-sorted. */
+static void calibration_insert(irr_operation_store_t *store,
+    const irr_operation_calibration_t *calibration)
+{
+    uint32_t pos = store->soil_calibration_count;
+    for (uint32_t i = 0u; i < store->soil_calibration_count; ++i) {
+        if (store->soil_calibrations[i].sensor_serial >
+            calibration->sensor_serial) {
+            pos = i;
+            break;
+        }
+    }
+    for (uint32_t i = store->soil_calibration_count; i > pos; --i)
+        store->soil_calibrations[i] = store->soil_calibrations[i - 1u];
+    store->soil_calibrations[pos] = *calibration;
+    store->soil_calibration_count++;
+}
+
+/** @brief Replay one calibration record enforcing per-sensor monotonicity. */
+static bool apply_calibration(irr_operation_store_t *store,
+    const uint8_t *payload, uint8_t len)
+{
+    irr_operation_calibration_t calibration;
+    if (!decode_calibration(payload, len, &calibration)) return false;
+    int slot = find_calibration_slot(store, calibration.sensor_serial);
+    if (slot >= 0) {
+        const irr_operation_calibration_t *current =
+            &store->soil_calibrations[slot];
+        /* Noncanonical history: revisions must advance exactly and values
+         * must actually change; an identical capture is never persisted. */
+        if (current->revision == UINT32_MAX ||
+            calibration.revision != current->revision + 1u ||
+            calibration_values_equal(current, &calibration))
+            return false;
+        store->soil_calibrations[slot] = calibration;
+        return true;
+    }
+    if (calibration.revision != 1u ||
+        store->soil_calibration_count >=
+            IRR_OPERATION_STORE_CALIBRATION_CAPACITY)
+        return false;
+    calibration_insert(store, &calibration);
+    return true;
+}
+
+/** @brief Validate an upgrade-only canonical event type. */
+static bool event_type_valid(uint8_t event_type)
+{
+    return event_type == IRR_OPERATION_EVENT_FAULT_RAISED ||
+        event_type == IRR_OPERATION_EVENT_FAULT_CLEARED ||
+        event_type == IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED ||
+        event_type == IRR_OPERATION_EVENT_OPERATION_ADMITTED ||
+        event_type == IRR_OPERATION_EVENT_OPERATION_STARTED ||
+        event_type == IRR_OPERATION_EVENT_OPERATION_TERMINAL ||
+        event_type == IRR_OPERATION_EVENT_CONFIG_COMMITTED ||
+        event_type == IRR_OPERATION_EVENT_CONFIG_RESET;
+}
+
+/** @brief True for the owner-sourced operation/config lifecycle events. */
+static bool event_type_is_owner(uint8_t event_type)
+{
+    return event_type == IRR_OPERATION_EVENT_OPERATION_ADMITTED ||
+        event_type == IRR_OPERATION_EVENT_OPERATION_STARTED ||
+        event_type == IRR_OPERATION_EVENT_OPERATION_TERMINAL ||
+        event_type == IRR_OPERATION_EVENT_CONFIG_COMMITTED ||
+        event_type == IRR_OPERATION_EVENT_CONFIG_RESET;
+}
+
+/** @brief Validate a typed canonical severity. */
+static bool event_severity_valid(uint8_t severity)
+{
+    return severity <= IRR_OPERATION_EVENT_SEVERITY_CRITICAL;
+}
+
+/** @brief Validate exact event key fields with the tighter event code bound. */
+static bool event_key_fields_valid(uint8_t source, uint32_t serial,
+                                   const uint8_t *code, uint8_t code_len)
+{
+    if (code == NULL || code_len == 0u ||
+        code_len > IRR_OPERATION_STORE_EVENT_CODE_MAX) return false;
+    if (source == IRR_OPERATION_FAULT_SOURCE_WC ||
+        source == IRR_OPERATION_FAULT_SOURCE_OWNER) {
+        if (serial != 0u) return false;
+    } else if (source == IRR_OPERATION_FAULT_SOURCE_PC ||
+               source == IRR_OPERATION_FAULT_SOURCE_VC) {
+        if (serial == 0u) return false;
+    } else {
+        return false;
+    }
+    for (uint8_t i = 0u; i < code_len; ++i)
+        if (code[i] < 0x21u || code[i] > 0x7Eu) return false;
+    return true;
+}
+
+/** @brief Couple event type to its canonical source/serial/link shape. */
+static bool event_shape_valid(uint8_t event_type, uint8_t source,
+                              uint32_t serial, uint64_t link)
+{
+    if (!event_type_valid(event_type)) return false;
+    if (event_type_is_owner(event_type)) {
+        return source == IRR_OPERATION_FAULT_SOURCE_OWNER && serial == 0u &&
+            link != 0u;
+    }
+    /* Fault lifecycle events never carry a link and stay WC/PC/VC sourced. */
+    return source != IRR_OPERATION_FAULT_SOURCE_OWNER && link == 0u;
+}
+
+/** @brief Find a presence slot by exact key. */
+static int find_presence_slot(const irr_operation_store_t *store,
+                              uint8_t source, uint32_t serial,
+                              const uint8_t *code, uint8_t code_len)
+{
+    for (uint32_t i = 0u; i < store->fault_presence_count; ++i) {
+        const irr_operation_fault_presence_t *p = &store->fault_presence[i];
+        if (p->source == source && p->serial == serial &&
+            p->code_len == code_len &&
+            memcmp(p->code, code, code_len) == 0) return (int)i;
+    }
+    return -1;
+}
+
+/** @brief Insert one presence key; false when the bounded map is full. */
+static bool presence_insert(irr_operation_store_t *store, uint8_t source,
+                            uint32_t serial, const uint8_t *code,
+                            uint8_t code_len)
+{
+    if (find_presence_slot(store, source, serial, code, code_len) >= 0)
+        return true;
+    if (store->fault_presence_count >= IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY)
+        return false;
+    irr_operation_fault_presence_t *p =
+        &store->fault_presence[store->fault_presence_count++];
+    memset(p, 0, sizeof(*p));
+    p->source = source;
+    p->serial = serial;
+    p->code_len = code_len;
+    memcpy(p->code, code, code_len);
+    return true;
+}
+
+/** @brief Remove one presence slot preserving order. */
+static void presence_remove(irr_operation_store_t *store, uint32_t slot)
+{
+    if (slot >= store->fault_presence_count) return;
+    for (uint32_t i = slot; i + 1u < store->fault_presence_count; ++i)
+        store->fault_presence[i] = store->fault_presence[i + 1u];
+    store->fault_presence_count--;
+    memset(&store->fault_presence[store->fault_presence_count], 0,
+           sizeof(store->fault_presence[store->fault_presence_count]));
+}
+
+/** @brief Push one event into the circular ring, evicting the oldest. */
+static void event_ring_push(irr_operation_store_t *store,
+                            const irr_operation_store_event_t *event)
+{
+    if (store->event_count >= IRR_OPERATION_STORE_EVENT_CAPACITY)
+        store->event_truncated = true;
+    else
+        store->event_count++;
+    store->events[store->event_next] = *event;
+    store->event_next =
+        (store->event_next + 1u) % IRR_OPERATION_STORE_EVENT_CAPACITY;
+}
+
+/** @brief Canonically encode one v3 event payload; 0 on invalid input. */
+static uint8_t encode_canonical_event(uint8_t *p, uint8_t event_type,
+    uint8_t severity, uint8_t source, uint32_t serial, const uint8_t *code,
+    uint8_t code_len, uint64_t link, uint64_t volume_ul, irr_time_us time_us)
+{
+    if (p == NULL || !event_shape_valid(event_type, source, serial, link) ||
+        !event_severity_valid(severity) ||
+        !event_key_fields_valid(source, serial, code, code_len) ||
+        !time_is_valid(time_us)) return 0u;
+    /* Only terminal operation events carry a measured volume. Zero is known. */
+    if (event_type != IRR_OPERATION_EVENT_OPERATION_TERMINAL &&
+        volume_ul != IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN) return 0u;
+    p[0] = IRR_OPERATION_STORE_EVENT_VERSION;
+    p[1] = event_type;
+    p[2] = severity;
+    p[3] = source;
+    put_u32(p + 4, serial);
+    p[8] = code_len;
+    memcpy(p + IRR_OP_STORE_EVENT_KEY_SIZE, code, code_len);
+    uint32_t off = IRR_OP_STORE_EVENT_KEY_SIZE + (uint32_t)code_len;
+    put_time(p + off, time_us);
+    off += 8u;
+    put_u64(p + off, link);
+    off += IRR_OPERATION_STORE_EVENT_LINK_SIZE;
+    put_u64(p + off, volume_ul);
+    off += IRR_OPERATION_STORE_EVENT_VOLUME_SIZE;
+    return (uint8_t)off;
+}
+
+/** @brief Strictly decode one v1, v2 or v3 canonical event payload. */
+static bool decode_canonical_event(const uint8_t *p, uint8_t len,
+                                   irr_operation_store_event_t *event)
+{
+    if (p == NULL || event == NULL || len < IRR_OP_STORE_EVENT_KEY_SIZE + 1u)
+        return false;
+    uint8_t version = p[0];
+    if (version < 1u || version > IRR_OPERATION_STORE_EVENT_VERSION)
+        return false;
+    uint8_t event_type = p[1];
+    uint8_t severity = p[2];
+    uint8_t source = p[3];
+    uint32_t serial = get_u32(p + 4);
+    uint8_t code_len = p[8];
+    uint32_t expected = IRR_OP_STORE_EVENT_KEY_SIZE + (uint32_t)code_len + 8u;
+    if (version >= 2u)
+        expected += IRR_OPERATION_STORE_EVENT_LINK_SIZE;
+    if (version >= 3u)
+        expected += IRR_OPERATION_STORE_EVENT_VOLUME_SIZE;
+    if (expected != len || !event_type_valid(event_type) ||
+        !event_severity_valid(severity) ||
+        !event_key_fields_valid(source, serial, p + IRR_OP_STORE_EVENT_KEY_SIZE,
+                                code_len))
+        return false;
+    irr_time_us time_us = get_time(p + IRR_OP_STORE_EVENT_KEY_SIZE + code_len);
+    if (!time_is_valid(time_us)) return false;
+    uint32_t off = IRR_OP_STORE_EVENT_KEY_SIZE + (uint32_t)code_len + 8u;
+    uint64_t link = 0u;
+    if (version >= 2u) {
+        link = get_u64(p + off);
+        off += IRR_OPERATION_STORE_EVENT_LINK_SIZE;
+    }
+    uint64_t volume_ul = IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN;
+    if (version >= 3u)
+        volume_ul = get_u64(p + off);
+    if (!event_shape_valid(event_type, source, serial, link)) return false;
+    /* Canonical v3 requires unknown volumes on every non-terminal event. */
+    if (event_type != IRR_OPERATION_EVENT_OPERATION_TERMINAL &&
+        volume_ul != IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN) return false;
+    memset(event, 0, sizeof(*event));
+    event->event_type = event_type;
+    event->severity = severity;
+    event->source = source;
+    event->serial = serial;
+    event->code_len = code_len;
+    memcpy(event->code, p + IRR_OP_STORE_EVENT_KEY_SIZE, code_len);
+    event->time_us = time_us;
+    event->link = link;
+    event->volume_ul = volume_ul;
+    event->volume_known =
+        volume_ul != IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN;
+    return true;
+}
+
+/** @brief Apply one event to the replay-derived presence map. */
+static bool apply_event_presence(irr_operation_store_t *store,
+                                 const irr_operation_store_event_t *event)
+{
+    if (event->event_type == IRR_OPERATION_EVENT_FAULT_RAISED)
+        return presence_insert(store, event->source, event->serial,
+                               event->code, event->code_len);
+    if (event->event_type == IRR_OPERATION_EVENT_FAULT_CLEARED) {
+        int slot = find_presence_slot(store, event->source, event->serial,
+                                      event->code, event->code_len);
+        if (slot >= 0) presence_remove(store, (uint32_t)slot);
+    }
+    /* Acknowledged events never change presence. */
+    return true;
+}
+
+/** @brief Replay one canonical event record. */
+static bool apply_event_record(irr_operation_store_t *store,
+    const uint8_t *payload, uint8_t len, uint64_t sequence)
+{
+    irr_operation_store_event_t event;
+    if (!decode_canonical_event(payload, len, &event)) return false;
+    event.event_id = sequence;
+    if (!apply_event_presence(store, &event)) return false;
+    event_ring_push(store, &event);
+    return true;
+}
+
 /** @brief Scan and strictly validate every journal record in order. */
 static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
     const irr_operation_client_key_t *key, irr_operation_id_t id,
@@ -910,10 +1456,16 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
         if (store->identity_required && !store->identity_seen &&
             kind != IRR_JOURNAL_KIND_OP_IDENTITY) return IRR_OPERATION_STORE_ERR_IDENTITY;
         if (store->run_state.closed && kind != IRR_JOURNAL_KIND_BOOT_RUN_GUARD &&
-            kind != IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE)
+            kind != IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE &&
+            kind != IRR_JOURNAL_KIND_FAULT_ACK && kind != IRR_JOURNAL_KIND_FAULT_ACK_CLEAR &&
+            kind != IRR_JOURNAL_KIND_CANONICAL_EVENT &&
+            kind != IRR_JOURNAL_KIND_CALIBRATION)
             return IRR_OPERATION_STORE_ERR_CORRUPT;
         if (store->run_state.rebind_pending && kind != IRR_JOURNAL_KIND_CONFIG_REBIND &&
             kind != IRR_JOURNAL_KIND_OP_POLICY && kind != IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE &&
+            kind != IRR_JOURNAL_KIND_FAULT_ACK && kind != IRR_JOURNAL_KIND_FAULT_ACK_CLEAR &&
+            kind != IRR_JOURNAL_KIND_CANONICAL_EVENT &&
+            kind != IRR_JOURNAL_KIND_CALIBRATION &&
             !(kind == IRR_JOURNAL_KIND_OP_BUDGET && payload_len == 18u && payload[1] == BUDGET_REBASE))
             return IRR_OPERATION_STORE_ERR_CORRUPT;
         switch (kind) {
@@ -985,6 +1537,18 @@ static irr_operation_store_status_t scan_records(irr_operation_store_t *store,
             break;
         case IRR_JOURNAL_KIND_OP_BUDGET:
             ok = apply_budget_record(store, payload, payload_len);
+            break;
+        case IRR_JOURNAL_KIND_FAULT_ACK:
+            ok = apply_fault_record(store, payload, payload_len, false);
+            break;
+        case IRR_JOURNAL_KIND_FAULT_ACK_CLEAR:
+            ok = apply_fault_record(store, payload, payload_len, true);
+            break;
+        case IRR_JOURNAL_KIND_CANONICAL_EVENT:
+            ok = apply_event_record(store, payload, payload_len, sequence);
+            break;
+        case IRR_JOURNAL_KIND_CALIBRATION:
+            ok = apply_calibration(store, payload, payload_len);
             break;
         default:
             return IRR_OPERATION_STORE_ERR_CORRUPT;
@@ -1627,6 +2191,41 @@ bool irr_operation_store_recovery_required(const irr_operation_store_t *store)
         irr_operation_store_unreconciled_count(store) != 0u;
 }
 
+/**
+ * @brief Append an owner lifecycle event after a durable transition.
+ *
+ * Audit only: never changes operation state, IDs, dispatch, budget or safety.
+ * Any failure fences the store through the writer path and is returned so the
+ * caller can report the durable-transition/audit mismatch honestly.
+ */
+static irr_operation_store_status_t emit_operation_event(
+    irr_operation_store_t *store, uint8_t event_type, const char *code,
+    uint64_t link, uint64_t volume_ul, irr_time_us now_us)
+{
+    irr_operation_store_status_t status =
+        irr_operation_store_event_append_volume(store, event_type,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_OWNER,
+            0u, code, (uint8_t)strlen(code), link, volume_ul, now_us, NULL);
+    if (status != IRR_OPERATION_STORE_OK) {
+        store->ready = false;
+        store->status = status;
+    }
+    return status;
+}
+
+/** @brief Terminal outcome wire token for an operation event. */
+static const char *operation_terminal_code(const irr_operation_result_t *result)
+{
+    if (result->rejection != IRR_OP_REJECT_NONE) return "rejected";
+    switch (result->outcome) {
+    case IRR_OP_OUTCOME_SUCCESS: return "completed";
+    case IRR_OP_OUTCOME_CANCELLED: return "cancelled";
+    case IRR_OP_OUTCOME_FAILED: return "failed";
+    case IRR_OP_OUTCOME_UNCERTAIN: return "uncertain";
+    default: return "failed";
+    }
+}
+
 /** @brief Durably admit the complete owner-resolved envelope. */
 irr_operation_store_status_t irr_operation_store_admit(
     irr_operation_store_t *store, const irr_operation_admission_t *admission,
@@ -1756,6 +2355,12 @@ irr_operation_store_status_t irr_operation_store_admit(
     store->next_id = (id >= UINT64_MAX - 1u) ? UINT64_MAX : id + 1u;
     store->status = IRR_OPERATION_STORE_OK;
 
+    /* Durable ADMIT succeeded; audit it with the same operation ID. */
+    irr_operation_store_status_t audit = emit_operation_event(store,
+        IRR_OPERATION_EVENT_OPERATION_ADMITTED, "accepted", id,
+        IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN, now_us);
+    if (audit != IRR_OPERATION_STORE_OK) return audit;
+
     if (out_id != NULL) {
         *out_id = id;
     }
@@ -1843,6 +2448,13 @@ irr_operation_store_status_t irr_operation_store_dispatch_intent(
     entry->dispatch_intent_us = now_us;
     entry->view.phase = phase;
     store->status = IRR_OPERATION_STORE_OK;
+
+    /* Durable dispatch intent succeeded; audit the start with the operation ID. */
+    irr_operation_store_status_t audit = emit_operation_event(store,
+        IRR_OPERATION_EVENT_OPERATION_STARTED, "started", id,
+        IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN, now_us);
+    if (audit != IRR_OPERATION_STORE_OK) return audit;
+
     if (out_view != NULL) {
         *out_view = entry->view;
     }
@@ -1931,6 +2543,10 @@ irr_operation_store_status_t irr_operation_store_finish(
 
     uint8_t payload[IRR_OP_STORE_TERMINAL_SIZE];
     bool recovered_terminal = entry->recovery == IRR_OPERATION_STORE_RECOVERY_UNCERTAIN_AFTER_DISPATCH;
+    /* Recovery classifies and durably commits outstanding work, but it never
+     * fabricates a canonical event: only live transitions emit. */
+    const bool recovered_finish =
+        entry->recovery != IRR_OPERATION_STORE_RECOVERY_NONE;
     if (encode_terminal(payload, result, recovered_terminal) != IRR_OP_STORE_TERMINAL_SIZE) {
         store->status = IRR_OPERATION_STORE_ERR_ARGUMENT;
         return store->status;
@@ -1965,6 +2581,21 @@ irr_operation_store_status_t irr_operation_store_finish(
         store->active_count--;
     }
     store->status = IRR_OPERATION_STORE_OK;
+
+    /* Durable terminal commit succeeded; audit a live outcome exactly once with
+     * only the committed qualified common-meter volume. A qualified zero stays
+     * a known zero; estimates/uncertainty are never substituted. Recovery
+     * finish never emits. */
+    if (!recovered_finish) {
+        const uint64_t terminal_volume = result->meter_qualified
+            ? result->common_meter_ul
+            : IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN;
+        irr_operation_store_status_t audit = emit_operation_event(store,
+            IRR_OPERATION_EVENT_OPERATION_TERMINAL, operation_terminal_code(result),
+            result->id, terminal_volume, result->finished_us);
+        if (audit != IRR_OPERATION_STORE_OK) return audit;
+    }
+
     if (out_view != NULL) {
         *out_view = entry->view;
     }
@@ -2114,6 +2745,468 @@ irr_operation_store_status_t irr_operation_store_visit_policy(irr_operation_stor
         store->status = status;
     }
     return status;
+}
+
+/** @brief Never report success for a store that is not recovered/ready. */
+static irr_operation_store_status_t fault_store_not_ready(
+    const irr_operation_store_t *store)
+{
+    return store->status != IRR_OPERATION_STORE_OK ? store->status :
+        IRR_OPERATION_STORE_ERR_NOT_RECOVERED;
+}
+
+/** @brief Append one auxiliary acknowledgement record through the sole writer. */
+static irr_operation_store_status_t append_fault_record(irr_operation_store_t *store,
+    uint8_t kind, const uint8_t *payload, uint8_t len)
+{
+    if (store->journal.next_seq == 0u || store->journal.next_seq == UINT64_MAX) {
+        store->ready = false;
+        store->status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
+        return store->status;
+    }
+    if (irr_journal_append(&store->journal, kind, payload, len) == 0u)
+        return append_failure(store);
+    store->status = IRR_OPERATION_STORE_OK;
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_fault_ack(
+    irr_operation_store_t *store, uint8_t source, uint32_t serial,
+    const char *code, uint8_t code_len, irr_time_us now_us)
+{
+    if (store == NULL || code == NULL ||
+        !fault_key_fields_valid(source, serial, (const uint8_t *)code, code_len) ||
+        !time_is_valid(now_us)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    if (store->budget != NULL && store->budget->batch_open)
+        return IRR_OPERATION_STORE_ERR_STATE;
+    if (store->identity_required && !store->identity_seen)
+        return IRR_OPERATION_STORE_ERR_IDENTITY;
+
+    irr_operation_fault_key_t key;
+    memset(&key, 0, sizeof(key));
+    key.source = source;
+    key.serial = serial;
+    key.code_len = code_len;
+    memcpy(key.code, code, code_len);
+    bool present = find_fault_ack_slot(store, &key) >= 0;
+    if (!present && store->fault_ack_count >= IRR_OPERATION_STORE_FAULT_ACK_CAPACITY) {
+        store->status = IRR_OPERATION_STORE_ERR_FULL;
+        return store->status;
+    }
+
+    uint8_t payload[IRR_OP_STORE_FAULT_ACK_MAX_SIZE];
+    uint8_t len = encode_fault_record(payload, source, serial,
+        (const uint8_t *)code, code_len, now_us, false);
+    if (len == 0u) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    irr_operation_store_status_t status = append_fault_record(store,
+        IRR_JOURNAL_KIND_FAULT_ACK, payload, len);
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    (void)apply_fault_record(store, payload, len, false);
+
+    /* The acknowledgement is already durable. A failed follow-up event append
+     * must be reported as a typed failure and fences readiness, but it never
+     * rolls back the ack or claims full success. */
+    status = irr_operation_store_event_append(store,
+        IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+        IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, source, serial, code, code_len,
+        now_us, NULL);
+    if (status != IRR_OPERATION_STORE_OK) {
+        store->ready = false;
+        store->status = status;
+        return status;
+    }
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_fault_ack_prune(
+    irr_operation_store_t *store, const irr_operation_fault_key_t *observed,
+    size_t count)
+{
+    if (store == NULL || (observed == NULL && count != 0u))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    if (store->budget != NULL && store->budget->batch_open)
+        return IRR_OPERATION_STORE_ERR_STATE;
+    if (store->identity_required && !store->identity_seen)
+        return IRR_OPERATION_STORE_ERR_IDENTITY;
+
+    uint8_t payload[IRR_OP_STORE_FAULT_ACK_MAX_SIZE];
+    uint32_t i = 0u;
+    while (i < store->fault_ack_count) {
+        irr_operation_fault_key_t stored;
+        memset(&stored, 0, sizeof(stored));
+        stored.source = store->fault_acks[i].source;
+        stored.serial = store->fault_acks[i].serial;
+        stored.code_len = store->fault_acks[i].code_len;
+        memcpy(stored.code, store->fault_acks[i].code, stored.code_len);
+        bool keep = false;
+        for (size_t j = 0u; j < count; ++j) {
+            if (irr_operation_store_fault_key_match(&stored, &observed[j])) {
+                keep = true;
+                break;
+            }
+        }
+        if (keep) {
+            ++i;
+            continue;
+        }
+        uint8_t len = encode_fault_record(payload, stored.source, stored.serial,
+            stored.code, stored.code_len, IRR_TIME_NEVER, true);
+        if (len == 0u) {
+            store->status = IRR_OPERATION_STORE_ERR_CORRUPT;
+            return store->status;
+        }
+        irr_operation_store_status_t status = append_fault_record(store,
+            IRR_JOURNAL_KIND_FAULT_ACK_CLEAR, payload, len);
+        if (status != IRR_OPERATION_STORE_OK) return status;
+        (void)apply_fault_record(store, payload, len, true);
+    }
+    return IRR_OPERATION_STORE_OK;
+}
+
+irr_operation_store_status_t irr_operation_store_fault_ack_list(
+    const irr_operation_store_t *store, irr_operation_fault_ack_t *out,
+    size_t cap, size_t *out_count)
+{
+    if (store == NULL || out_count == NULL || (out == NULL && cap != 0u))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    *out_count = store->fault_ack_count;
+    size_t n = store->fault_ack_count < cap ? (size_t)store->fault_ack_count : cap;
+    for (size_t i = 0u; i < n; ++i) out[i] = store->fault_acks[i];
+    return IRR_OPERATION_STORE_OK;
+}
+
+bool irr_operation_store_fault_ack_get(const irr_operation_store_t *store,
+    const irr_operation_fault_key_t *key, irr_operation_fault_ack_t *out)
+{
+    if (store == NULL || key == NULL || out == NULL || !store->ready)
+        return false;
+    int slot = find_fault_ack_slot(store, key);
+    if (slot < 0) return false;
+    *out = store->fault_acks[slot];
+    return true;
+}
+
+/** @brief Durably capture one operator-entered soil calibration. */
+irr_operation_store_status_t irr_operation_store_capture_soil_calibration(
+    irr_operation_store_t *store, uint32_t sensor_serial, uint16_t dry_permille,
+    uint16_t wet_permille, uint16_t gain_permille, int32_t offset_permille,
+    irr_time_us captured_us, irr_operation_calibration_t *out,
+    bool *out_unchanged)
+{
+    if (out_unchanged != NULL) *out_unchanged = false;
+    if (store == NULL ||
+        !calibration_values_valid(sensor_serial, dry_permille, wet_permille,
+                                  gain_permille, offset_permille, captured_us))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    if (store->budget != NULL && store->budget->batch_open)
+        return IRR_OPERATION_STORE_ERR_STATE;
+    if (store->identity_required && !store->identity_seen)
+        return IRR_OPERATION_STORE_ERR_IDENTITY;
+
+    int slot = find_calibration_slot(store, sensor_serial);
+    if (slot >= 0) {
+        const irr_operation_calibration_t *current =
+            &store->soil_calibrations[slot];
+        if (current->dry_permille == dry_permille &&
+            current->wet_permille == wet_permille &&
+            current->gain_permille == gain_permille &&
+            current->offset_permille == offset_permille) {
+            if (out != NULL) *out = *current;
+            if (out_unchanged != NULL) *out_unchanged = true;
+            store->status = IRR_OPERATION_STORE_OK;
+            return IRR_OPERATION_STORE_DUPLICATE;
+        }
+        if (current->revision == UINT32_MAX) {
+            store->status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
+            return store->status;
+        }
+    } else if (store->soil_calibration_count >=
+               IRR_OPERATION_STORE_CALIBRATION_CAPACITY) {
+        store->status = IRR_OPERATION_STORE_ERR_FULL;
+        return store->status;
+    }
+
+    irr_operation_calibration_t record;
+    memset(&record, 0, sizeof(record));
+    record.sensor_serial = sensor_serial;
+    record.dry_permille = dry_permille;
+    record.wet_permille = wet_permille;
+    record.gain_permille = gain_permille;
+    record.offset_permille = offset_permille;
+    record.captured_us = captured_us;
+    record.revision = slot >= 0
+        ? store->soil_calibrations[slot].revision + 1u : 1u;
+    record.source = IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR;
+
+    uint8_t payload[IRR_OPERATION_STORE_CALIBRATION_SIZE];
+    uint8_t len = encode_calibration(payload, &record);
+    if (len == 0u) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (store->journal.next_seq == 0u ||
+        store->journal.next_seq == UINT64_MAX) {
+        store->ready = false;
+        store->status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
+        return store->status;
+    }
+    if (irr_journal_append(&store->journal, IRR_JOURNAL_KIND_CALIBRATION,
+                           payload, len) == 0u)
+        return append_failure(store);
+
+    if (slot >= 0)
+        store->soil_calibrations[slot] = record;
+    else
+        calibration_insert(store, &record);
+    store->status = IRR_OPERATION_STORE_OK;
+    if (out != NULL) *out = record;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Pure bounded serial-ordered copy of the current calibration table. */
+irr_operation_store_status_t irr_operation_store_soil_calibration_list(
+    const irr_operation_store_t *store, irr_operation_calibration_t *out,
+    size_t cap, size_t *out_count)
+{
+    if (store == NULL || out_count == NULL || (out == NULL && cap != 0u))
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    *out_count = store->soil_calibration_count;
+    size_t n = store->soil_calibration_count < cap
+        ? (size_t)store->soil_calibration_count : cap;
+    for (size_t i = 0u; i < n; ++i) out[i] = store->soil_calibrations[i];
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Pure lookup of one current calibration by sensor serial. */
+bool irr_operation_store_soil_calibration_get(const irr_operation_store_t *store,
+    uint32_t sensor_serial, irr_operation_calibration_t *out)
+{
+    if (store == NULL || out == NULL || !store->ready ||
+        sensor_serial == 0u) return false;
+    int slot = find_calibration_slot(store, sensor_serial);
+    if (slot < 0) return false;
+    *out = store->soil_calibrations[slot];
+    return true;
+}
+
+/** @brief Latest known valid owner monotonic instant retained by the store. */
+static irr_time_us store_latest_owner_time(const irr_operation_store_t *store)
+{
+    irr_time_us latest = store->run_state.opened_us;
+    if (latest < 0 || latest == IRR_TIME_NEVER) latest = 0;
+    for (uint32_t i = 0u; i < store->fault_ack_count; ++i)
+        if (store->fault_acks[i].acked_us > latest) latest = store->fault_acks[i].acked_us;
+    for (uint32_t i = 0u; i < store->event_count; ++i)
+        if (store->events[i].time_us > latest) latest = store->events[i].time_us;
+    return latest;
+}
+
+/** @brief Append one encoded canonical event and return its journal sequence. */
+static irr_operation_store_status_t append_canonical_event(
+    irr_operation_store_t *store, const uint8_t *payload, uint8_t len,
+    uint64_t *out_event_id)
+{
+    if (store->journal.next_seq == 0u || store->journal.next_seq == UINT64_MAX) {
+        store->ready = false;
+        store->status = IRR_OPERATION_STORE_ERR_EXHAUSTED;
+        return store->status;
+    }
+    uint64_t sequence = irr_journal_append(&store->journal,
+        IRR_JOURNAL_KIND_CANONICAL_EVENT, payload, len);
+    if (sequence == 0u) return append_failure(store);
+    if (out_event_id != NULL) *out_event_id = sequence;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Durably append one canonical event through the sole writer. */
+irr_operation_store_status_t irr_operation_store_event_append(
+    irr_operation_store_t *store, uint8_t event_type, uint8_t severity,
+    uint8_t source, uint32_t serial, const char *code, uint8_t code_len,
+    irr_time_us now_us, uint64_t *out_event_id)
+{
+    return irr_operation_store_event_append_linked(store, event_type, severity,
+        source, serial, code, code_len, 0u, now_us, out_event_id);
+}
+
+/** @brief Durably append one linked canonical event through the sole writer. */
+irr_operation_store_status_t irr_operation_store_event_append_linked(
+    irr_operation_store_t *store, uint8_t event_type, uint8_t severity,
+    uint8_t source, uint32_t serial, const char *code, uint8_t code_len,
+    uint64_t link, irr_time_us now_us, uint64_t *out_event_id)
+{
+    return irr_operation_store_event_append_volume(store, event_type, severity,
+        source, serial, code, code_len, link,
+        IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN, now_us, out_event_id);
+}
+
+/** @brief Durably append one canonical event with an explicit volume. */
+irr_operation_store_status_t irr_operation_store_event_append_volume(
+    irr_operation_store_t *store, uint8_t event_type, uint8_t severity,
+    uint8_t source, uint32_t serial, const char *code, uint8_t code_len,
+    uint64_t link, uint64_t volume_ul, irr_time_us now_us,
+    uint64_t *out_event_id)
+{
+    if (store == NULL || code == NULL ||
+        !event_shape_valid(event_type, source, serial, link) ||
+        !event_severity_valid(severity) ||
+        !event_key_fields_valid(source, serial, (const uint8_t *)code, code_len) ||
+        !time_is_valid(now_us)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (event_type != IRR_OPERATION_EVENT_OPERATION_TERMINAL &&
+        volume_ul != IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    if (store->budget != NULL && store->budget->batch_open)
+        return IRR_OPERATION_STORE_ERR_STATE;
+    if (store->identity_required && !store->identity_seen)
+        return IRR_OPERATION_STORE_ERR_IDENTITY;
+    if (event_type == IRR_OPERATION_EVENT_FAULT_RAISED &&
+        find_presence_slot(store, source, serial, (const uint8_t *)code,
+                           code_len) < 0 &&
+        store->fault_presence_count >= IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY) {
+        store->status = IRR_OPERATION_STORE_ERR_FULL;
+        return store->status;
+    }
+
+    uint8_t payload[IRR_OPERATION_STORE_EVENT_MAX_PAYLOAD];
+    uint8_t len = encode_canonical_event(payload, event_type, severity, source,
+        serial, (const uint8_t *)code, code_len, link, volume_ul, now_us);
+    if (len == 0u) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    uint64_t sequence = 0u;
+    irr_operation_store_status_t status =
+        append_canonical_event(store, payload, len, &sequence);
+    if (status != IRR_OPERATION_STORE_OK) return status;
+    if (!apply_event_record(store, payload, len, sequence)) {
+        store->ready = false;
+        store->status = IRR_OPERATION_STORE_ERR_CORRUPT;
+        return store->status;
+    }
+    if (out_event_id != NULL) *out_event_id = sequence;
+    store->status = IRR_OPERATION_STORE_OK;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Pure bounded newest-first event listing. */
+irr_operation_store_status_t irr_operation_store_event_list(
+    const irr_operation_store_t *store, bool have_cursor, uint64_t cursor,
+    size_t limit, irr_operation_store_event_t *out, size_t cap,
+    size_t *out_count, uint64_t *out_next_cursor, size_t *out_retained,
+    bool *out_truncated)
+{
+    if (store == NULL || out_count == NULL || out_next_cursor == NULL ||
+        out_retained == NULL || out_truncated == NULL ||
+        (out == NULL && cap != 0u)) return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    size_t bound = cap < (size_t)IRR_OPERATION_STORE_EVENT_CAPACITY
+        ? cap : (size_t)IRR_OPERATION_STORE_EVENT_CAPACITY;
+    if (limit == 0u || limit > bound) limit = bound;
+    size_t copied = 0u;
+    uint64_t resume = 0u;
+    bool pending_resume = false;
+    for (uint32_t j = 0u; j < store->event_count; ++j) {
+        uint32_t idx = (store->event_next + IRR_OPERATION_STORE_EVENT_CAPACITY -
+                        1u - j) % IRR_OPERATION_STORE_EVENT_CAPACITY;
+        const irr_operation_store_event_t *event = &store->events[idx];
+        if (have_cursor && event->event_id >= cursor) continue;
+        if (copied == limit) {
+            pending_resume = true;
+            break;
+        }
+        out[copied++] = *event;
+    }
+    if (pending_resume && copied != 0u) resume = out[copied - 1u].event_id;
+    *out_count = copied;
+    *out_next_cursor = resume;
+    *out_retained = store->event_count;
+    *out_truncated = store->event_truncated;
+    return IRR_OPERATION_STORE_OK;
+}
+
+/** @brief Emit raised/cleared events from valid observed keys only. */
+irr_operation_store_status_t irr_operation_store_fault_events(
+    irr_operation_store_t *store, const irr_operation_fault_key_t *observed,
+    size_t count)
+{
+    if (store == NULL || (observed == NULL && count != 0u) ||
+        count > IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY)
+        return IRR_OPERATION_STORE_ERR_ARGUMENT;
+    if (!store->ready) return fault_store_not_ready(store);
+    if (store->budget != NULL && store->budget->batch_open)
+        return IRR_OPERATION_STORE_ERR_STATE;
+    if (store->identity_required && !store->identity_seen)
+        return IRR_OPERATION_STORE_ERR_IDENTITY;
+
+    irr_operation_fault_key_t unique[IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY];
+    size_t unique_count = 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        if (observed[i].source == IRR_OPERATION_FAULT_SOURCE_OWNER ||
+            !event_key_fields_valid(observed[i].source, observed[i].serial,
+                                    observed[i].code, observed[i].code_len))
+            return IRR_OPERATION_STORE_ERR_ARGUMENT;
+        bool seen = false;
+        for (size_t j = 0u; j < unique_count; ++j) {
+            if (irr_operation_store_fault_key_match(&unique[j], &observed[i])) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) unique[unique_count++] = observed[i];
+    }
+
+    size_t new_count = 0u;
+    for (size_t i = 0u; i < unique_count; ++i) {
+        if (find_presence_slot(store, unique[i].source, unique[i].serial,
+                               unique[i].code, unique[i].code_len) < 0)
+            new_count++;
+    }
+    if (store->fault_presence_count + new_count >
+        IRR_OPERATION_STORE_FAULT_PRESENCE_CAPACITY) {
+        store->status = IRR_OPERATION_STORE_ERR_FULL;
+        return store->status;
+    }
+
+    irr_time_us now_us = store_latest_owner_time(store);
+    for (size_t i = 0u; i < unique_count; ++i) {
+        if (find_presence_slot(store, unique[i].source, unique[i].serial,
+                               unique[i].code, unique[i].code_len) >= 0) continue;
+        irr_operation_store_status_t status = irr_operation_store_event_append(
+            store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, unique[i].source,
+            unique[i].serial, (const char *)unique[i].code, unique[i].code_len,
+            now_us, NULL);
+        if (status != IRR_OPERATION_STORE_OK) return status;
+    }
+
+    uint32_t i = 0u;
+    while (i < store->fault_presence_count) {
+        const irr_operation_fault_presence_t *present = &store->fault_presence[i];
+        bool keep = false;
+        for (size_t j = 0u; j < unique_count; ++j) {
+            if (present->source == unique[j].source &&
+                present->serial == unique[j].serial &&
+                present->code_len == unique[j].code_len &&
+                memcmp(present->code, unique[j].code, present->code_len) == 0) {
+                keep = true;
+                break;
+            }
+        }
+        if (keep) {
+            ++i;
+            continue;
+        }
+        uint8_t source = present->source;
+        uint32_t serial = present->serial;
+        uint8_t code_len = present->code_len;
+        uint8_t code[IRR_OPERATION_STORE_EVENT_CODE_MAX];
+        memcpy(code, present->code, code_len);
+        irr_operation_store_status_t status = irr_operation_store_event_append(
+            store, IRR_OPERATION_EVENT_FAULT_CLEARED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, source, serial,
+            (const char *)code, code_len, now_us, NULL);
+        if (status != IRR_OPERATION_STORE_OK) return status;
+    }
+    return IRR_OPERATION_STORE_OK;
 }
 
 /** @brief Number of active operations. */

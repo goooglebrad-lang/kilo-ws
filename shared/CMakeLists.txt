@@ -43,6 +43,7 @@ add_library(irr_shared_c STATIC
     data/layout_manifest.c
     data/clock_store.c
     data/config_service.c
+    data/line_store.c
     data/record.c
     data/config_store.c
     data/append_log.c

@@ -156,6 +156,19 @@ bool irr_sim_api_world_set_valve(uint8_t valve_id, bool open);
 void irr_sim_api_world_read_topology(irr_wc_topology_t *out);
 
 /**
+ * @brief Read the currently modeled soil-moisture sensor serial.
+ *
+ * The simulator models a soil sensor on each VC and exposes one active serial
+ * (the first VC in the world topology); the WC calibration capture endpoint uses
+ * it only to qualify sensor identity.
+ *
+ * @return Exact nonzero sensor serial, or 0 when the world topology has no VC.
+ *
+ * @note Read-only; never supplies calibration values.
+ */
+uint32_t irr_sim_api_world_soil_sensor_serial(void);
+
+/**
  * @brief Read the host-only watering-loop run state (T11).
  *
  * @param out  Receives the current watering status and plan summary.

@@ -44,9 +44,12 @@ typedef struct {
     uint16_t n_days;         /**< N_DAYS: interval, >=1. */
     uint8_t day_of_month;    /**< MONTHLY: 1..31; clamped to month length. */
     int64_t anchor_epoch;    /**< N_DAYS: non-negative anchor day. */
-    uint8_t hour;            /**< Occurrence time-of-day (UTC), 0..23. */
-    uint8_t minute;          /**< Occurrence minute, 0..59. */
+    uint8_t hour;            /**< First occurrence time-of-day (UTC), 0..23. */
+    uint8_t minute;          /**< First occurrence minute, 0..59. */
     uint16_t window_minutes; /**< Delivery window starting at hour:minute. */
+    uint8_t start_count;     /**< Number of unique start times, 1..4 (hour:minute is the first). */
+    uint8_t extra_hour[3];   /**< Additional start-time hours (UTC), 0..23. */
+    uint8_t extra_minute[3]; /**< Additional start-time minutes, 0..59. */
 } irr_recurrence_t;
 
 /**

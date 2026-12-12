@@ -10,8 +10,8 @@ function renderWateringMode(el, watering, onSave) {
   head.className = "card-head";
   const title = document.createElement("h3");
   title.textContent = t("config_watering_mode");
-  const help = helpButton();
-  attachHelp(help, t("config_help"));
+  const help = helpButton("help_legacy_mode_name");
+  attachHelp(help, () => t("help_legacy_mode_text"));
   head.appendChild(title);
   head.appendChild(help);
   card.appendChild(head);

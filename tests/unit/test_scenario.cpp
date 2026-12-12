@@ -176,6 +176,54 @@ static int64_t observed(const ScenarioRuntime &runtime, const char *name)
     return value;
 }
 
+static void test_scheduler_actions_initialize_single_start_on_every_init()
+{
+    ScenarioRuntime runtime;
+    TEST_ASSERT_TRUE(runtime.init(makeConfig()));
+    const int64_t day = 1767225600; // Thursday, 2026-01-01 UTC.
+    for (int kind : {IRR_RECUR_DAILY, IRR_RECUR_WEEKLY, IRR_RECUR_N_DAYS}) {
+        for (int hour : {6, 18}) {
+            Action init;
+            init.type = ActionType::SchedInit;
+            init.cmd = kind;
+            init.weekday_mask = 1u << 3;
+            init.n_days = 3;
+            init.anchor_epoch = day;
+            init.hour = hour;
+            init.minute = 15;
+            init.window_minutes = 30;
+            TEST_ASSERT_TRUE(runtime.apply(init));
+
+            Action clock;
+            clock.type = ActionType::ClockSet;
+            clock.epoch = day + hour * 3600 + 15 * 60;
+            TEST_ASSERT_TRUE(runtime.apply(clock));
+            runtime.step(1000);
+            TEST_ASSERT_EQUAL_INT64(1, observed(runtime, "sched.due"));
+            TEST_ASSERT_EQUAL_INT64(clock.epoch, observed(runtime, "sched.occ_epoch"));
+            TEST_ASSERT_EQUAL_INT64(clock.epoch + 1800, observed(runtime, "sched.window_close"));
+            TEST_ASSERT_EQUAL_INT64(-1, observed(runtime, "sched.last_claimed"));
+            TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "sched.missed_count"));
+
+            Action claim;
+            claim.type = ActionType::SchedClaim;
+            TEST_ASSERT_TRUE(runtime.apply(claim));
+            runtime.step(1000);
+            TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "sched.due"));
+            TEST_ASSERT_EQUAL_INT64(clock.epoch, observed(runtime, "sched.last_claimed"));
+
+            clock.epoch = day + 23 * 3600;
+            TEST_ASSERT_TRUE(runtime.apply(clock));
+            Action advance;
+            advance.type = ActionType::SchedAdvance;
+            TEST_ASSERT_TRUE(runtime.apply(advance));
+            runtime.step(1000);
+            TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "sched.due"));
+            TEST_ASSERT_EQUAL_INT64(0, observed(runtime, "sched.missed_count"));
+        }
+    }
+}
+
 static Config deliveryConfig()
 {
     Config config = makeConfig();
@@ -269,6 +317,7 @@ static void test_runtime_reinit_resets_link_and_command_evidence()
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_scheduler_actions_initialize_single_start_on_every_init);
     RUN_TEST(test_report_strings_are_escaped_and_parseable);
     RUN_TEST(test_active_vc_loss_masks_feedback_keeps_close_unconfirmed_and_never_restarts);
     RUN_TEST(test_pc_loss_masks_feedback_and_local_permit_expires_without_remote_stop);

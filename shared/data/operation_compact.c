@@ -202,7 +202,8 @@ irr_operation_compact_status_t irr_operation_compact_export(
         if (n == 0u) return IRR_OPERATION_COMPACT_ERR_SOURCE;
         if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
             bool approved = (r->policy_v1_approved && len == 80u && p[0] == 1u) ||
-                (r->policy_v2_approved && len == 98u && p[0] == 2u);
+                (r->policy_v2_approved && len == 98u && p[0] == 2u) ||
+                (r->policy_v3_approved && len == 105u && p[0] == 3u);
             if (!approved ||
                 !irr_zone_id_valid(get64(p + 2)) || !r->policy_codec(r->policy_ctx, p, len, false))
                 return IRR_OPERATION_COMPACT_ERR_POLICY;

@@ -87,7 +87,7 @@ void replace(std::string &text, const char *from, const char *to)
     TEST_ASSERT_TRUE(at != std::string::npos);
     text.replace(at, std::strlen(from), to);
 }
-void provision(bool configured = false)
+void provision(bool configured = false, bool multistart = false)
 {
     CcuRuntime runtime;
     ControlOwner owner(runtime);
@@ -97,6 +97,17 @@ void provision(bool configured = false)
         irr_config_zone_t zone{};
         zone.pc_serial = 2147483649u; zone.vc_serial = zone.soil_serial = 1;
         zone.plant_count = 1; zone.network = IRR_NETWORK_TRUNK; zone.policy = IRR_CONFIG_OFF;
+        zone.enabled = 1;
+        if (multistart) {
+            zone.policy = IRR_CONFIG_SCHEDULE; zone.dose_ul = 5000;
+            zone.volume_limit_ul = 100000; zone.max_runtime_us = 30000000;
+            zone.recurrence.kind = IRR_RECUR_DAILY; zone.recurrence.window_minutes = 1;
+            zone.recurrence.hour = 6; zone.recurrence.start_count = 4;
+            for (unsigned i = 0; i < 3; ++i) {
+                zone.recurrence.extra_hour[i] = uint8_t(12 + i * 3);
+                zone.recurrence.extra_minute[i] = uint8_t(i * 5);
+            }
+        }
         uint64_t id = 0, revision = 0;
         TEST_ASSERT_EQUAL_INT(IRR_CONFIG_OK, runtime.upsertZoneConfiguration(zone, 0, id, revision, 0));
     }
@@ -328,6 +339,104 @@ static void test_stale_temp_refuses_without_deleting_or_truncating_it()
     refused(Fault::None, true);
     TEST_ASSERT_EQUAL_STRING("stale evidence", load(temp_path).c_str()); same_inode(inode, temp_path);
 }
+static void test_v3_multistart_publication_and_cold_owner_reopen()
+{
+    provision(true, true);
+    const auto operations = directory + "/control-operations.bin";
+    const auto config = load(directory + "/control-config.bin");
+    const auto clock = load(directory + "/control-clock.bin");
+    irr_paged_file_media_t media{}; irr_paged_file_media_init(&media);
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK,
+        irr_paged_file_media_open(&media, operations.c_str(), 32768, false));
+    irr_journal_t journal{}; irr_journal_init(&journal, &media.media, 0, 32768);
+    (void)irr_journal_recover(&journal);
+    uint8_t latest[irr::wc::WateringLoop::kPolicyV3Bytes]{};
+    const uint8_t length = sizeof(latest);
+    latest[0] = 3; latest[1] = latest[2] = 1;
+    std::memset(latest + 10, 0xff, 24); // Pristine, unclaimed bootstrap snapshot.
+    latest[80] = IRR_RECUR_DAILY; latest[93] = 6; latest[95] = 1; latest[98] = 4;
+    for (unsigned i = 0; i < 3; ++i) {
+        latest[99 + 2 * i] = uint8_t(12 + i * 3);
+        latest[100 + 2 * i] = uint8_t(i * 5);
+    }
+    TEST_ASSERT_NOT_EQUAL(0, irr_journal_append(&journal, IRR_JOURNAL_KIND_OP_POLICY, latest, length));
+    TEST_ASSERT_NOT_EQUAL(0, irr_journal_append(&journal, IRR_JOURNAL_KIND_OP_POLICY, latest, length));
+    irr_paged_file_media_close(&media);
+    irr_operation_compact_summary_t summary{}; std::string error;
+    const auto publication = compact(summary, error);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ControlOwner::Published, publication, error.c_str());
+    TEST_ASSERT_TRUE(summary.verified);
+    TEST_ASSERT_EQUAL_UINT32(1, summary.removed_policy_records);
+    TEST_ASSERT_EQUAL_UINT32(IRR_JOURNAL_HEADER_SIZE + length + IRR_JOURNAL_CRC_SIZE, summary.reclaimed_bytes);
+    TEST_ASSERT_TRUE(config == load(directory + "/control-config.bin"));
+    TEST_ASSERT_TRUE(clock == load(directory + "/control-clock.bin"));
+    {
+        CcuRuntime runtime; ControlOwner owner(runtime);
+        TEST_ASSERT_TRUE_MESSAGE(owner.open(directory.c_str(), profile_path.c_str(), false, error), error.c_str());
+        TEST_ASSERT_TRUE(runtime.operationStoreReady());
+        irr_config_snapshot_t snapshot{}; TEST_ASSERT_TRUE(runtime.configurationSnapshot(snapshot));
+        TEST_ASSERT_EQUAL_UINT8(4, snapshot.zones[0].recurrence.start_count);
+        for (unsigned i = 0; i < 3; ++i) {
+            TEST_ASSERT_EQUAL_UINT8(latest[99 + 2 * i], snapshot.zones[0].recurrence.extra_hour[i]);
+            TEST_ASSERT_EQUAL_UINT8(latest[100 + 2 * i], snapshot.zones[0].recurrence.extra_minute[i]);
+        }
+    }
+    /* A CRC-valid malformed obsolete snapshot is not repaired by a later valid one. */
+    auto bytes = load(operations);
+    for (uint32_t off = 0; off < summary.destination_bytes;) {
+        uint8_t p[IRR_JOURNAL_MAX_PAYLOAD], kind, len; uint64_t seq;
+        const auto n = irr_journal_decode(reinterpret_cast<const uint8_t *>(bytes.data()) + off,
+            summary.destination_bytes - off, &seq, &kind, p, &len);
+        TEST_ASSERT_NOT_EQUAL(0, n);
+        if (kind == IRR_JOURNAL_KIND_OP_POLICY) {
+            TEST_ASSERT_EQUAL_UINT8(length, len);
+            TEST_ASSERT_EQUAL_MEMORY(latest, p, length);
+            p[98] = 5;
+            TEST_ASSERT_EQUAL_UINT32(n, irr_journal_encode(reinterpret_cast<uint8_t *>(&bytes[off]),
+                n, seq, kind, p, len));
+            break;
+        }
+        off += n;
+    }
+    save(operations, bytes);
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK,
+        irr_paged_file_media_open(&media, operations.c_str(), 32768, false));
+    irr_journal_init(&journal, &media.media, 0, 32768); (void)irr_journal_recover(&journal);
+    TEST_ASSERT_NOT_EQUAL(0, irr_journal_append(&journal, IRR_JOURNAL_KIND_OP_POLICY, latest, length));
+    irr_paged_file_media_close(&media);
+    refused();
+}
+static void test_active_v4_policy_is_refused_even_when_superseded()
+{
+    provision();
+    using irr::wc::WateringLoop;
+    uint8_t policy[WateringLoop::kPolicyV4Bytes]{};
+    policy[0] = 4; policy[1] = 2; policy[2] = 42;
+    std::memset(policy + 10, 0xff, 24);
+    policy[38] = policy[50] = 1;
+    policy[46] = policy[58] = 1;
+    policy[62] = IRR_MOISTURE_AWAITING_SOAK;
+    policy[105] = 42;
+    WateringLoop::PolicyValidationWorkspace workspace{};
+    TEST_ASSERT_TRUE(WateringLoop::policyValidationCodec()(&workspace, policy, sizeof policy, false));
+    irr_paged_file_media_t media{}; irr_paged_file_media_init(&media);
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK, irr_paged_file_media_open(
+        &media, (directory + "/control-operations.bin").c_str(), 32768, false));
+    irr_journal_t journal{}; irr_journal_init(&journal, &media.media, 0, 32768);
+    (void)irr_journal_recover(&journal);
+    TEST_ASSERT_NOT_EQUAL(0, irr_journal_append(&journal, IRR_JOURNAL_KIND_OP_POLICY, policy, sizeof policy));
+    irr_paged_file_media_close(&media);
+    refused();
+    policy[0] = 3;
+    TEST_ASSERT_TRUE(WateringLoop::policyValidationCodec()(&workspace, policy, WateringLoop::kPolicyV3Bytes, false));
+    TEST_ASSERT_EQUAL_INT(IRR_PAGED_FILE_OK, irr_paged_file_media_open(
+        &media, (directory + "/control-operations.bin").c_str(), 32768, false));
+    irr_journal_init(&journal, &media.media, 0, 32768); (void)irr_journal_recover(&journal);
+    TEST_ASSERT_NOT_EQUAL(0, irr_journal_append(&journal, IRR_JOURNAL_KIND_OP_POLICY,
+                                               policy, WateringLoop::kPolicyV3Bytes));
+    irr_paged_file_media_close(&media);
+    refused();
+}
 static void test_prepublication_fault_matrix_preserves_source_and_summary()
 {
     provision();
@@ -372,7 +481,7 @@ static void test_invalid_configuration_projection_is_read_only()
 static void test_maintenance_does_not_attach_replace_or_invoke_http_source()
 {
     provision(); source_calls = 0;
-    const irr_wc_configuration_source_t source{nullptr, false, source_snapshot, source_upsert, source_remove, nullptr, nullptr, nullptr, nullptr};
+    const irr_wc_configuration_source_t source{nullptr, false, source_snapshot, source_upsert, source_remove, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     TEST_ASSERT_TRUE(irr_wc_configuration_set_source(&source));
     irr_operation_compact_summary_t summary{}; std::string error;
     TEST_ASSERT_EQUAL_INT(ControlOwner::Published, compact(summary, error));
@@ -452,6 +561,8 @@ int main()
 {
     UNITY_BEGIN();
     RUN_TEST(test_no_gain_publishes_fresh_inode_without_live_owner_side_effects);
+    RUN_TEST(test_v3_multistart_publication_and_cold_owner_reopen);
+    RUN_TEST(test_active_v4_policy_is_refused_even_when_superseded);
     RUN_TEST(test_stale_temp_refuses_without_deleting_or_truncating_it);
     RUN_TEST(test_prepublication_fault_matrix_preserves_source_and_summary);
     RUN_TEST(test_postrename_errors_report_uncertainty_without_rollback);

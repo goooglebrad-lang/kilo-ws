@@ -58,6 +58,8 @@ typedef struct {
     void *checkpoint_ctx;
     /* V2/98-byte per-zone replacement snapshots include exact recurrence. */
     bool policy_v2_approved;
+    /* V3/105-byte per-zone replacement snapshots bind all normalized starts. */
+    bool policy_v3_approved;
 } irr_operation_compact_request_t;
 
 typedef struct {

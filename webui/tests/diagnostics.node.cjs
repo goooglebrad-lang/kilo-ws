@@ -20,11 +20,12 @@ const selected = (id, patch = {}) => ({ zone_id: id, exists: true, commissioned:
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.value = ""; this.ownText = ""; this.className = ""; }
-  appendChild(child) { this.children.push(child); return child; }
+  constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.value = ""; this.ownText = ""; this.className = ""; this.parent = null; }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
   removeEventListener(name, fn) { if (this.listeners[name] === fn) delete this.listeners[name]; }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); this.parent = null; }
   set textContent(value) { this.ownText = value; this.children = []; }
   get textContent() { return this.ownText + this.children.map(child => child.textContent).join("\n"); }
   set innerHTML(value) { this.ownText = value; this.children = []; }
@@ -35,10 +36,10 @@ function harness(overrides = {}, { english = false } = {}) {
   const timers = new Map(), calls = [], subscriptions = new Set(), el = new Element("main"), documentListeners = {};
   const routes = {
     "/config/owner": owner(), "/config/zones": zones(), "/control/readiness": ready(),
-    "/status": { source: "owner" }, "/devices": { devices: [] }, "/network": { pcs: [], vcs: [] },
+    "/status": { source: "owner" }, "/devices": { devices: [] }, "/network": { wc_faults: [], pc_count: 0, vc_count: 0, pcs: [], vcs: [] },
     "/history/logs?channel=event&limit=20": { entries: [] }, "/telemetry/devices": { devices: [] }, ...overrides,
   };
-  const context = vm.createContext({ console, AbortController, performance: { now: () => now },
+  const context = vm.createContext({ console, AbortController, location: { pathname: "/", search: "", hash: "#diagnostics" }, performance: { now: () => now },
     document: { hidden: false, getElementById: () => el, createElement: tag => new Element(tag),
       addEventListener: (name, fn) => { documentListeners[name] = fn; },
       removeEventListener: (name, fn) => { if (documentListeners[name] === fn) delete documentListeners[name]; } },
@@ -50,8 +51,9 @@ function harness(overrides = {}, { english = false } = {}) {
     clearTimeout: key => timers.delete(key),
     fetch: async (url, options = {}) => {
       calls.push({ url, options });
-      assert.equal(options.method, undefined, "Only GET requests are allowed");
       const route = url.replace("/api/v1", "");
+      if (options.method === "POST") assert.equal(route, "/diagnostics/fault-acks/ack", "Only the fault ack endpoint may be mutated");
+      else assert.equal(options.method, undefined, "Only GET requests are allowed");
       const value = typeof routes[route] === "function" ? await routes[route](options) : await routes[route];
       if (value instanceof Error) throw value;
       if (value === undefined) throw new Error("Unexpected route " + route);
@@ -95,6 +97,279 @@ test("owner without degraded is not green and exposes full read-only health", as
   for (const key of ["observed_at_us=10000000", "effective_revision=9007199254740993", "eligibility_complete=false",
     "recovery_commands_pending=false", "inventory_ul=1200000", "store_status=0"]) assert.ok(h.text().includes(key), key);
   assert.equal(h.find("select").children[1].value, "9007199254740995");
+});
+
+test("VC telemetry distinguishes empty, failed, and malformed responses", async () => {
+  for (const [body, expected] of [[{ devices: [] }, "diagnostics_sensors_empty"],
+    [new Error("offline"), "status_unavailable"], [null, "status_unavailable"],
+    [{}, "status_unavailable"], [{ devices: {} }, "status_unavailable"],
+    [{ devices: [null] }, "status_unavailable"]]) {
+    const h = harness({ "/telemetry/devices": body }); await h.start();
+    const panel = h.all().find(node => node.tag === "h3" && node.textContent === "diagnostics_sensors").parent;
+    assert.match(panel.textContent, new RegExp(expected));
+    assert.equal(h.calls.some(call => call.options.method), false);
+  }
+});
+
+test("VC telemetry qualifies identity, online state and individual integer readings", async () => {
+  const valid = { light: true, temp: true, moisture: true, pressure: true };
+  const h = harness({ "/telemetry/devices": { devices: [
+    { serial: "VC-1", online: true, valid, light_lux: 0, temp_mc: -12345, moisture_pct: 42, pressure_pa: 9999 },
+    { serial: "VC-2", online: false, valid, light_lux: 321, temp_mc: 22222, moisture_pct: 88 },
+    { serial: "VC-3", online: true, valid: { light: "true", temp: true, moisture: true }, light_lux: 123, temp_mc: null, moisture_pct: "77" },
+    { serial: "VC-4", online: "true", valid, light_lux: 456, temp_mc: 12345, moisture_pct: 91 },
+    { serial: {}, online: true, valid: { light: true, temp: false, moisture: true }, light_lux: 1.5, temp_mc: 9000, moisture_pct: 1e30 },
+  ] } });
+  await h.start();
+  const panel = h.all().find(node => node.tag === "h3" && node.textContent === "diagnostics_sensors").parent;
+  const rows = panel.children[3].children[0].children.map(node => node.textContent);
+  assert.match(rows[0], /VC-1.*status_online.*0 lx.*-12\.35 °C.*42%/);
+  assert.doesNotMatch(rows[0], /9999|pressure/i);
+  assert.match(rows[1], /VC-2.*status_offline/);
+  for (const row of rows.slice(1)) assert.doesNotMatch(row, /321|22222|88%|123 lx|77%|456|91%|1\.5|9000|1e\+30/);
+  assert.match(rows[2], /VC-3.*status_online.*status_unavailable/);
+  assert.match(rows[3], /VC-4.*status_unavailable/);
+  assert.match(rows[4], /^status_unavailable.*status_online/);
+});
+
+test("VC telemetry empty and unavailable messages are localized", async () => {
+  for (const [locale, empty, unavailable] of [["en", /No VC sensor entries reported/, /unavailable/],
+    ["ru", /Нет данных датчиков VC/, /недоступно/]]) {
+    for (const [body, expected] of [[{ devices: [] }, empty], [{ devices: null }, unavailable]]) {
+      const h = harness({ "/telemetry/devices": body }, { english: true });
+      h.run(`currentLocale = "${locale}"`); await h.start();
+      const panel = h.all().find(node => node.tag === "h3" && node.textContent === h.run('t("diagnostics_sensors")')).parent;
+      assert.match(panel.textContent, expected);
+    }
+  }
+});
+
+test("sensor receipt expires and explicit refresh never retains failed readings", async () => {
+  const sample = { devices: [{ serial: "VC-fresh", online: true, valid: { light: true, temp: true, moisture: true },
+    light_lux: 20, temp_mc: 21000, moisture_pct: 100 }] };
+  const h = harness({ "/telemetry/devices": sample }); await h.start();
+  const panel = h.all().find(node => node.tag === "h3" && node.textContent === "diagnostics_sensors").parent;
+  const button = () => h.all(panel).find(node => node.tag === "button");
+  assert.match(panel.textContent, /VC-fresh.*20 lx.*21\.00 °C.*100%/);
+  assert.match(panel.textContent, /diagnostics_sensors_freshness/);
+  await h.advance(5999); assert.match(panel.textContent, /VC-fresh/);
+  await h.advance(1); assert.doesNotMatch(panel.textContent, /VC-fresh/);
+  assert.match(panel.textContent, /status_unavailable/);
+  h.routes["/telemetry/devices"] = sample; button().listeners.click(); await h.flush();
+  assert.match(panel.textContent, /VC-fresh/);
+  h.routes["/telemetry/devices"] = new Error("failed"); button().listeners.click(); await h.flush();
+  assert.doesNotMatch(panel.textContent, /VC-fresh/); assert.match(panel.textContent, /status_unavailable/);
+  assert.equal(h.calls.some(call => call.options.method), false);
+});
+
+test("sensor reads are fenced on hide, resume, replacement and route departure", async () => {
+  const sample = name => ({ devices: [{ serial: name, online: true, valid: { light: true }, light_lux: 1 }] });
+  const h = harness({ "/telemetry/devices": sample("initial") }); await h.start();
+  const panel = h.all().find(node => node.tag === "h3" && node.textContent === "diagnostics_sensors").parent;
+  const button = h.all(panel).find(node => node.tag === "button");
+  const pending = deferred(); h.routes["/telemetry/devices"] = pending.promise;
+  button.listeners.click(); await h.flush(); assert.doesNotMatch(panel.textContent, /initial/);
+  h.visibility(true); assert.equal(button.disabled, true);
+  h.routes["/telemetry/devices"] = sample("resumed"); h.visibility(false); await h.flush();
+  assert.match(panel.textContent, /resumed/);
+  pending.resolve(sample("late")); await h.flush(); assert.doesNotMatch(panel.textContent, /late/);
+  const next = deferred(); h.routes["/telemetry/devices"] = next.promise; button.listeners.click(); await h.flush();
+  h.context.location.hash = "#history"; next.resolve(sample("departed")); await h.flush();
+  assert.doesNotMatch(panel.textContent, /departed/);
+});
+
+test("sensor ranges and malformed independent device inventory fail closed", async () => {
+  for (const inventory of [{ devices: {} }, { devices: [null, {}, { id: 3, online: true }] }]) {
+    const h = harness({ "/devices": inventory, "/telemetry/devices": { devices: [
+      { serial: "VC-bad", online: true, valid: { light: true, temp: true, moisture: true }, light_lux: -1, temp_mc: -273151, moisture_pct: 101 },
+      { serial: "VC-zero", online: true, valid: { light: true, moisture: true }, light_lux: 0, moisture_pct: 0 },
+      { serial: "VC-boundary", online: true, valid: { temp: true }, temp_mc: -273150 },
+      { serial: "VC-hot", online: true, valid: { temp: true }, temp_mc: 999999999 },
+    ] } });
+    await h.start();
+    const panel = h.all().find(node => node.tag === "h3" && node.textContent === "diagnostics_sensors").parent;
+    assert.match(panel.textContent, /VC-bad.*sensor_light: status_unavailable.*sensor_temp: status_unavailable.*sensor_moisture: status_unavailable/);
+    assert.match(panel.textContent, /VC-zero.*0 lx.*0%/);
+    assert.match(panel.textContent, /VC-boundary.*-273\.15 °C/);
+    assert.match(panel.textContent, /VC-hot.*1000000\.00 °C/);
+  }
+});
+
+test("unqualified devices stub never claims online or green", async () => {
+  const stub = { devices: ["ccu", "pc", "vc", "psu"].map(id => ({ id, online: true })) };
+  const h = harness({ "/devices": stub, "/network": { bus: "fault", pc_count: 0, vc_count: 0, pcs: [], vcs: [] } });
+  await h.start();
+  const legacyHealth = h.el.children[1].children[0];
+  assert.match(legacyHealth.textContent, /status_unavailable/);
+  assert.doesNotMatch(legacyHealth.textContent, /status_online|ccu|psu/);
+  assert.equal(h.all(legacyHealth).some(node => node.className === "status-ok"), false);
+  assert.doesNotMatch(h.el.children[1].children[1].textContent, /network observations/);
+  assert.equal(h.calls.some(call => call.options.method), false);
+});
+
+test("network and fault evidence expire, refresh and fence hidden or departed reads", async () => {
+  const network = (serial, online) => ({ bus: online ? "ok" : "degraded", pc_count: 1, vc_count: 0,
+    wc_faults: [], pcs: [{ serial, online, fault_flags: [] }], vcs: [] });
+  const h = harness({ "/network": network("FIRST", true) });
+  h.context.renderNetwork = (node, value) => { node.textContent = value.pcs[0]?.serial || "empty"; };
+  await h.start();
+  const net = h.el.children[1].children[1], faults = h.el.children[1].children[2];
+  const button = h.all(net).find(node => node.tag === "button");
+  assert.match(net.textContent, /FIRST/);
+  await h.advance(6000); assert.doesNotMatch(net.textContent, /FIRST/);
+  assert.match(net.textContent, /status_unavailable/); assert.match(faults.textContent, /status_unavailable/);
+  h.routes["/network"] = network("SECOND", false); button.listeners.click(); await h.flush();
+  assert.match(net.textContent, /SECOND/); assert.match(faults.textContent, /PC SECOND: status_offline/);
+  const pending = deferred(); h.routes["/network"] = pending.promise; button.listeners.click(); await h.flush();
+  assert.doesNotMatch(net.textContent, /SECOND/);
+  h.visibility(true); assert.equal(button.disabled, true);
+  h.routes["/network"] = network("RETURN", true); h.visibility(false); await h.flush();
+  assert.match(net.textContent, /RETURN/); assert.doesNotMatch(faults.textContent, /SECOND/);
+  pending.resolve(network("STALE", true)); await h.flush(); assert.doesNotMatch(net.textContent, /STALE/);
+  const departed = deferred(); h.routes["/network"] = departed.promise; button.listeners.click(); await h.flush();
+  h.context.location.hash = "#history"; departed.resolve(network("LATE", true)); await h.flush();
+  assert.doesNotMatch(net.textContent, /LATE/);
+  assert.equal(h.calls.some(call => call.options.method), false);
+});
+
+test("initial network request is cancelled across hide and resume", async () => {
+  const first = deferred(); let calls = 0;
+  const network = serial => ({ bus: "degraded", pc_count: 1, vc_count: 0, wc_faults: [],
+    pcs: [{ serial, online: false, fault_flags: [] }], vcs: [] });
+  const h = harness({ "/network": () => ++calls === 1 ? first.promise : network("RESUMED") });
+  const loading = h.run("loadDiagnostics()"); await h.flush();
+  assert.equal(calls, 1);
+  h.visibility(true); h.visibility(false); await h.flush();
+  assert.match(h.text(), /PC RESUMED: status_offline/);
+  first.resolve(network("OLD")); await h.flush(); await loading;
+  assert.doesNotMatch(h.text(), /PC OLD/);
+  assert.equal(h.calls.some(call => call.options.method), false);
+});
+
+test("network count inconsistencies never assert fault absence but retain reported faults", async () => {
+  const base = { bus: "ok", pc_count: 0, vc_count: 0, wc_faults: [], pcs: [], vcs: [] };
+  for (const patch of [{ pc_count: 1 }, { vc_count: 2 }, { pc_count: -1 }, { pc_count: "0" },
+    { pc_count: null }, { vc_count: 1.5 }, { pc_count: 0, pcs: [{ serial: "P", online: true, fault_flags: [] }] }]) {
+    const h = harness({ "/network": { ...base, ...patch } }); await h.start();
+    const panel = h.el.children[1].children[2];
+    assert.match(panel.textContent, /status_unavailable/);
+    assert.doesNotMatch(panel.textContent, /diagnostics_no_reported_faults/);
+  }
+  const h = harness({ "/network": { ...base, pc_count: 1, wc_faults: ["rs485"] } });
+  await h.start();
+  assert.match(h.el.children[1].children[2].textContent, /fault_wc_rs485/);
+  assert.match(h.el.children[1].children[2].textContent, /status_unavailable/);
+  assert.match(h.el.children[1].children[1].textContent, /diagnostics_topology_freshness/);
+});
+
+test("Diagnostics reads every WC fault from the actual network schema", async () => {
+  const h = harness({ "/network": { wc_faults: ["rs485", "config_flash", "oled", "buzzer", "future_fault"],
+    pcs: [{ serial: "PC1", online: false, fault_flags: ["leak"] }],
+    vcs: [{ serial: "VC1", online: true, fault_flags: ["valve"] }] } });
+  await h.start();
+  for (const text of ["fault_wc_rs485", "WC: config_flash", "WC: oled", "WC: buzzer", "WC: future_fault",
+    "PC PC1: status_offline", "PC PC1: fault_pc_leak", "VC VC1: fault_vc_valve"]) assert.ok(h.text().includes(text), text);
+  assert.doesNotMatch(h.text(), /diagnostics_no_reported_faults/);
+});
+
+test("missing or malformed fault evidence is unavailable, never a clean fault report", async () => {
+  for (const network of [null, {}, { wc_fault_rs485: false, pcs: [], vcs: [] },
+    { wc_faults: "rs485", pcs: [], vcs: [] }, { wc_faults: [null], pcs: [], vcs: [] },
+    { wc_faults: [], pcs: {}, vcs: [] }, { wc_faults: [], pcs: [null], vcs: [] },
+    { wc_faults: [], pcs: [{ online: true, fault_flags: "leak" }], vcs: [] }]) {
+    const h = harness({ "/network": network });
+    await h.start();
+    const faults = h.el.children[1].children[2].textContent;
+    assert.match(faults, /status_unavailable/);
+    assert.doesNotMatch(faults, /diagnostics_no_reported_faults|status_offline/);
+  }
+});
+
+test("partial malformed fault evidence preserves reported WC faults with an unavailable warning", async () => {
+  const h = harness({ "/network": { wc_faults: ["rs485"], pcs: null, vcs: [] } });
+  await h.start();
+  const faults = h.el.children[1].children[2].textContent;
+  assert.match(faults, /fault_wc_rs485/);
+  assert.match(faults, /status_unavailable/);
+  assert.doesNotMatch(faults, /diagnostics_no_reported_faults/);
+});
+
+test("fault details keep exact raw code, source and supplied device identity", async () => {
+  const h = harness({ "/network": { wc_faults: [],
+    pcs: [{ serial: "PC1", online: true, fault_flags: ["leak"] }],
+    vcs: [{ serial: "VC1", online: true, fault_flags: ["valve"] }] } }, { english: true });
+  await h.start();
+  const details = h.el.children[1].children[2].children[3];
+  assert.equal(details.tag, "ul"); assert.equal(details.children.length, 2);
+  const text = details.textContent;
+  for (const expected of ["Source: PC", "Raw code: leak", "Device identity: PC1",
+    "Source: VC", "Raw code: valve", "Device identity: VC1", "Kind: Fault flag"]) assert.ok(text.includes(expected), expected);
+  assert.equal(details.children.every(li => li.tag === "li" && li.children.length === 0), true);
+  assert.doesNotMatch(text, /identity unavailable/);
+});
+
+test("WC faults show an explicit identity-unavailable marker without inventing a device", async () => {
+  const h = harness({ "/network": { wc_faults: ["config_flash"], pcs: [], vcs: [] } }, { english: true });
+  await h.start();
+  const text = h.el.children[1].children[2].children[3].textContent;
+  assert.match(text, /Source: WC/); assert.match(text, /Raw code: config_flash/);
+  assert.match(text, /Device identity: identity unavailable/);
+  assert.doesNotMatch(text, /Device identity: WC|Device identity: WC1|Device identity: undefined/);
+});
+
+test("known device offline and its fault flag coexist as separate typed evidence", async () => {
+  const h = harness({ "/network": { wc_faults: [],
+    pcs: [{ serial: "PC1", online: false, fault_flags: ["leak"] }], vcs: [] } });
+  await h.start();
+  const panel = h.el.children[1].children[2];
+  assert.match(panel.textContent, /PC PC1: status_offline/);
+  assert.match(panel.textContent, /PC PC1: fault_pc_leak/);
+  const details = panel.children[3];
+  assert.equal(details.children.length, 2);
+  const kinds = details.children.map(li => li.textContent);
+  assert.ok(kinds.some(item => /diagnostics_fault_kind: diagnostics_fault_kind_offline/.test(item) &&
+    !/diagnostics_fault_code:/.test(item)));
+  assert.ok(kinds.some(item => /diagnostics_fault_kind: diagnostics_fault_kind_fault/.test(item) &&
+    /diagnostics_fault_code: leak/.test(item)));
+  assert.equal(kinds.every(item => /diagnostics_fault_device: PC1/.test(item)), true);
+});
+
+test("malformed device identity types stay unavailable and are never rendered as evidence", async () => {
+  for (const network of [
+    { wc_faults: [], pcs: [{ serial: 42, online: true, fault_flags: ["leak"] }], vcs: [] },
+    { wc_faults: [], pcs: [], vcs: [{ serial: null, online: false, fault_flags: [] }] },
+  ]) {
+    const h = harness({ "/network": network }); await h.start();
+    const panel = h.el.children[1].children[2];
+    assert.match(panel.textContent, /status_unavailable/);
+    assert.doesNotMatch(panel.textContent, /diagnostics_no_reported_faults/);
+    const details = panel.children[3];
+    assert.ok(!details || !/Device identity: 42|Device identity: null|Device identity: undefined/.test(details.textContent));
+  }
+});
+
+test("hostile fault codes and identities render as text, not markup", async () => {
+  const code = "</li><script>alert(1)</script>", serial = "<img src=x onerror=alert(1)>";
+  const h = harness({ "/network": { wc_faults: [],
+    pcs: [{ serial, online: true, fault_flags: [code] }], vcs: [] } });
+  await h.start();
+  const details = h.el.children[1].children[2].children[3];
+  const item = details.children.find(li => li.textContent.includes(code));
+  assert.ok(item); assert.equal(item.children.length, 0);
+  assert.match(item.textContent, /diagnostics_fault_device: <img src=x onerror=alert\(1\)>/);
+  assert.equal(h.find("script"), undefined);
+  assert.equal(h.find("img"), undefined);
+});
+
+test("rendering fault details performs no mutation requests", async () => {
+  const h = harness({ "/network": { wc_faults: ["rs485"],
+    pcs: [{ serial: "PC1", online: false, fault_flags: ["leak"] }],
+    vcs: [{ serial: "VC1", online: true, fault_flags: ["valve"] }] } });
+  await h.start(); await h.refresh();
+  assert.ok(h.calls.length > 0);
+  assert.ok(h.calls.every(call => call.options.method === undefined));
+  assert.equal(h.calls.some(call => /clear|reset|recover|resume|arm|operations/i.test(call.url)), false);
+  assert.equal(h.calls.filter(call => /fault-acks/.test(call.url)).every(call => call.options.method === undefined), true);
 });
 
 test("global inhibitors remain visible alongside no reported device faults", async () => {
@@ -147,7 +422,7 @@ test("all configured zone pages are revision checked and bounded", async () => {
     zones({ total: 3 }), zones({ zones: [{ id: "2" }, { id: "2" }] })]) {
     const bad = harness({ "/config/zones": page }); await bad.start();
     assert.equal(bad.health().textContent, "diagnostics_owner_unavailable");
-    assert.ok(bad.calls.length <= 7);
+    assert.ok(bad.calls.length <= 8);
   }
 });
 
@@ -275,9 +550,36 @@ test("route disposal aborts reads, removes listeners and prevents late rendering
   const loading = h.run("loadDiagnostics()"); await h.flush(); const before = h.text();
   h.run("leaveDiagnostics()"); await h.flush(); await loading;
   assert.equal(h.subscriptions.size, 0); assert.equal(h.timers.size, 0);
-  assert.equal(h.calls.at(-1).options.signal.aborted, true);
+  assert.equal(h.calls.find(call => call.url.endsWith("/control/readiness")).options.signal.aborted, true);
   stuck.resolve(ready()); await h.flush(); await h.emit(); await h.advance(30000);
   assert.equal(h.text(), before); assert.equal(h.find("button").listeners.click, undefined);
+});
+
+test("hash departure before router cleanup blocks diagnostics follow-up and publication", async () => {
+  for (const endpoint of ["/config/owner", "/network"]) {
+    const pending = deferred(), h = harness({ [endpoint]: pending.promise });
+    const loading = h.run("loadDiagnostics()"); await h.flush();
+    h.context.location.hash = "#system-checks";
+    const count = h.calls.length, before = h.text();
+    pending.resolve(endpoint === "/config/owner" ? owner() : { wc_faults: ["late"], pcs: [], vcs: [] });
+    await loading; await h.flush();
+    assert.equal(h.calls.length, count); assert.equal(h.text(), before);
+    assert.ok(h.calls.every(call => !call.options.method));
+    h.run("leaveDiagnostics()");
+  }
+});
+
+test("checks navigation is available during pending reads and does not mutate", async () => {
+  const pending = deferred(), h = harness({ "/network": pending.promise }, { english: true });
+  const loading = h.run("loadDiagnostics()"); await h.flush();
+  const link = h.all().find(node => node.tag === "a" && node.href === "#system-checks");
+  assert.equal(link.textContent, "Open system checks (navigation only)");
+  const signal = h.calls.find(call => call.url.endsWith("/network")).options.signal;
+  h.run("leaveDiagnostics()"); await loading;
+  assert.equal(signal.aborted, true);
+  pending.resolve({ wc_faults: ["late"], pcs: [], vcs: [] }); await h.flush();
+  assert.doesNotMatch(h.text(), /WC: late/);
+  assert.ok(h.calls.every(call => !call.options.method));
 });
 
 test("reload generation ignores old owner detection", async () => {
@@ -312,7 +614,7 @@ test("deliberate retained lookup reaches outside recent history and never change
   await h.lookup("1");
   assert.deepEqual(h.calls.slice(-3).map(c => c.url), ["/api/v1/operations/authority", "/api/v1/operations?id=1", "/api/v1/operations/authority"]);
   assert.match(h.lookupResult().textContent, /4294967295/);
-  assert.match(h.lookupResult().textContent, /Terminal \/ Uncertain/);
+  assert.match(h.lookupResult().textContent, /history_phase_terminal \/ history_outcome_uncertain/);
   assert.match(h.lookupResult().textContent, /history_rejection_3/);
   assert.match(h.lookupResult().textContent, /history_isolation_1/);
   assert.match(h.lookupResult().textContent, /18446744073709551615 uL/);
@@ -399,9 +701,9 @@ test("superseded, edited, hidden, disposed and reloaded lookup responses cannot 
     if (action === "refresh") await h.refresh();
     if (action === "zone") await h.change("2");
     if (action !== "hidden") assert.equal(signal.aborted, true, action);
-    const before = h.calls.length; pending.resolve(retainedRecord()); await old;
+    await h.flush(); const before = h.calls.length; pending.resolve(retainedRecord()); await old;
     assert.equal(h.calls.length, before, action);
-    if (action === "supersede") assert.match(h.lookupResult().textContent, /Operation ID\n2/);
+    if (action === "supersede") assert.match(h.lookupResult().textContent, /history_operation_id\n2/);
     else assert.equal(h.lookupResult().children.length, 0, action);
   }
 });
@@ -457,4 +759,309 @@ test("actual English integration explicitly separates recorded lookup, readiness
   assert.match(h.lookupResult().textContent, /Recorded rejection\nNot ready/);
   assert.match(h.lookupResult().textContent, /Effective revision\n4294967295/);
   assert.doesNotMatch(h.text(), /diagnostics_lookup_title|diagnostics_lookup_note/);
+});
+
+/* Informational fault acknowledgement: a durable marker and one explicit POST,
+ * never a clear, bulk action, or hidden/downgraded fault. */
+const ackEntry = (source, serial, code, acked_us = "500") => source === "wc"
+  ? { source, code, acked_us } : { source, serial, code, acked_us };
+const faultPanel = h => h.el.children[1].children[2];
+const faultDetails = h => faultPanel(h).children[3];
+const faultItems = h => faultDetails(h).children.filter(node => node.tag === "li");
+const ackButtons = h => faultItems(h).flatMap(li => li.children.filter(node => node.tag === "button"));
+const itemFor = (h, needle) => faultItems(h).find(li => li.textContent.includes(needle));
+const ackNetwork = { wc_faults: ["rs485"], pc_count: 1, vc_count: 1,
+  pcs: [{ serial: "7", online: true, fault_flags: ["leak"] }], vcs: [{ serial: "9", online: true, fault_flags: ["valve"] }] };
+
+test("acknowledged fault keeps every detail and shows a valid owner ack time", async () => {
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [
+    ackEntry("wc", null, "rs485", "123456"), ackEntry("pc", "7", "leak", "999"),
+    ackEntry("vc", "9", "valve", "not-a-time")] } });
+  await h.start();
+  const wc = itemFor(h, "diagnostics_fault_code: rs485");
+  assert.ok(wc); assert.equal(wc.className, "status-err");
+  assert.match(wc.textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.match(wc.textContent, /123456/);
+  assert.match(wc.textContent, /diagnostics_fault_identity_unavailable/);
+  const pc = itemFor(h, "diagnostics_fault_code: leak");
+  assert.match(pc.textContent, /diagnostics_fault_device: 7/);
+  assert.match(pc.textContent, /999/);
+  const vc = itemFor(h, "diagnostics_fault_code: valve");
+  assert.match(vc.textContent, /diagnostics_fault_ack_time_unknown/);
+  assert.doesNotMatch(vc.textContent, /diagnostics_fault_ack_time:/);
+  assert.equal(ackButtons(h).length, 0);
+  assert.match(h.text(), /diagnostics_fault_ack_notice/);
+});
+
+test("unavailable ack list never presents an unacknowledged fault as fact", async () => {
+  for (const acks of [new Error("offline"), { httpStatus: 503, error: "unready" }, undefined]) {
+    const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": acks });
+    await h.start();
+    assert.match(faultPanel(h).textContent, /diagnostics_fault_ack_unavailable/);
+    assert.doesNotMatch(faultPanel(h).textContent, /diagnostics_fault_ack_acknowledged|unacknowledged/i);
+    assert.equal(ackButtons(h).length, 0);
+    assert.match(faultPanel(h).textContent, /diagnostics_fault_code: leak/);
+    assert.match(faultPanel(h).textContent, /fault_wc_rs485/);
+  }
+});
+
+test("acknowledgements join only the exact source, serial and code", async () => {
+  const h = harness({ "/network": {
+    wc_faults: ["rs485"], pc_count: 2, vc_count: 1,
+    pcs: [{ serial: "7", online: true, fault_flags: ["leak", "valve"] },
+      { serial: "8", online: true, fault_flags: ["leak"] }],
+    vcs: [{ serial: "9", online: true, fault_flags: ["valve"] }] },
+  "/diagnostics/fault-acks": { acks: [
+    ackEntry("wc", null, "rs485", "1"),
+    ackEntry("pc", "7", "leak", "2"),
+    ackEntry("pc", "7", "config_storage", "3"),
+    ackEntry("pc", "8", "config_storage", "4"),
+    ackEntry("pc", "9", "leak", "5"),
+    ackEntry("vc", "9", "valve", "6"),
+  ] } });
+  await h.start();
+  const pc7leak = faultItems(h).find(li => /diagnostics_fault_device: 7/.test(li.textContent) &&
+    /diagnostics_fault_code: leak/.test(li.textContent));
+  const pc7valve = faultItems(h).find(li => /diagnostics_fault_device: 7/.test(li.textContent) &&
+    /diagnostics_fault_code: valve/.test(li.textContent));
+  const pc8leak = faultItems(h).find(li => /diagnostics_fault_device: 8/.test(li.textContent) &&
+    /diagnostics_fault_code: leak/.test(li.textContent));
+  const vc9valve = faultItems(h).find(li => /diagnostics_fault_device: 9/.test(li.textContent) &&
+    /diagnostics_fault_code: valve/.test(li.textContent));
+  assert.match(pc7leak.textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.match(vc9valve.textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.match(itemFor(h, "diagnostics_fault_code: rs485").textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.doesNotMatch(pc7valve.textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.match(pc7valve.textContent, /diagnostics_fault_ack_action/);
+  assert.match(pc8leak.textContent, /diagnostics_fault_ack_action/);
+});
+
+test("one exact ack POST reconciles the key list after topology", async () => {
+  const bodies = [];
+  let acks = [];
+  const h = harness({ "/network": ackNetwork,
+    "/diagnostics/fault-acks": () => ({ acks }),
+    "/diagnostics/fault-acks/ack": options => { bodies.push(JSON.parse(options.body)); acks = [ackEntry("pc", "7", "leak", "555")]; return { ok: true, acked_us: "555" }; } });
+  await h.start();
+  const li = itemFor(h, "diagnostics_fault_code: leak");
+  const button = li.children.find(node => node.tag === "button");
+  button.listeners.click(); await h.flush();
+  const posts = h.calls.filter(call => call.options.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/api/v1/diagnostics/fault-acks/ack");
+  assert.deepEqual(bodies, [{ source: "pc", serial: "7", code: "leak" }]);
+  const updated = itemFor(h, "diagnostics_fault_code: leak");
+  assert.match(updated.textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.match(updated.textContent, /555/);
+  assert.match(updated.textContent, /diagnostics_fault_code: leak/);
+  assert.equal(updated.children.some(node => node.tag === "button"), false);
+  button.listeners.click(); await h.flush();
+  assert.equal(h.calls.filter(call => call.options.method === "POST").length, 1);
+  assert.match(itemFor(h, "diagnostics_fault_code: valve").textContent, /diagnostics_fault_ack_action/);
+});
+
+test("WC acknowledgement omits the serial and still posts exactly once", async () => {
+  const bodies = [];
+  let acks = [];
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": () => ({ acks }),
+    "/diagnostics/fault-acks/ack": options => { bodies.push(JSON.parse(options.body)); acks = [ackEntry("wc", null, "rs485", "10")]; return { ok: true, acked_us: "10" }; } });
+  await h.start();
+  const li = itemFor(h, "diagnostics_fault_code: rs485");
+  li.children.find(node => node.tag === "button").listeners.click(); await h.flush();
+  assert.deepEqual(bodies, [{ source: "wc", code: "rs485" }]);
+  assert.equal("serial" in bodies[0], false);
+  assert.match(itemFor(h, "diagnostics_fault_code: rs485").textContent, /diagnostics_fault_ack_acknowledged/);
+});
+
+test("ack failure keeps the fault and its prior state with a typed status error", async () => {
+  for (const [httpStatus, key] of [[400, "diagnostics_fault_ack_error_request"],
+    [409, "diagnostics_fault_ack_error_conflict"], [503, "diagnostics_fault_ack_error_unavailable"]]) {
+    const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [] },
+      "/diagnostics/fault-acks/ack": { httpStatus, error: "rejected" } });
+    await h.start();
+    const li = itemFor(h, "diagnostics_fault_code: leak");
+    const button = li.children.find(node => node.tag === "button");
+    button.listeners.click(); await h.flush();
+    const updated = itemFor(h, "diagnostics_fault_code: leak");
+    assert.match(updated.textContent, new RegExp(key));
+    assert.match(updated.textContent, new RegExp("HTTP " + httpStatus));
+    assert.match(updated.textContent, /diagnostics_fault_code: leak/);
+    assert.doesNotMatch(updated.textContent, /diagnostics_fault_ack_acknowledged/);
+    if (httpStatus === 400) assert.equal(updated.children.find(node => node.tag === "button").disabled, false);
+    else { assert.match(updated.textContent, /diagnostics_fault_ack_uncertain/); assert.equal(updated.children.some(node => node.tag === "button"), false); }
+    assert.equal(h.calls.filter(call => call.options.method === "POST").length, 1);
+  }
+});
+
+test("ack completion reconciles replaced rows after refresh and expiry", async () => {
+  for (const outcome of ["success", "failure"]) {
+    const pending = deferred();
+    const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [] },
+      "/diagnostics/fault-acks/ack": pending.promise });
+    await h.start();
+    const old = itemFor(h, "diagnostics_fault_code: leak").children.find(node => node.tag === "button");
+    old.listeners.click(); await h.flush();
+    const net = h.el.children[1].children[1];
+    h.all(net).find(node => node.tag === "button").listeners.click(); await h.flush();
+    let updated = itemFor(h, "diagnostics_fault_code: leak");
+    assert.match(updated.textContent, /diagnostics_fault_ack_pending/);
+    assert.equal(updated.children.some(node => node.tag === "button"), false);
+    if (outcome === "success") { h.routes["/diagnostics/fault-acks"] = { acks: [ackEntry("pc", "7", "leak", "987")] }; pending.resolve({ ok: true, acked_us: "987" }); }
+    else pending.resolve({ httpStatus: 503, error: "unavailable" });
+    await h.flush();
+    updated = itemFor(h, "diagnostics_fault_code: leak");
+    assert.match(updated.textContent, outcome === "success" ? /diagnostics_fault_ack_acknowledged.*987/ : /diagnostics_fault_ack_error_unavailable/);
+    old.listeners.click(); await h.flush();
+    assert.equal(h.calls.filter(call => call.options.method === "POST").length, 1);
+  }
+  const pending = deferred();
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [] },
+    "/diagnostics/fault-acks/ack": pending.promise });
+  await h.start();
+  await h.advance(5000);
+  itemFor(h, "diagnostics_fault_code: leak").children.find(node => node.tag === "button").listeners.click();
+  await h.advance(1000);
+  h.routes["/diagnostics/fault-acks"] = { acks: [ackEntry("pc", "7", "leak", "999")] };
+  pending.resolve({ ok: true, acked_us: "999" }); await h.flush();
+  assert.match(itemFor(h, "diagnostics_fault_code: leak").textContent, /diagnostics_fault_ack_acknowledged.*999/);
+});
+
+test("malformed and duplicate ack data is ignored as unavailable", async () => {
+  for (const body of [
+    { acks: [ackEntry("wc", null, "rs485", "1"), ackEntry("wc", null, "rs485", "2")] },
+    { acks: [ackEntry("pc", "7", "leak", "1"), ackEntry("pc", "7", "leak", "2")] },
+    { acks: [{ source: "zz", code: "rs485", acked_us: "1" }] },
+    { acks: [{ source: "wc", serial: "7", code: "rs485", acked_us: "1" }] },
+    { acks: [{ source: "pc", code: "leak", acked_us: "1" }] },
+    { acks: [{ source: "pc", serial: "", code: "leak", acked_us: "1" }] },
+    { acks: [{ source: "pc", serial: "7", code: "", acked_us: "1" }] },
+    { acks: [{ source: "pc", serial: "7", code: "leak", acked_us: "1" }, null] },
+    { acks: "not-a-list" }, {},
+  ]) {
+    const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": body });
+    await h.start();
+    assert.match(faultPanel(h).textContent, /diagnostics_fault_ack_unavailable/);
+    assert.doesNotMatch(faultPanel(h).textContent, /diagnostics_fault_ack_acknowledged/);
+    assert.equal(ackButtons(h).length, 0);
+  }
+});
+
+test("acknowledgement makes no clear, bulk or unrelated mutation request", async () => {
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [] },
+    "/diagnostics/fault-acks/ack": { acked_us: "1" } });
+  await h.start();
+  itemFor(h, "diagnostics_fault_code: leak").children.find(node => node.tag === "button").listeners.click();
+  await h.flush();
+  assert.deepEqual(h.calls.filter(call => call.options.method).map(call => call.url),
+    ["/api/v1/diagnostics/fault-acks/ack"]);
+  assert.equal(h.calls.some(call => /fault-acks\/(clear|ack-all|bulk)|clear|reset|recover|resume|arm|operations/i.test(call.url)), false);
+});
+
+test("teardown aborts an in-flight ack and ignores its late response", async () => {
+  const pending = deferred();
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [] },
+    "/diagnostics/fault-acks/ack": () => pending.promise });
+  await h.start();
+  const li = itemFor(h, "diagnostics_fault_code: leak");
+  li.children.find(node => node.tag === "button").listeners.click(); await h.flush();
+  const signal = h.calls.filter(call => call.options.method === "POST").at(-1).options.signal;
+  assert.equal(signal.aborted, false);
+  h.run("leaveDiagnostics()");
+  assert.equal(signal.aborted, true);
+  pending.resolve({ acked_us: "42" }); await h.flush();
+  assert.doesNotMatch(li.textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.match(li.textContent, /diagnostics_fault_ack_pending/);
+});
+
+test("teardown also aborts and ignores a late ack list", async () => {
+  const pending = deferred();
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": pending.promise });
+  const loading = h.run("loadDiagnostics()"); await h.flush();
+  const listCall = h.calls.find(call => call.url.includes("/diagnostics/fault-acks"));
+  h.run("leaveDiagnostics()");
+  assert.equal(listCall.options.signal.aborted, true);
+  pending.resolve({ acks: [ackEntry("pc", "7", "leak", "5")] }); await loading; await h.flush();
+  assert.doesNotMatch(h.text(), /diagnostics_fault_ack_acknowledged/);
+});
+
+test("malformed POST responses fence replay across refresh and route reload", async () => {
+  for (const response of [{}, { ok: false }, { ok: "true" }, null]) {
+    const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": { acks: [] },
+      "/diagnostics/fault-acks/ack": response });
+    await h.start();
+    itemFor(h, "diagnostics_fault_code: leak").children.find(node => node.tag === "button").listeners.click();
+    await h.flush();
+    assert.match(itemFor(h, "diagnostics_fault_code: leak").textContent, /diagnostics_fault_ack_uncertain/);
+    await h.start();
+    assert.match(itemFor(h, "diagnostics_fault_code: leak").textContent, /diagnostics_fault_ack_uncertain/);
+    assert.equal(h.calls.filter(call => call.options.method === "POST").length, 1);
+  }
+});
+
+test("stale ack read cannot publish across a concurrent POST", async () => {
+  const pendingList = deferred(), pendingPost = deferred(); let reads = 0;
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": () => ++reads === 2 ? pendingList.promise : { acks: [] },
+    "/diagnostics/fault-acks/ack": pendingPost.promise });
+  await h.start();
+  itemFor(h, "diagnostics_fault_code: leak").children.find(node => node.tag === "button").listeners.click();
+  await h.flush();
+  h.all(h.el.children[1].children[1]).find(node => node.tag === "button").listeners.click(); await h.flush();
+  pendingPost.resolve({ ok: true }); await h.flush();
+  pendingList.resolve({ acks: [ackEntry("pc", "7", "leak", "123")] }); await h.flush();
+  assert.doesNotMatch(itemFor(h, "diagnostics_fault_code: leak").textContent, /diagnostics_fault_ack_acknowledged/);
+  assert.equal(h.calls.filter(call => call.options.method === "POST").length, 1);
+});
+
+test("partial malformed topology never authorizes acknowledgment", async () => {
+  const h = harness({ "/network": { ...ackNetwork, pc_count: 99, vc_count: 1 }, "/diagnostics/fault-acks": { acks: [] } });
+  await h.start();
+  assert.match(faultPanel(h).textContent, /diagnostics_fault_code: leak/);
+  assert.equal(ackButtons(h).length, 0);
+});
+
+test("localized ambiguous outcomes retain independent stored-key evidence and replay fence", async () => {
+  const wording = {
+    en: { stored: "Stored acknowledgment for this key (not proof for this occurrence)",
+      uncertain: "Previous request outcome unknown; replay is blocked only until a full page reload and is not blocked in other tabs. A stored key cannot resolve which occurrence was acknowledged.",
+      generic: "Acknowledgment response unavailable or invalid; outcome unconfirmed",
+      unavailable: "Acknowledgment received an unavailable response; outcome unconfirmed (HTTP 503)" },
+    ru: { stored: "Сохранено подтверждение для этого ключа (не доказательство для текущего случая)",
+      uncertain: "Результат предыдущего запроса неизвестен; повтор заблокирован только до полной перезагрузки страницы и не заблокирован в других вкладках. Ключ не определяет подтверждённый случай.",
+      generic: "Ответ на запрос подтверждения недоступен или некорректен; результат не подтверждён",
+      unavailable: "На запрос подтверждения получен ответ о недоступности; результат не подтверждён (HTTP 503)" },
+  };
+  for (const locale of ["en", "ru"]) for (const outcome of ["503", "lost", "malformed"]) {
+    let acks = [];
+    const response = outcome === "503" ? { httpStatus: 503 } : outcome === "lost" ? new Error("lost") : { ok: false };
+    const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": () => ({ acks }),
+      "/diagnostics/fault-acks/ack": () => { acks = [ackEntry("pc", "7", "leak", "123")]; return response; } }, { english: true });
+    h.run("currentLocale = '" + locale + "'");
+    await h.start();
+    const item = () => faultItems(h).find(node => node.textContent.includes("leak"));
+    item().children.find(node => node.tag === "button").listeners.click(); await h.flush();
+    const text = item().textContent;
+    assert.ok(text.includes(wording[locale].stored), locale + " " + outcome);
+    assert.ok(text.includes(wording[locale].uncertain), locale + " " + outcome);
+    assert.ok(text.includes("123\n \u2014 " + wording[locale].uncertain), locale + " " + outcome);
+    assert.ok(text.includes(outcome === "503" ? wording[locale].unavailable : wording[locale].generic), locale + " " + outcome);
+    assert.match(text, /123/);
+    assert.equal(item().children.some(node => node.tag === "button"), false);
+    assert.equal(h.calls.filter(call => call.options.method === "POST").length, 1);
+  }
+});
+
+test("pending POST and later stored-key observation are independently visible", async () => {
+  const pending = deferred(); let acks = [];
+  const h = harness({ "/network": ackNetwork, "/diagnostics/fault-acks": () => ({ acks }),
+    "/diagnostics/fault-acks/ack": pending.promise });
+  await h.start();
+  itemFor(h, "diagnostics_fault_code: leak").children.find(node => node.tag === "button").listeners.click(); await h.flush();
+  acks = [ackEntry("pc", "7", "leak", "456")];
+  h.all(h.el.children[1].children[1]).find(node => node.tag === "button").listeners.click(); await h.flush();
+  const item = itemFor(h, "diagnostics_fault_code: leak");
+  assert.match(item.textContent, /diagnostics_fault_ack_acknowledged.*456/);
+  assert.match(item.textContent, /diagnostics_fault_ack_pending/);
+  assert.match(item.textContent, /456\n \u2014 diagnostics_fault_ack_pending/);
+  assert.equal(item.children.some(node => node.tag === "button"), false);
+  pending.resolve({ ok: false }); await h.flush();
 });

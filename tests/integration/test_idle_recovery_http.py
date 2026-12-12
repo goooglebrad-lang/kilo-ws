@@ -42,6 +42,7 @@ def main():
         zone = {"id": "0", "pc_serial": 2147483649, "vc_serial": 1, "soil_serial": 1,
                 "outlet": 0, "plant_count": 1, "network": 2, "policy": 1, "basis": 1,
                 "dose_ul": "50000", "volume_limit_ul": "1000000", "max_runtime_us": "60000000",
+                "manual_dose_ul": "50000", "manual_basis": 1, "manual_max_runtime_us": "60000000",
                 "recurrence": {"kind": 3, "weekday_mask": 0, "n_days": 1, "day_of_month": 0,
                                "anchor_epoch": str((int(time.time()) // 86400 + 366) * 86400),
                                "hour": 0, "minute": 0, "window_minutes": 60}}

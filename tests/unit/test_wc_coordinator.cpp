@@ -1200,7 +1200,7 @@ static void test_ambiguous_pc_terminal_is_not_success(void)
 
 static void test_terminal_commit_full_fences_admission_and_queue(void)
 {
-    uint8_t backing[280]; /* 2 * 110-byte ADMIT + 33-byte intent; no 60-byte result */
+    uint8_t backing[424]; /* 2 ADMIT+event pairs and one intent+event; no v3 terminal event/result */
     memset(backing, 0xFF, sizeof(backing));
     irr_media_t media;
     irr_media_init(&media, IRR_MEDIA_FRAM, backing, sizeof(backing), 1u);

@@ -8,37 +8,26 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a id="skip-link" class="skip-link" href="#dashboard" lang="en">Skip to main content</a>
 <header class="app-header">
-  <div class="brand">TIS Web FrontEnd</div>
+  <a class="brand" href="#dashboard">TIS Web FrontEnd</a>
   <div class="header-status">
-    <span id="status-line" role="status">Connecting…</span>
-    <span id="device-status" role="status">—</span>
-    <span id="header-date" class="header-box"></span>
+    <span class="header-cluster"><span aria-hidden="true">🖥</span><span id="connection-icon" aria-hidden="true">?</span><span id="status-line" aria-hidden="true">Connecting…</span><span id="connection-announcement" class="visually-hidden" role="status"></span></span>
+    <span class="header-cluster"><span aria-hidden="true">🤖</span><span id="device-icon" aria-hidden="true">?</span><span id="device-status" role="status">—</span></span>
+    <span class="header-clock-date"><svg class="header-clock-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg><span id="header-date" class="header-box"></span></span>
     <span id="header-time" class="header-box"></span>
   </div>
-  <aside id="safety-controls" class="safety-controls" aria-label="Global safety controls"></aside>
 </header>
-
-<nav class="app-nav" aria-label="Sections">
-  <a href="#dashboard" data-route="dashboard">Dashboard</a>
-  <a href="#control" data-route="control">Control</a>
-  <a href="#watering" data-route="watering">Watering</a>
-  <a href="#diagnostics" data-route="diagnostics">Diagnostics</a>
-  <a href="#configuration" data-route="configuration">Configuration</a>
-  <a href="#maintenance" data-route="maintenance">Maintenance</a>
-  <a href="#history" data-route="history">History</a>
-  <a href="#system-checks" data-route="system-checks">System Checks</a>
-  <a href="#updates" data-route="updates">Updates</a>
-</nav>
 
 <main>
   <section id="dashboard" class="section" aria-labelledby="h-dashboard" hidden>
-    <h2 id="h-dashboard">Dashboard</h2>
+    <h2 id="h-dashboard">Home</h2>
     <div class="grid-2col">
       <div id="status-card" class="panel"></div>
       <div id="debug-panel" class="panel"></div>
     </div>
     <div id="wifi-url" class="panel"></div>
+    <div id="event-list" class="panel"></div>
     <div id="log-list" class="panel"></div>
   </section>
 
@@ -72,6 +61,11 @@
     <div id="history-content"></div>
   </section>
 
+  <section id="logs" class="section" aria-labelledby="h-logs" hidden>
+    <h2 id="h-logs">Logs</h2>
+    <div id="logs-list" class="panel"></div>
+  </section>
+
   <section id="system-checks" class="section" aria-labelledby="h-system-checks" hidden>
     <h2 id="h-system-checks">System Checks</h2>
     <div id="system-checks-content"></div>
@@ -82,6 +76,18 @@
     <div id="updates-content"></div>
   </section>
 </main>
+
+<footer class="bottom-bar">
+  <nav class="app-nav" aria-label="Sections">
+    <a href="#control" data-route="control">Control</a>
+    <a href="#system-checks" data-route="system-checks">Status</a>
+    <a href="#configuration" data-route="configuration">Configuration</a>
+    <a href="#logs" data-route="logs">Logs</a>
+    <a href="#history" data-route="history">History</a>
+    <a href="#diagnostics" data-route="diagnostics">Debug</a>
+  </nav>
+  <aside id="safety-controls" class="safety-controls" aria-label="Global safety controls"></aside>
+</footer>
 
 <footer id="footer-ts" class="app-footer"></footer>
 
@@ -109,6 +115,7 @@
 <script src="js/sections/configuration.js"></script>
 <script src="js/sections/maintenance.js"></script>
 <script src="js/sections/history.js"></script>
+<script src="js/sections/logs.js"></script>
 <script src="js/sections/system-checks.js"></script>
 <script src="js/sections/updates.js"></script>
 <script src="js/app.js"></script>

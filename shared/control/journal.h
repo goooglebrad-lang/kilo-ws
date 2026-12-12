@@ -55,11 +55,17 @@ typedef enum {
     IRR_JOURNAL_KIND_MONOTONIC_RUN_REVOKE = 12, /**< Durable safety revocation. */
     IRR_JOURNAL_KIND_RUN_RECOVER = 13,       /**< Explicit idle recovery, never enable. */
     IRR_JOURNAL_KIND_CONFIG_REBIND = 14,     /**< Prepared/committed exact configuration binding. */
-    IRR_JOURNAL_KIND_MAX = IRR_JOURNAL_KIND_CONFIG_REBIND /**< Highest kind. */
+    IRR_JOURNAL_KIND_CONFIG_TXN_STAGE = 15,  /**< Staged whole-configuration replace frame. */
+    IRR_JOURNAL_KIND_CONFIG_TXN_COMMIT = 16, /**< Atomic whole-configuration transaction commit. */
+    IRR_JOURNAL_KIND_FAULT_ACK = 17,         /**< Durable informational fault acknowledgement. */
+    IRR_JOURNAL_KIND_FAULT_ACK_CLEAR = 18,   /**< Remove a durable fault acknowledgement. */
+    IRR_JOURNAL_KIND_CANONICAL_EVENT = 19,   /**< Durable canonical timeline event (WUI-20). */
+    IRR_JOURNAL_KIND_CALIBRATION = 20,       /**< Versioned per-sensor soil calibration (WUI-13). */
+    IRR_JOURNAL_KIND_MAX = IRR_JOURNAL_KIND_CALIBRATION /**< Highest kind. */
 } irr_journal_kind_t;
 
 /** @brief Maximum payload bytes in one record. */
-#define IRR_JOURNAL_MAX_PAYLOAD 128u
+#define IRR_JOURNAL_MAX_PAYLOAD 160u
 
 /** @brief Fixed record header size: magic u16 + seq u64 + kind u8 + len u8. */
 #define IRR_JOURNAL_HEADER_SIZE 12u

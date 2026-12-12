@@ -65,18 +65,23 @@ static void store_error(irr_http_response_t *resp, irr_operation_store_status_t 
     }
 }
 
-static bool decimal(const char *text, uint64_t *out)
+static bool decimal_span(const char *text, size_t length, uint64_t *out)
 {
-    if (!text[0] || (text[0] == '0' && text[1])) return false;
+    if (!length || (text[0] == '0' && length != 1u)) return false;
     uint64_t value = 0;
-    for (const char *p = text; *p; ++p) {
-        if (*p < '0' || *p > '9') return false;
-        unsigned digit = (unsigned)(*p - '0');
+    for (size_t i = 0; i < length; ++i) {
+        if (text[i] < '0' || text[i] > '9') return false;
+        unsigned digit = (unsigned)(text[i] - '0');
         if (value > (UINT64_MAX - digit) / 10u) return false;
         value = value * 10u + digit;
     }
     *out = value;
     return true;
+}
+
+static bool decimal(const char *text, uint64_t *out)
+{
+    return decimal_span(text, strlen(text), out);
 }
 
 static bool read_decimal(irr_json_reader_t *reader, uint64_t *out)
@@ -320,47 +325,258 @@ static void view_response(irr_http_response_t *resp, const irr_operation_view_t 
     irr_http_respond_json(resp, 200, body, (size_t)length);
 }
 
-static bool history_query(const char *query, uint16_t *offset, uint8_t generation[32], bool *pinned)
+typedef struct {
+    bool zone, trigger, outcome, start, end;
+    uint64_t zone_id;
+    unsigned trigger_value;
+    unsigned outcome_value;
+    uint64_t start_us;
+    uint64_t end_us;
+} history_filter_t;
+
+static bool history_filter_any(const history_filter_t *filter)
+{
+    return filter->zone || filter->trigger || filter->outcome || filter->start || filter->end;
+}
+
+static bool generation_hex(const char *text, size_t length, uint8_t out[32])
+{
+    if (length != 64u) return false;
+    for (unsigned i = 0; i < 32u; ++i) {
+        unsigned value = 0;
+        for (unsigned j = 0; j < 2u; ++j) {
+            char c = text[2u * i + j];
+            if (c >= '0' && c <= '9') value = value * 16u + (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') value = value * 16u + (unsigned)(c - 'a') + 10u;
+            else return false;
+        }
+        out[i] = (uint8_t)value;
+    }
+    return true;
+}
+
+static bool history_query(const char *query, uint16_t *offset, uint8_t generation[32],
+                          bool *pinned, history_filter_t *filter)
 {
     bool seen_offset = false;
     *offset = 0; *pinned = false;
+    memset(filter, 0, sizeof(*filter));
     for (const char *p = query; *p;) {
         const char *end = strchr(p, '&');
         size_t length = end ? (size_t)(end - p) : strlen(p);
-        if (length > 7u && !memcmp(p, "offset=", 7u) && !seen_offset) {
-            char value[21]; uint64_t parsed;
-            if (length - 7u >= sizeof(value)) return false;
-            memcpy(value, p + 7u, length - 7u); value[length - 7u] = 0;
-            if (!decimal(value, &parsed) || parsed > IRR_OPERATION_STORE_SLOTS) return false;
+        const char *equals = memchr(p, '=', length);
+        if (!equals || equals == p || equals + 1 == p + length) return false;
+        size_t key_length = (size_t)(equals - p);
+        const char *value = equals + 1;
+        size_t value_length = length - key_length - 1u;
+        uint64_t parsed = 0;
+        if (key_length == 6u && !memcmp(p, "offset", 6u)) {
+            if (seen_offset || !decimal_span(value, value_length, &parsed) ||
+                parsed > IRR_OPERATION_STORE_SLOTS) return false;
             *offset = (uint16_t)parsed; seen_offset = true;
-        } else if (length == 75u && !memcmp(p, "generation=", 11u) && !*pinned) {
-            for (unsigned i = 0; i < 32u; ++i) {
-                unsigned value = 0;
-                for (unsigned j = 0; j < 2u; ++j) {
-                    char c = p[11u + 2u * i + j];
-                    if (c >= '0' && c <= '9') value = value * 16u + (unsigned)(c - '0');
-                    else if (c >= 'a' && c <= 'f') value = value * 16u + (unsigned)(c - 'a') + 10u;
-                    else return false;
-                }
-                generation[i] = (uint8_t)value;
-            }
+        } else if (key_length == 10u && !memcmp(p, "generation", 10u)) {
+            if (*pinned || !generation_hex(value, value_length, generation)) return false;
             *pinned = true;
+        } else if (key_length == 7u && !memcmp(p, "zone_id", 7u)) {
+            if (filter->zone || !decimal_span(value, value_length, &parsed) ||
+                parsed == 0u) return false;
+            filter->zone = true; filter->zone_id = parsed;
+        } else if (key_length == 7u && !memcmp(p, "trigger", 7u)) {
+            if (filter->trigger || !decimal_span(value, value_length, &parsed) ||
+                parsed > (uint64_t)IRR_OP_TRIGGER_UPDATE) return false;
+            filter->trigger = true; filter->trigger_value = (unsigned)parsed;
+        } else if (key_length == 7u && !memcmp(p, "outcome", 7u)) {
+            if (filter->outcome || !decimal_span(value, value_length, &parsed) ||
+                parsed > (uint64_t)IRR_OP_OUTCOME_UNCERTAIN) return false;
+            filter->outcome = true; filter->outcome_value = (unsigned)parsed;
+        } else if (key_length == 5u && !memcmp(p, "start", 5u)) {
+            if (filter->start || !decimal_span(value, value_length, &parsed) ||
+                parsed >= (uint64_t)IRR_TIME_NEVER) return false;
+            filter->start = true; filter->start_us = parsed;
+        } else if (key_length == 3u && !memcmp(p, "end", 3u)) {
+            if (filter->end || !decimal_span(value, value_length, &parsed) ||
+                parsed >= (uint64_t)IRR_TIME_NEVER) return false;
+            filter->end = true; filter->end_us = parsed;
         } else return false;
         if (!end) break;
         p = end + 1;
         if (!*p) return false;
     }
+    if (filter->start && filter->end && filter->start_us > filter->end_us) return false;
     return !*offset || *pinned;
+}
+
+static bool history_page_shape(const irr_operation_page_t *page, uint16_t offset)
+{
+    unsigned remaining = page->total >= offset ? (unsigned)page->total - offset : 0u;
+    return irr_operation_store_identity_valid(&page->identity) &&
+        page->total <= IRR_OPERATION_STORE_SLOTS && page->offset == offset &&
+        offset <= page->total && page->count <= IRR_OPERATION_PAGE_SIZE &&
+        page->count == (remaining < IRR_OPERATION_PAGE_SIZE ? remaining : IRR_OPERATION_PAGE_SIZE) &&
+        page->has_more == ((unsigned)offset + page->count < page->total) &&
+        (page->total == 0) == (page->retained_highwater_id == 0);
+}
+
+static bool history_match(const irr_operation_view_t *view, const history_filter_t *filter)
+{
+    if (filter->zone && view->zone_id != filter->zone_id) return false;
+    if (filter->trigger && (unsigned)view->trigger != filter->trigger_value) return false;
+    if (filter->outcome && (unsigned)view->outcome != filter->outcome_value) return false;
+    if (filter->start || filter->end) {
+        if (view->accepted_us < 0 || view->accepted_us == IRR_TIME_NEVER) return false;
+        if (filter->start && (uint64_t)view->accepted_us < filter->start_us) return false;
+        if (filter->end && (uint64_t)view->accepted_us >= filter->end_us) return false;
+    }
+    return true;
+}
+
+static int history_entry_json(char *body, size_t capacity, const irr_operation_view_t *view,
+                              const char *authority)
+{
+    int length = view_json(body, capacity, view, authority, false, false, false);
+    if (length < 0 || (size_t)length >= capacity) return -1;
+    size_t used = (size_t)length - 1u;
+    char accepted[24], started[24], finished[24];
+    time_json(view->accepted_us, accepted); time_json(view->started_us, started);
+    time_json(view->finished_us, finished);
+    int extra = snprintf(body + used, capacity - used,
+        ",\"trigger\":%u,\"accepted_us\":%s,\"started_us\":%s,\"finished_us\":%s}",
+        (unsigned)view->trigger, accepted, started, finished);
+    if (extra < 0 || (size_t)extra >= capacity - used) return -1;
+    return (int)(used + (size_t)extra);
+}
+
+/* Scan the same bounded owner projection the unfiltered page uses, then filter
+ * locally. The response states the scan limit and that older retained journal
+ * records may still exist, so a filtered empty page is not complete absence. */
+static void history_filtered_response(irr_http_response_t *resp, uint16_t offset,
+    const uint8_t expected[32], bool pinned, const history_filter_t *filter)
+{
+    irr_operation_view_t scanned[IRR_OPERATION_STORE_SLOTS];
+    uint16_t scanned_count = 0, owner_total = 0;
+    irr_operation_store_identity_t scan_identity = {{0}};
+    uint8_t scan_generation[IRR_OPERATION_GENERATION_BYTES];
+    irr_operation_id_t highwater = 0;
+    bool have_meta = false, done = false;
+    uint16_t read_offset = 0;
+    uint8_t expected_generation[IRR_OPERATION_GENERATION_BYTES];
+    const uint8_t *pin = NULL;
+    if (pinned) {
+        memcpy(expected_generation, expected, sizeof(expected_generation));
+        pin = expected_generation;
+    }
+    for (unsigned guard = 0; guard <= IRR_OPERATION_STORE_SLOTS && !done; ++guard) {
+        irr_operation_page_t page = {0};
+        irr_operation_store_status_t status = source.history(source.ctx, read_offset, pin, &page);
+        if (status != IRR_OPERATION_STORE_OK) {
+            error_response(resp, status == IRR_OPERATION_STORE_ERR_CONFLICT ? 409 :
+                status == IRR_OPERATION_STORE_ERR_ARGUMENT ? 400 : 503,
+                status == IRR_OPERATION_STORE_ERR_CONFLICT ? "snapshot_changed" :
+                status == IRR_OPERATION_STORE_ERR_ARGUMENT ? "invalid_query" : "history_unavailable");
+            return;
+        }
+        if (pinned && !have_meta && memcmp(expected, page.generation, sizeof(scan_generation))) {
+            error_response(resp, 409, "snapshot_changed"); return;
+        }
+        if (!history_page_shape(&page, read_offset) ||
+            (have_meta && (memcmp(scan_identity.bytes, page.identity.bytes, sizeof(scan_identity.bytes)) ||
+                memcmp(scan_generation, page.generation, sizeof(scan_generation)) ||
+                page.total != owner_total || page.retained_highwater_id != highwater))) {
+            error_response(resp, 503, "invalid_history_projection"); return;
+        }
+        if (!have_meta) {
+            scan_identity = page.identity;
+            memcpy(scan_generation, page.generation, sizeof(scan_generation));
+            owner_total = page.total;
+            highwater = page.retained_highwater_id;
+            have_meta = true;
+        }
+        for (uint16_t i = 0; i < page.count; ++i) {
+            const irr_operation_view_t *view = &page.entries[i];
+            if (!view->id || view->id > highwater ||
+                (scanned_count && view->id >= scanned[scanned_count - 1u].id) ||
+                scanned_count >= IRR_OPERATION_STORE_SLOTS) {
+                error_response(resp, 503, "invalid_history_projection"); return;
+            }
+            scanned[scanned_count++] = *view;
+        }
+        if (!page.has_more) { done = true; break; }
+        read_offset = (uint16_t)(page.offset + page.count);
+        pin = scan_generation;
+    }
+    if (!done || !have_meta || scanned_count != owner_total) {
+        error_response(resp, 503, "invalid_history_projection"); return;
+    }
+    uint16_t matched = 0;
+    for (uint16_t i = 0; i < scanned_count; ++i) {
+        if (history_match(&scanned[i], filter)) ++matched;
+    }
+    if (offset > matched) { error_response(resp, 400, "invalid_query"); return; }
+    uint16_t page_count = (uint16_t)(matched - offset);
+    if (page_count > IRR_OPERATION_PAGE_SIZE) page_count = IRR_OPERATION_PAGE_SIZE;
+
+    char identity[33], authority[35], generation[65], body[4096], next[8];
+    char zone_value[24] = "null", start_value[24] = "null", end_value[24] = "null";
+    char trigger_value[8] = "null", outcome_value[8] = "null";
+    hex16(scan_identity.bytes, identity);
+    (void)snprintf(authority, sizeof(authority), "\"%s\"", identity);
+    hex16(scan_generation, generation); hex16(scan_generation + 16, generation + 32);
+    if (filter->zone) (void)snprintf(zone_value, sizeof(zone_value), "\"%" PRIu64 "\"", filter->zone_id);
+    if (filter->start) (void)snprintf(start_value, sizeof(start_value), "\"%" PRIu64 "\"", filter->start_us);
+    if (filter->end) (void)snprintf(end_value, sizeof(end_value), "\"%" PRIu64 "\"", filter->end_us);
+    if (filter->trigger) (void)snprintf(trigger_value, sizeof(trigger_value), "%u", filter->trigger_value);
+    if (filter->outcome) (void)snprintf(outcome_value, sizeof(outcome_value), "%u", filter->outcome_value);
+    if ((unsigned)offset + page_count < matched)
+        (void)snprintf(next, sizeof(next), "%u", (unsigned)offset + page_count);
+    else memcpy(next, "null", 5u);
+    bool ranged = filter->start || filter->end;
+    int n = snprintf(body, sizeof(body),
+        "{\"source\":\"owner\",\"read_only\":true,\"coverage\":\"recent_owner_projection\","
+        "\"complete_history\":false,\"authority\":%s,\"generation\":\"%s\","
+        "\"total_projected\":%u,\"offset\":%u,\"next_offset\":%s,"
+        "\"retained_highwater_id\":\"%" PRIu64 "\",\"filtered\":true,"
+        "\"filters\":{\"zone_id\":%s,\"trigger\":%s,\"outcome\":%s,\"applied\":true},"
+        "\"range\":{\"applied\":%s,\"field\":\"accepted_us\",\"start\":%s,\"end\":%s,"
+        "\"semantics\":\"[start,end)\",\"time_basis\":\"per_operation_monotonic_us_not_utc\","
+        "\"utc\":false},"
+        "\"scan\":{\"scope\":\"bounded_recent_projection\",\"limit\":%u,\"scanned\":%u,"
+        "\"matched\":%u,\"truncated\":false,\"retained_gap\":true,\"complete\":false},"
+        "\"entries\":[",
+        authority, generation, (unsigned)matched, (unsigned)offset, next, highwater,
+        zone_value, trigger_value, outcome_value, ranged ? "true" : "false",
+        start_value, end_value, (unsigned)IRR_OPERATION_STORE_SLOTS,
+        (unsigned)scanned_count, (unsigned)matched);
+    if (n < 0 || (size_t)n >= sizeof(body)) { error_response(resp, 500, "response_overflow"); return; }
+    size_t used = (size_t)n;
+    uint16_t seen = 0, emitted = 0;
+    for (uint16_t i = 0; i < scanned_count && emitted < page_count; ++i) {
+        if (!history_match(&scanned[i], filter)) continue;
+        if (seen++ < offset) continue;
+        if (emitted) body[used++] = ',';
+        n = history_entry_json(body + used, sizeof(body) - used, &scanned[i], authority);
+        if (n < 0 || (size_t)n >= sizeof(body) - used) {
+            error_response(resp, 500, "response_overflow"); return;
+        }
+        used += (size_t)n;
+        ++emitted;
+    }
+    if (sizeof(body) - used < 3u) { error_response(resp, 500, "response_overflow"); return; }
+    memcpy(body + used, "]}", 3u); used += 2u;
+    irr_http_respond_json(resp, 200, body, used);
 }
 
 void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t *resp)
 {
-    uint16_t offset; uint8_t expected[32]; bool pinned;
+    uint16_t offset; uint8_t expected[32]; bool pinned; history_filter_t filter;
     if (strcmp(req->method, "GET") || req->body_len ||
-        !history_query(req->query, &offset, expected, &pinned)) {
+        !history_query(req->query, &offset, expected, &pinned, &filter)) {
         error_response(resp, 400, "invalid_query"); return;
     }
     if (!source.history) { error_response(resp, 503, "history_unavailable"); return; }
+    if (history_filter_any(&filter)) {
+        history_filtered_response(resp, offset, expected, pinned, &filter);
+        return;
+    }
     irr_operation_page_t page = {0};
     irr_operation_store_status_t status = source.history(source.ctx, offset, pinned ? expected : NULL, &page);
     if (status != IRR_OPERATION_STORE_OK) {
@@ -372,12 +588,7 @@ void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t
     if (pinned && memcmp(expected, page.generation, sizeof(expected))) {
         error_response(resp, 409, "snapshot_changed"); return;
     }
-    unsigned remaining = page.total >= offset ? (unsigned)page.total - offset : 0u;
-    if (!irr_operation_store_identity_valid(&page.identity) || page.total > IRR_OPERATION_STORE_SLOTS ||
-        page.offset != offset || offset > page.total || page.count > IRR_OPERATION_PAGE_SIZE ||
-        page.count != (remaining < IRR_OPERATION_PAGE_SIZE ? remaining : IRR_OPERATION_PAGE_SIZE) ||
-        page.has_more != ((unsigned)offset + page.count < page.total) ||
-        (page.total == 0) != (page.retained_highwater_id == 0)) {
+    if (!history_page_shape(&page, offset)) {
         error_response(resp, 503, "invalid_history_projection"); return;
     }
     char identity[33], authority[35], generation[65], body[4096], next[8];
@@ -400,14 +611,7 @@ void irr_wc_operation_history(const irr_http_request_t *req, irr_http_response_t
             error_response(resp, 503, "invalid_history_projection"); return;
         }
         if (i) body[used++] = ',';
-        n = view_json(body + used, sizeof(body) - used, v, authority, false, false, false);
-        if (n < 0 || (size_t)n >= sizeof(body) - used) { error_response(resp, 500, "response_overflow"); return; }
-        used += (size_t)n - 1u;
-        char accepted[24], started[24], finished[24];
-        time_json(v->accepted_us, accepted); time_json(v->started_us, started); time_json(v->finished_us, finished);
-        n = snprintf(body + used, sizeof(body) - used,
-            ",\"trigger\":%u,\"accepted_us\":%s,\"started_us\":%s,\"finished_us\":%s}",
-            (unsigned)v->trigger, accepted, started, finished);
+        n = history_entry_json(body + used, sizeof(body) - used, v, authority);
         if (n < 0 || (size_t)n >= sizeof(body) - used) { error_response(resp, 500, "response_overflow"); return; }
         used += (size_t)n;
     }

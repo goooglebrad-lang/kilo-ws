@@ -4,13 +4,14 @@
 #include <string.h>
 
 #include "shared/control/journal.h"
+#include "shared/control/scheduler.h"
 #include "shared/data/media.h"
 #include "shared/data/operation_store.h"
 
 void setUp(void) {}
 void tearDown(void) {}
 
-#define REGION 4096u
+#define REGION 8192u
 static uint8_t g_backing[REGION];
 static irr_media_t g_media;
 
@@ -459,7 +460,7 @@ static void test_ambiguous_sync_failure_may_leave_a_durable_admission(void)
 
 static void test_full_journal_rejects_admission_without_fencing(void)
 {
-    uint8_t backing[350]; /* three 110-byte v2 ADMIT records, not four */
+    uint8_t backing[504]; /* three ADMIT-event pairs fit, not a fourth ADMIT */
     memset(backing, 0xFF, sizeof(backing));
     irr_media_t media;
     irr_media_init(&media, IRR_MEDIA_FRAM, backing, sizeof(backing), 1u);
@@ -496,7 +497,7 @@ static void test_full_journal_rejects_admission_without_fencing(void)
 
 static void test_terminal_commit_full_fences_further_admission(void)
 {
-    uint8_t backing[160]; /* ADMIT + intent fit; terminal does not */
+    uint8_t backing[256]; /* ADMIT/start events fit; terminal record does not */
     memset(backing, 0xFF, sizeof(backing));
     irr_media_t media;
     irr_media_init(&media, IRR_MEDIA_FRAM, backing, sizeof(backing), 1u);
@@ -699,7 +700,7 @@ static void test_recovery_rejects_uncertain_terminal_without_intent(void)
         IRR_OPERATION_STORE_OK,
         irr_operation_store_admit(&store, &request, 1000, &id, NULL));
     TEST_ASSERT_EQUAL_UINT64(
-        2u, append_raw_terminal(&store.journal, id, IRR_OP_OUTCOME_UNCERTAIN,
+        3u, append_raw_terminal(&store.journal, id, IRR_OP_OUTCOME_UNCERTAIN,
                                 IRR_OP_REJECT_NONE, 3000));
 
     irr_operation_store_t recovered;
@@ -728,7 +729,7 @@ static void test_recovery_rejects_success_with_rejection(void)
         irr_operation_store_dispatch_intent(&store, id, IRR_OP_PHASE_STARTING,
                                            2000, NULL));
     TEST_ASSERT_EQUAL_UINT64(
-        3u, append_raw_terminal(&store.journal, id, IRR_OP_OUTCOME_SUCCESS,
+        5u, append_raw_terminal(&store.journal, id, IRR_OP_OUTCOME_SUCCESS,
                                 IRR_OP_REJECT_INVALID_TARGET, 3000));
 
     irr_operation_store_t recovered;
@@ -772,7 +773,7 @@ static void test_atomic_binding_and_reservation_snapshot_roundtrip(void)
     irr_operation_view_t view;
     TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
         irr_operation_store_admit(&store, &admission, 1000, &id, &view));
-    TEST_ASSERT_EQUAL_UINT32(1u, store.journal.count);
+    TEST_ASSERT_EQUAL_UINT32(2u, store.journal.count);
     TEST_ASSERT_EQUAL_UINT64(6500u, view.reserved_ul);
     uint8_t payload[IRR_JOURNAL_MAX_PAYLOAD], len, kind;
     TEST_ASSERT_EQUAL_UINT32(110u, irr_journal_decode(g_backing, sizeof(g_backing),
@@ -1002,7 +1003,7 @@ static void test_v2_admission_rejects_legacy_dispatch_downgrade(void)
     put_test_u64(dispatch + 1, 1u);
     dispatch[9] = IRR_OP_PHASE_OPENING;
     put_test_u64(dispatch + 10, 2000000u);
-    TEST_ASSERT_EQUAL_UINT64(2u, irr_journal_append(&store.journal,
+    TEST_ASSERT_EQUAL_UINT64(3u, irr_journal_append(&store.journal,
         IRR_JOURNAL_KIND_OP_DISPATCH_INTENT, dispatch, sizeof(dispatch)));
     irr_operation_store_t recovered;
     TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&recovered));
@@ -1187,10 +1188,11 @@ static void test_known_failed_recovery_does_not_clear_the_gate(void)
         TEST_ASSERT_EQUAL_UINT32(1u, reopen_store(&recovered));
         irr_operation_result_t result = make_result(1u,
             cancelled ? IRR_OP_OUTCOME_CANCELLED : IRR_OP_OUTCOME_FAILED, 3000);
+        uint32_t terminal_off = recovered.journal.head;
         TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
             irr_operation_store_finish(&recovered, &result, NULL));
         uint8_t terminal[IRR_JOURNAL_MAX_PAYLOAD], len;
-        TEST_ASSERT_EQUAL_UINT32(60u, irr_journal_decode(g_backing + recovered.journal.head - 60u,
+        TEST_ASSERT_EQUAL_UINT32(60u, irr_journal_decode(g_backing + terminal_off,
             60u, NULL, NULL, terminal, &len));
         TEST_ASSERT_EQUAL_UINT8(45u, len);
         TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_STORE_TERMINAL_VERSION, terminal[0]);
@@ -1814,7 +1816,7 @@ static void test_key_conflicts_and_error_outputs_unchanged(void)
             irr_operation_store_admit(&store, &b, 1000, &id, &view));
         TEST_ASSERT_EQUAL_UINT64(99u, id);
         TEST_ASSERT_EQUAL_MEMORY(&before, &view, sizeof(view));
-        TEST_ASSERT_EQUAL_UINT32(1u, store.journal.count);
+        TEST_ASSERT_EQUAL_UINT32(2u, store.journal.count);
     }
     a.request.client_key.bytes[15]++;
     irr_operation_store_entry_t entry, before;
@@ -1951,7 +1953,7 @@ static void test_keyed_full_exhaustion_and_lookup_read_failure(void)
 {
     reset_media();
     irr_operation_store_t store;
-    irr_operation_store_init(&store, &g_media, 0u, 127u);
+    irr_operation_store_init(&store, &g_media, 0u, 183u);
     (void)irr_operation_store_recover(&store);
     irr_operation_admission_t a = keyed_request(1u), b = keyed_request(2u);
     TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
@@ -2380,7 +2382,7 @@ static void test_atomic_budget_admit_dispatch_settlement_and_duplicates(void)
         irr_operation_store_admit(&store, &a, 1000, &id, &view));
     TEST_ASSERT_EQUAL_UINT64(1u, id);
     TEST_ASSERT_EQUAL_UINT64(100u, view.reserved_ul);
-    TEST_ASSERT_EQUAL_UINT32(count + 1u, store.journal.count);
+    TEST_ASSERT_EQUAL_UINT32(count + 2u, store.journal.count);
     uint8_t payload[128], len;
     TEST_ASSERT_EQUAL_UINT32(136u, irr_journal_decode(g_backing + head, REGION - head,
         NULL, NULL, payload, &len));
@@ -3391,7 +3393,8 @@ static void test_idle_recover_every_write_cut_sync_and_readback_fences(void)
 static bool bootstrap_codec(void *ctx, const uint8_t *p, uint8_t len, bool apply)
 {
     (void)ctx; (void)apply;
-    return len == 98u && p[0] == 2u && p[97] == 0u;
+    /* Deliberately leave pristine-state and schema framing checks to the store. */
+    return len != 0u && (len < 98u || p[97] == 0u);
 }
 
 static void recover_bootstrap(irr_operation_store_t *s)
@@ -3401,6 +3404,88 @@ static void recover_bootstrap(irr_operation_store_t *s)
     TEST_ASSERT_TRUE(irr_operation_store_require_run_guard(s));
     TEST_ASSERT_TRUE(irr_operation_store_set_policy_callback(s, bootstrap_codec, NULL));
     (void)irr_operation_store_recover(s);
+}
+
+static void test_bootstrap_policy_v1_v2_v3_append_and_replay(void)
+{
+    const uint8_t lengths[] = {80u, 98u, 105u};
+    for (unsigned version = 1; version <= 3; ++version) {
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            provision_guard_fixture();
+            irr_operation_store_t s; recover_bootstrap(&s);
+            uint8_t p[105] = {0};
+            p[0] = (uint8_t)version; p[1] = (uint8_t)mode;
+            put_test_u64(p + 2, 1);
+            if (mode == 1) memset(p + 10, 0xff, 24);
+            if ((mode & 2u) != 0u) put_test_u64(p + 71, 123456);
+            if (version >= 2 && (mode & 1u) != 0u) {
+                p[80] = IRR_RECUR_DAILY;
+                p[93] = 6; p[94] = 30; p[95] = 60;
+                if (version == 3) {
+                    p[98] = 4;
+                    p[99] = 12; p[100] = 15;
+                    p[101] = 18; p[102] = 30;
+                    p[103] = 23; p[104] = 45;
+                }
+            }
+            uint8_t len = lengths[version - 1];
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+                irr_operation_store_append_policy(&s, p, len));
+            TEST_ASSERT_TRUE(s.bootstrap_only);
+            recover_bootstrap(&s);
+            TEST_ASSERT_TRUE(s.ready);
+            TEST_ASSERT_TRUE(s.bootstrap_only);
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, irr_operation_store_visit_policy(&s));
+            irr_operation_store_open_t open = clean_open_request(0); open.budget_profile_id = 0;
+            TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+                irr_operation_store_open_next_run(&s, &open, NULL));
+            recover_bootstrap(&s);
+            TEST_ASSERT_TRUE(s.ready);
+            TEST_ASSERT_FALSE(s.run_guard_owned);
+        }
+    }
+}
+
+static void test_bootstrap_policy_v3_malformed_framing_and_state_fail_closed(void)
+{
+    /* Every state-prefix byte must be pristine, including all claim sentinels. */
+    for (unsigned bad = 0; bad < 88; ++bad) {
+        provision_guard_fixture();
+        irr_operation_store_t s; recover_bootstrap(&s);
+        uint8_t p[106] = {3u, 1u};
+        put_test_u64(p + 2, 1);
+        memset(p + 10, 0xff, 24);
+        p[80] = IRR_RECUR_DAILY; p[93] = 6; p[95] = 60;
+        p[98] = 2; p[99] = 18;
+        uint8_t len = 105u;
+        if (bad < 70) p[10 + bad] ^= 1u;
+        else if (bad < 76) p[1] |= (uint8_t)(1u << (bad - 68));
+        else if (bad == 76) p[0] = 0;
+        else if (bad == 77) p[0] = 1;
+        else if (bad == 78) p[0] = 2;
+        else if (bad == 79) p[0] = 4;
+        else if (bad == 80) len = 0;
+        else if (bad == 81) len = 1;
+        else if (bad == 82) len = 80;
+        else if (bad == 83) len = 98;
+        else if (bad == 84) len = 104;
+        else if (bad == 85) len = 106;
+        else if (bad == 86) p[97] = 1; /* owner codec rejects reserved data */
+        else p[1] = 3; /* combined mode requires zero scheduler state */
+        uint32_t head = s.journal.head;
+        uint8_t bytes[REGION]; memcpy(bytes, g_backing, sizeof(bytes));
+        TEST_ASSERT_NOT_EQUAL(IRR_OPERATION_STORE_OK,
+            irr_operation_store_append_policy(&s, p, len));
+        TEST_ASSERT_TRUE(s.ready);
+        TEST_ASSERT_EQUAL_UINT32(head, s.journal.head);
+        TEST_ASSERT_EQUAL_MEMORY(bytes, g_backing, sizeof(bytes));
+        TEST_ASSERT_NOT_EQUAL_UINT64(0,
+            irr_journal_append(&s.journal, IRR_JOURNAL_KIND_OP_POLICY, p, len));
+        recover_bootstrap(&s);
+        TEST_ASSERT_FALSE(s.ready);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, s.status);
+        TEST_ASSERT_FALSE(s.run_guard_owned);
+    }
 }
 
 static void test_bootstrap_policy_only_known_pristine_prefixes_and_every_write_cut(void)
@@ -3509,9 +3594,1670 @@ static void test_config_rebind_exact_old_new_selection_and_every_write_cut(void)
     }
 }
 
+/* ---- WUI-24 durable informational fault acknowledgements --------------- */
+
+static void put_u64le(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)((v >> (8 * i)) & 0xFFu);
+}
+
+static void put_u32le(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < 4; ++i) p[i] = (uint8_t)((v >> (8 * i)) & 0xFFu);
+}
+
+static uint64_t get_u64le(const uint8_t *p)
+{
+    uint64_t v = 0u;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
+    return v;
+}
+
+static uint32_t get_u32le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static irr_operation_fault_key_t fault_key(uint8_t source, uint32_t serial,
+                                           const char *code)
+{
+    irr_operation_fault_key_t key;
+    memset(&key, 0, sizeof(key));
+    key.source = source;
+    key.serial = serial;
+    key.code_len = (uint8_t)strlen(code);
+    memcpy(key.code, code, key.code_len);
+    return key;
+}
+
+static irr_operation_store_status_t ack_fault(irr_operation_store_t *store,
+    uint8_t source, uint32_t serial, const char *code, irr_time_us now)
+{
+    return irr_operation_store_fault_ack(store, source, serial, code,
+        (uint8_t)strlen(code), now);
+}
+
+static void test_fault_ack_persists_replaces_and_recovers(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 111));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 7u, "leak", 222));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_VC, 9u, "valve", 333));
+    /* Exact duplicate replaces the time but keeps the stable position. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 444));
+
+    irr_operation_fault_ack_t listed[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(3u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_WC, listed[0].source);
+    TEST_ASSERT_EQUAL_UINT32(0u, listed[0].serial);
+    TEST_ASSERT_EQUAL_UINT8(5u, listed[0].code_len);
+    TEST_ASSERT_EQUAL_MEMORY("rs485", listed[0].code, 5u);
+    TEST_ASSERT_EQUAL_INT64(444, listed[0].acked_us);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_PC, listed[1].source);
+    TEST_ASSERT_EQUAL_UINT32(7u, listed[1].serial);
+    TEST_ASSERT_EQUAL_INT64(222, listed[1].acked_us);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_VC, listed[2].source);
+    TEST_ASSERT_EQUAL_UINT32(9u, listed[2].serial);
+    TEST_ASSERT_EQUAL_INT64(333, listed[2].acked_us);
+
+    /* Bounded list returns the total count even when capacity truncates it. */
+    irr_operation_fault_ack_t one[1];
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, one, 1u, &count));
+    TEST_ASSERT_EQUAL_UINT32(3u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_WC, one[0].source);
+
+    irr_operation_fault_key_t key =
+        fault_key(IRR_OPERATION_FAULT_SOURCE_PC, 7u, "leak");
+    irr_operation_fault_ack_t got;
+    TEST_ASSERT_TRUE(irr_operation_store_fault_ack_get(&store, &key, &got));
+    TEST_ASSERT_EQUAL_INT64(222, got.acked_us);
+    key.serial = 8u;
+    TEST_ASSERT_FALSE(irr_operation_store_fault_ack_get(&store, &key, &got));
+
+    /* A fresh store rebuilds the same table from the journal, no auto-prune. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&cold, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(3u, count);
+    TEST_ASSERT_EQUAL_INT64(444, listed[0].acked_us);
+    TEST_ASSERT_EQUAL_INT64(333, listed[2].acked_us);
+}
+
+static void test_fault_ack_prune_clears_only_unobserved_keys(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 10));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 7u, "leak", 20));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 7u, "pump", 30));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_VC, 9u, "valve", 40));
+
+    irr_operation_fault_key_t observed[2] = {
+        fault_key(IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485"),
+        fault_key(IRR_OPERATION_FAULT_SOURCE_PC, 7u, "leak"),
+    };
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_prune(&store, observed, 2u));
+
+    irr_operation_fault_ack_t listed[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_WC, listed[0].source);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_PC, listed[1].source);
+    TEST_ASSERT_EQUAL_MEMORY("leak", listed[1].code, 4u);
+
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&cold, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+
+    /* Empty observation set clears every stored ack. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_prune(&store, NULL, 0u));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(0u, count);
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&cold, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(0u, count);
+}
+
+static void test_fault_ack_table_is_bounded_to_32(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+    for (uint32_t i = 0u; i < IRR_OPERATION_STORE_FAULT_ACK_CAPACITY; ++i) {
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, i + 1u, "pump",
+                      (irr_time_us)(i + 1u)));
+    }
+    uint32_t head = store.journal.head;
+    irr_operation_fault_ack_t listed[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(32u, count);
+
+    /* A new key beyond the bound is refused before any durable write. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_FULL,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 33u, "pump", 100));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 1u, "pump", 101));
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_prune(&store, NULL, 0u));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 33u, "pump", 200));
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT32(33u, listed[0].serial);
+}
+
+static void test_fault_ack_recovery_rejects_malformed_payloads(void)
+{
+    static const struct {
+        uint8_t version, source, code_len, extra;
+        uint32_t serial;
+        int64_t time_override;
+        uint8_t first_code;
+    } cases[] = {
+        {2u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 0u, 0u, 0, 'r'},
+        {1u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 1u, 0u, 0, 'r'},
+        {1u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 0u, 7u, 0, 'r'},
+        {1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 0u, 0u, 0, 'r'},
+        {1u, IRR_OPERATION_FAULT_SOURCE_PC, 0u, 0u, 7u, 0, 0},
+        {1u, IRR_OPERATION_FAULT_SOURCE_PC, 49u, 0u, 7u, 0, 'r'},
+        {1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 0u, 7u, IRR_TIME_NEVER, 'r'},
+        {1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 0u, 7u, 0, 0x20u},
+    };
+    for (size_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        reset_media();
+        irr_journal_t journal;
+        irr_journal_init(&journal, &g_media, 0u, REGION);
+        TEST_ASSERT_EQUAL_UINT32(0u, irr_journal_recover(&journal));
+        TEST_ASSERT_TRUE(journal.ready);
+
+        uint8_t payload[80];
+        memset(payload, 0, sizeof(payload));
+        payload[0] = cases[c].version;
+        payload[1] = cases[c].source;
+        put_u32le(payload + 2, cases[c].serial);
+        payload[6] = cases[c].code_len;
+        for (uint8_t i = 0u; i < cases[c].code_len &&
+             (size_t)(7u + i) < sizeof(payload); ++i)
+            payload[7u + i] = i == 0u ? cases[c].first_code : (uint8_t)'a';
+        irr_time_us t = cases[c].time_override != 0
+            ? (irr_time_us)cases[c].time_override : 123;
+        size_t len = 7u + cases[c].code_len + 8u + cases[c].extra;
+        if (len > sizeof(payload)) len = sizeof(payload);
+        put_u64le(payload + 7u + cases[c].code_len, (uint64_t)t);
+        TEST_ASSERT_NOT_EQUAL_UINT64(0u,
+            irr_journal_append(&journal, IRR_JOURNAL_KIND_FAULT_ACK, payload,
+                               (uint8_t)len));
+
+        irr_operation_store_t store;
+        irr_operation_store_init(&store, &g_media, 0u, REGION);
+        (void)irr_operation_store_recover(&store);
+        TEST_ASSERT_FALSE(store.ready);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, store.status);
+    }
+}
+
+static void test_fault_ack_append_refusals_preserve_state(void)
+{
+    /* Not recovered: no write and the store's own status is returned. */
+    reset_media();
+    irr_operation_store_t store;
+    irr_operation_store_init(&store, &g_media, 0u, REGION);
+    uint32_t head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_NOT_RECOVERED,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 1));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    /* Identity not yet observed (white-box ready state). */
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    store.identity_required = true;
+    store.identity_seen = false;
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_IDENTITY,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 1));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    /* An open budget batch refuses auxiliary writes without fencing. */
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+    store.budget->batch_open = true;
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 7u, "pump", 2));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_TRUE(store.ready);
+    store.budget->batch_open = false;
+}
+
+static void test_fault_ack_closed_and_rebind_recovery_are_auxiliary(void)
+{
+    /* Closed state: ack appends after CLOSE and recovery retains it. */
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    irr_operation_store_close_t close = clean_close_evidence(&store, 2000);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_close_run(&store, &close));
+    TEST_ASSERT_TRUE(store.run_state.closed);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "oled", 2100));
+
+    irr_operation_store_t cold;
+    recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_TRUE(cold.run_state.closed);
+    irr_operation_fault_ack_t listed[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&cold, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_MEMORY("oled", listed[0].code, 4u);
+
+    /* Rebind-pending state: ack is auxiliary and survives recovery. */
+    irr_operation_store_t pending;
+    provision_v2_fixture(&pending);
+    uint8_t digest[32];
+    memset(digest, 0x77, sizeof(digest));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_prepare_rebind(&pending, 4u, digest));
+    TEST_ASSERT_TRUE(pending.run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&pending, IRR_OPERATION_FAULT_SOURCE_VC, 11u, "valve", 2200));
+
+    recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_TRUE(cold.run_state.rebind_pending);
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&cold, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT32(11u, listed[0].serial);
+    TEST_ASSERT_EQUAL_MEMORY("valve", listed[0].code, 5u);
+}
+
+static void test_fault_ack_never_changes_run_safety_or_budget_state(void)
+{
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+
+    irr_operation_store_run_state_t before;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &before));
+    irr_operation_budget_projection_t budget_before = *store.budget;
+    uint64_t next_id = store.next_id;
+    uint32_t active = store.active_count;
+    bool latched = store.recovery_latched;
+    uint64_t guard_id = store.run_guard_id;
+    bool owned = store.run_guard_owned;
+    bool revoked = store.run_guard_revoked;
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_PC, 3u, "flow", 3000));
+    irr_operation_fault_ack_t listed[IRR_OPERATION_STORE_FAULT_ACK_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_list(&store, listed, 32u, &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_fault_ack_prune(&store, NULL, 0u));
+
+    irr_operation_store_run_state_t after;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &after));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
+    TEST_ASSERT_EQUAL_MEMORY(&budget_before, store.budget, sizeof(budget_before));
+    TEST_ASSERT_EQUAL_UINT64(next_id, store.next_id);
+    TEST_ASSERT_EQUAL_UINT32(active, store.active_count);
+    TEST_ASSERT_EQUAL_INT(latched, store.recovery_latched);
+    TEST_ASSERT_EQUAL_UINT64(guard_id, store.run_guard_id);
+    TEST_ASSERT_EQUAL_INT(owned, store.run_guard_owned);
+    TEST_ASSERT_EQUAL_INT(revoked, store.run_guard_revoked);
+}
+
+/* ---- WUI-13 per-sensor soil calibration -------------------------------- */
+
+static irr_operation_store_status_t capture_cal(irr_operation_store_t *store,
+    uint32_t sensor_serial, uint16_t dry, uint16_t wet, uint16_t gain,
+    int32_t offset, irr_time_us now, irr_operation_calibration_t *out,
+    bool *unchanged)
+{
+    return irr_operation_store_capture_soil_calibration(store, sensor_serial,
+        dry, wet, gain, offset, now, out, unchanged);
+}
+
+static void put_u16le_cal(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static uint8_t build_cal_payload(uint8_t *p, uint8_t version,
+    uint32_t sensor_serial, uint16_t dry, uint16_t wet, uint16_t gain,
+    int32_t offset, irr_time_us captured_us, uint32_t revision, uint8_t source)
+{
+    memset(p, 0, 40u);
+    p[0] = version;
+    put_u32le(p + 1, sensor_serial);
+    put_u16le_cal(p + 5, dry);
+    put_u16le_cal(p + 7, wet);
+    put_u16le_cal(p + 9, gain);
+    put_u32le(p + 11, (uint32_t)offset);
+    put_u64le(p + 15, (uint64_t)captured_us);
+    put_u32le(p + 23, revision);
+    p[27] = source;
+    return (uint8_t)IRR_OPERATION_STORE_CALIBRATION_SIZE;
+}
+
+static void test_soil_calibration_capture_persists_revisions_and_recovers(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+
+    irr_operation_calibration_t record;
+    bool unchanged = true;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 7u, 200u, 800u, 1000u, -50, 100, &record,
+                    &unchanged));
+    TEST_ASSERT_FALSE(unchanged);
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+    TEST_ASSERT_EQUAL_UINT32(7u, record.sensor_serial);
+    TEST_ASSERT_EQUAL_UINT16(200u, record.dry_permille);
+    TEST_ASSERT_EQUAL_UINT16(800u, record.wet_permille);
+    TEST_ASSERT_EQUAL_UINT16(1000u, record.gain_permille);
+    TEST_ASSERT_EQUAL_INT32(-50, record.offset_permille);
+    TEST_ASSERT_EQUAL_INT64(100, record.captured_us);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR,
+                            record.source);
+
+    uint32_t head = store.journal.head;
+    unchanged = false;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_DUPLICATE,
+        capture_cal(&store, 7u, 200u, 800u, 1000u, -50, 150, &record,
+                    &unchanged));
+    TEST_ASSERT_TRUE(unchanged);
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+    TEST_ASSERT_EQUAL_INT64(100, record.captured_us);
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 7u, 200u, 850u, 1000u, -50, 200, &record,
+                    &unchanged));
+    TEST_ASSERT_FALSE(unchanged);
+    TEST_ASSERT_EQUAL_UINT32(2u, record.revision);
+    TEST_ASSERT_EQUAL_UINT16(850u, record.wet_permille);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 3u, 100u, 900u, 2000u, 25, 300, &record,
+                    &unchanged));
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+
+    irr_operation_calibration_t listed[IRR_OPERATION_STORE_CALIBRATION_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_soil_calibration_list(&store, listed,
+            IRR_OPERATION_STORE_CALIBRATION_CAPACITY, &count));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_EQUAL_UINT32(3u, listed[0].sensor_serial);
+    TEST_ASSERT_EQUAL_UINT32(7u, listed[1].sensor_serial);
+    TEST_ASSERT_EQUAL_UINT32(2u, listed[1].revision);
+    TEST_ASSERT_EQUAL_UINT16(850u, listed[1].wet_permille);
+
+    irr_operation_calibration_t got;
+    TEST_ASSERT_TRUE(irr_operation_store_soil_calibration_get(&store, 7u, &got));
+    TEST_ASSERT_EQUAL_UINT32(2u, got.revision);
+    TEST_ASSERT_EQUAL_INT64(200, got.captured_us);
+    TEST_ASSERT_FALSE(irr_operation_store_soil_calibration_get(&store, 8u, &got));
+    TEST_ASSERT_FALSE(irr_operation_store_soil_calibration_get(&store, 0u, &got));
+
+    /* Bounded list still reports the total retained count. */
+    irr_operation_calibration_t one[1];
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_soil_calibration_list(&store, one, 1u, &count));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_EQUAL_UINT32(3u, one[0].sensor_serial);
+
+    /* A cold store rebuilds identical records and per-sensor revisions. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_soil_calibration_list(&cold, listed,
+            IRR_OPERATION_STORE_CALIBRATION_CAPACITY, &count));
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_TRUE(irr_operation_store_soil_calibration_get(&cold, 7u, &got));
+    TEST_ASSERT_EQUAL_UINT32(2u, got.revision);
+    TEST_ASSERT_EQUAL_INT64(200, got.captured_us);
+    TEST_ASSERT_EQUAL_UINT16(850u, got.wet_permille);
+}
+
+static void test_soil_calibration_table_is_bounded_and_refuses_new_sensor(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+    for (uint32_t i = 1u; i <= IRR_OPERATION_STORE_CALIBRATION_CAPACITY; ++i) {
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            capture_cal(&store, i, 100u, 900u, 1000u, 0, (irr_time_us)i,
+                        NULL, NULL));
+    }
+    uint32_t head = store.journal.head;
+    irr_operation_calibration_t record;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_FULL,
+        capture_cal(&store, IRR_OPERATION_STORE_CALIBRATION_CAPACITY + 1u,
+                    100u, 900u, 1000u, 0, 99, &record, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_TRUE(store.ready); /* capacity refusal is not a fence */
+
+    /* A retained sensor can still be updated in place while the table is full. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 1u, 100u, 950u, 1000u, 0, 100, &record, NULL));
+    TEST_ASSERT_EQUAL_UINT32(2u, record.revision);
+
+    irr_operation_calibration_t listed[IRR_OPERATION_STORE_CALIBRATION_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_soil_calibration_list(&store, listed,
+            IRR_OPERATION_STORE_CALIBRATION_CAPACITY, &count));
+    TEST_ASSERT_EQUAL_UINT32(IRR_OPERATION_STORE_CALIBRATION_CAPACITY, count);
+}
+
+static void test_soil_calibration_recovery_rejects_malformed_payloads(void)
+{
+    static const struct {
+        uint8_t version, len, source;
+        uint32_t sensor, revision;
+        uint16_t dry, wet, gain;
+        int32_t offset;
+        irr_time_us captured;
+    } cases[] = {
+        {0u, 28u, 1u, 7u, 1u, 100u, 900u, 1000u, 0, 100},
+        {2u, 28u, 1u, 7u, 1u, 100u, 900u, 1000u, 0, 100},
+        {1u, 27u, 1u, 7u, 1u, 100u, 900u, 1000u, 0, 100},
+        {1u, 29u, 1u, 7u, 1u, 100u, 900u, 1000u, 0, 100},
+        {1u, 28u, 1u, 0u, 1u, 100u, 900u, 1000u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 1001u, 2000u, 1000u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 100u, 1001u, 1000u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 500u, 500u, 1000u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 600u, 500u, 1000u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 100u, 900u, 0u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 100u, 900u, 4001u, 0, 100},
+        {1u, 28u, 1u, 7u, 1u, 100u, 900u, 1000u, -1001, 100},
+        {1u, 28u, 1u, 7u, 1u, 100u, 900u, 1000u, 1001, 100},
+        {1u, 28u, 1u, 7u, 1u, 100u, 900u, 1000u, 0, IRR_TIME_NEVER},
+        {1u, 28u, 1u, 7u, 0u, 100u, 900u, 1000u, 0, 100},
+        {1u, 28u, 1u, 7u, 2u, 100u, 900u, 1000u, 0, 100},
+        {1u, 28u, 0u, 7u, 1u, 100u, 900u, 1000u, 0, 100},
+        {1u, 28u, 2u, 7u, 1u, 100u, 900u, 1000u, 0, 100},
+    };
+    for (size_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        reset_media();
+        irr_journal_t journal;
+        irr_journal_init(&journal, &g_media, 0u, REGION);
+        TEST_ASSERT_EQUAL_UINT32(0u, irr_journal_recover(&journal));
+        TEST_ASSERT_TRUE(journal.ready);
+        uint8_t payload[40];
+        (void)build_cal_payload(payload, cases[c].version, cases[c].sensor,
+            cases[c].dry, cases[c].wet, cases[c].gain, cases[c].offset,
+            cases[c].captured, cases[c].revision, cases[c].source);
+        TEST_ASSERT_NOT_EQUAL_UINT64(0u,
+            irr_journal_append(&journal, IRR_JOURNAL_KIND_CALIBRATION, payload,
+                               cases[c].len));
+
+        irr_operation_store_t store;
+        irr_operation_store_init(&store, &g_media, 0u, REGION);
+        (void)irr_operation_store_recover(&store);
+        TEST_ASSERT_FALSE(store.ready);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, store.status);
+    }
+
+    /* Noncanonical history: revision gaps, repeats or identical re-appends. */
+    static const struct {
+        uint32_t revision;
+        uint16_t wet;
+    } sequences[] = {
+        {3u, 950u}, /* gap after revision 1 */
+        {2u, 900u}, /* identical values with a new revision */
+        {1u, 950u}, /* revision did not advance */
+    };
+    for (size_t c = 0u; c < sizeof(sequences) / sizeof(sequences[0]); ++c) {
+        reset_media();
+        irr_journal_t journal;
+        irr_journal_init(&journal, &g_media, 0u, REGION);
+        TEST_ASSERT_EQUAL_UINT32(0u, irr_journal_recover(&journal));
+        TEST_ASSERT_TRUE(journal.ready);
+        uint8_t payload[40];
+        (void)build_cal_payload(payload, 1u, 7u, 100u, 900u, 1000u, 0, 100,
+                                1u, IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR);
+        TEST_ASSERT_NOT_EQUAL_UINT64(0u,
+            irr_journal_append(&journal, IRR_JOURNAL_KIND_CALIBRATION, payload,
+                               28u));
+        (void)build_cal_payload(payload, 1u, 7u, 100u, sequences[c].wet,
+            1000u, 0, 200, sequences[c].revision,
+            IRR_OPERATION_CALIBRATION_SOURCE_OPERATOR);
+        TEST_ASSERT_NOT_EQUAL_UINT64(0u,
+            irr_journal_append(&journal, IRR_JOURNAL_KIND_CALIBRATION, payload,
+                               28u));
+
+        irr_operation_store_t store;
+        irr_operation_store_init(&store, &g_media, 0u, REGION);
+        (void)irr_operation_store_recover(&store);
+        TEST_ASSERT_FALSE(store.ready);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, store.status);
+    }
+}
+
+static void test_soil_calibration_closed_and_rebind_recovery_are_auxiliary(void)
+{
+    /* Closed state: capture appends after CLOSE and recovery retains it. */
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    irr_operation_store_close_t close = clean_close_evidence(&store, 2000);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_close_run(&store, &close));
+    TEST_ASSERT_TRUE(store.run_state.closed);
+    irr_operation_calibration_t record;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 42u, 120u, 880u, 1000u, -10, 2100, &record, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1u, record.revision);
+
+    irr_operation_store_t cold;
+    recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_TRUE(cold.run_state.closed);
+    irr_operation_calibration_t got;
+    TEST_ASSERT_TRUE(irr_operation_store_soil_calibration_get(&cold, 42u, &got));
+    TEST_ASSERT_EQUAL_UINT32(1u, got.revision);
+
+    /* Rebind-pending state: capture is auxiliary and survives recovery. */
+    irr_operation_store_t pending;
+    provision_v2_fixture(&pending);
+    uint8_t digest[32];
+    memset(digest, 0x66, sizeof(digest));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_prepare_rebind(&pending, 4u, digest));
+    TEST_ASSERT_TRUE(pending.run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&pending, 43u, 130u, 870u, 1000u, 10, 2200, &record, NULL));
+
+    recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_TRUE(cold.run_state.rebind_pending);
+    TEST_ASSERT_TRUE(irr_operation_store_soil_calibration_get(&cold, 43u, &got));
+    TEST_ASSERT_EQUAL_UINT32(1u, got.revision);
+}
+
+static void test_soil_calibration_append_refusals_and_fencing(void)
+{
+    /* Not recovered: no write and the store's own status is returned. */
+    reset_media();
+    irr_operation_store_t store;
+    irr_operation_store_init(&store, &g_media, 0u, REGION);
+    uint32_t head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_NOT_RECOVERED,
+        capture_cal(&store, 1u, 100u, 900u, 1000u, 0, 1, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    /* Identity not yet observed (white-box ready state). */
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    store.identity_required = true;
+    store.identity_seen = false;
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_IDENTITY,
+        capture_cal(&store, 1u, 100u, 900u, 1000u, 0, 1, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    store.identity_required = false;
+
+    /* Invalid numeric arguments never write. */
+    static const struct {
+        uint32_t serial;
+        uint16_t dry, wet, gain;
+        int32_t offset;
+        irr_time_us captured;
+    } invalid[] = {
+        {0u, 100u, 900u, 1000u, 0, 1},
+        {1u, 500u, 500u, 1000u, 0, 1},
+        {1u, 600u, 500u, 1000u, 0, 1},
+        {1u, 0u, 1001u, 1000u, 0, 1},
+        {1u, 100u, 901u, 0u, 0, 1},
+        {1u, 100u, 901u, 4001u, 0, 1},
+        {1u, 100u, 901u, 1000u, -1001, 1},
+        {1u, 100u, 901u, 1000u, 1001, 1},
+        {1u, 100u, 901u, 1000u, 0, IRR_TIME_NEVER},
+    };
+    head = store.journal.head;
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+            capture_cal(&store, invalid[i].serial, invalid[i].dry,
+                        invalid[i].wet, invalid[i].gain, invalid[i].offset,
+                        invalid[i].captured, NULL, NULL));
+    }
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    /* An open budget batch refuses auxiliary writes without fencing. */
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+    store.budget->batch_open = true;
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+        capture_cal(&store, 1u, 100u, 900u, 1000u, 0, 2, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_TRUE(store.ready);
+    store.budget->batch_open = false;
+
+    /* A failed durable append fences readiness through the normal path. */
+    g_media.fault.fail_sync = true;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STORAGE,
+        capture_cal(&store, 1u, 100u, 900u, 1000u, 0, 3, NULL, NULL));
+    TEST_ASSERT_FALSE(store.ready);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STORAGE, store.status);
+    irr_fault_reset(&g_media.fault);
+}
+
+static void test_soil_calibration_never_changes_run_safety_or_budget_state(void)
+{
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+
+    irr_operation_store_run_state_t before;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &before));
+    irr_operation_budget_projection_t budget_before = *store.budget;
+    uint64_t next_id = store.next_id;
+    uint32_t active = store.active_count;
+    bool latched = store.recovery_latched;
+    uint64_t guard_id = store.run_guard_id;
+    bool owned = store.run_guard_owned;
+    bool revoked = store.run_guard_revoked;
+
+    irr_operation_calibration_t record;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 5u, 110u, 890u, 1000u, -5, 3000, &record, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_DUPLICATE,
+        capture_cal(&store, 5u, 110u, 890u, 1000u, -5, 3001, &record, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        capture_cal(&store, 5u, 110u, 880u, 1000u, -5, 3002, &record, NULL));
+    irr_operation_calibration_t listed[IRR_OPERATION_STORE_CALIBRATION_CAPACITY];
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_soil_calibration_list(&store, listed,
+            IRR_OPERATION_STORE_CALIBRATION_CAPACITY, &count));
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+
+    irr_operation_store_run_state_t after;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &after));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
+    TEST_ASSERT_EQUAL_MEMORY(&budget_before, store.budget, sizeof(budget_before));
+    TEST_ASSERT_EQUAL_UINT64(next_id, store.next_id);
+    TEST_ASSERT_EQUAL_UINT32(active, store.active_count);
+    TEST_ASSERT_EQUAL_INT(latched, store.recovery_latched);
+    TEST_ASSERT_EQUAL_UINT64(guard_id, store.run_guard_id);
+    TEST_ASSERT_EQUAL_INT(owned, store.run_guard_owned);
+    TEST_ASSERT_EQUAL_INT(revoked, store.run_guard_revoked);
+}
+
+/* ---- WUI-20 canonical event stream ------------------------------------- */
+
+static irr_operation_store_status_t emit_fault_events(irr_operation_store_t *store,
+    const irr_operation_fault_key_t *observed, size_t count)
+{
+    return irr_operation_store_fault_events(store, observed, count);
+}
+
+static irr_operation_store_status_t append_event(irr_operation_store_t *store,
+    uint8_t type, uint8_t severity, uint8_t source, uint32_t serial,
+    const char *code, irr_time_us now, uint64_t *out_id)
+{
+    return irr_operation_store_event_append(store, type, severity, source,
+        serial, code, (uint8_t)strlen(code), now, out_id);
+}
+
+static irr_operation_store_status_t append_linked_event(irr_operation_store_t *store,
+    uint8_t type, uint8_t severity, uint8_t source, uint32_t serial,
+    const char *code, uint64_t link, irr_time_us now, uint64_t *out_id)
+{
+    return irr_operation_store_event_append_linked(store, type, severity, source,
+        serial, code, (uint8_t)strlen(code), link, now, out_id);
+}
+
+static size_t list_events(const irr_operation_store_t *store, bool have_cursor,
+    uint64_t cursor, size_t limit, irr_operation_store_event_t *out, size_t cap,
+    uint64_t *next, size_t *retained, bool *truncated)
+{
+    size_t count = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_event_list(store, have_cursor, cursor, limit, out, cap,
+            &count, next, retained, truncated));
+    return count;
+}
+
+static void test_event_append_recovery_and_presence(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+
+    uint32_t head = store.journal.head;
+    char long_code[34];
+    memset(long_code, 'a', 33u);
+    long_code[33] = '\0';
+    char space_code[2] = {' ', '\0'};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_WC,
+            7u, "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_PC,
+            0u, "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, 3u, 7u, "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, long_code, 1, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, space_code, 1, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, "rs485", IRR_TIME_NEVER, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, 0u, IRR_OPERATION_EVENT_SEVERITY_INFO,
+            IRR_OPERATION_FAULT_SOURCE_PC, 7u, "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED, 5u,
+            IRR_OPERATION_FAULT_SOURCE_PC, 7u, "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_EQUAL_UINT32(0u, store.event_count);
+
+    uint64_t raised_wc = 0u, raised_pc = 0u, ack_id = 0u, cleared_pc = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_WARNING, IRR_OPERATION_FAULT_SOURCE_WC,
+            0u, "rs485", 111, &raised_wc));
+    TEST_ASSERT_NOT_EQUAL_UINT64(0u, raised_wc);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_ERROR, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, "leak", 222, &raised_pc));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_WC,
+            0u, "rs485", 333, &ack_id));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_CLEARED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, "leak", 444, &cleared_pc));
+    TEST_ASSERT_EQUAL_UINT32(4u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, store.fault_presence_count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_WC,
+        store.fault_presence[0].source);
+    TEST_ASSERT_EQUAL_MEMORY("rs485", store.fault_presence[0].code, 5u);
+
+    irr_operation_store_event_t events[8];
+    uint64_t next = 0u;
+    size_t retained = 0u;
+    bool truncated = true;
+    size_t count = list_events(&store, false, 0u, 8u, events, 8u, &next,
+        &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(4u, count);
+    TEST_ASSERT_EQUAL_UINT32(4u, retained);
+    TEST_ASSERT_FALSE(truncated);
+    TEST_ASSERT_EQUAL_UINT64(0u, next);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_CLEARED, events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT64(cleared_pc, events[0].event_id);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED, events[1].event_type);
+    TEST_ASSERT_EQUAL_UINT64(ack_id, events[1].event_id);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_RAISED, events[3].event_type);
+    TEST_ASSERT_EQUAL_UINT64(raised_wc, events[3].event_id);
+    TEST_ASSERT_EQUAL_UINT64(raised_pc, events[2].event_id);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_SEVERITY_ERROR, events[2].severity);
+    TEST_ASSERT_EQUAL_UINT32(7u, events[2].serial);
+    TEST_ASSERT_EQUAL_MEMORY("leak", events[2].code, 4u);
+    TEST_ASSERT_EQUAL_INT64(222, events[2].time_us);
+
+    /* Cursor resumes strictly older than the supplied event ID. */
+    count = list_events(&store, true, events[2].event_id, 8u, events, 8u, &next,
+        &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT64(raised_wc, events[0].event_id);
+
+    /* A fresh store rebuilds the ring and presence from the journal alone. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_EQUAL_UINT32(4u, cold.event_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, cold.fault_presence_count);
+    count = list_events(&cold, false, 0u, 8u, events, 8u, &next, &retained,
+        &truncated);
+    TEST_ASSERT_EQUAL_UINT32(4u, count);
+    TEST_ASSERT_EQUAL_UINT64(cleared_pc, events[0].event_id);
+    TEST_ASSERT_EQUAL_UINT64(raised_wc, events[3].event_id);
+}
+
+static void test_fault_events_emit_only_on_transition(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    irr_operation_fault_key_t pump = fault_key(IRR_OPERATION_FAULT_SOURCE_PC, 7u, "pump");
+    irr_operation_fault_key_t wc = fault_key(IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485");
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, &pump, 1u));
+    TEST_ASSERT_EQUAL_UINT32(1u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, store.fault_presence_count);
+    uint32_t head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, &pump, 1u));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_EQUAL_UINT32(1u, store.event_count);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, NULL, 0u));
+    TEST_ASSERT_EQUAL_UINT32(2u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT32(0u, store.fault_presence_count);
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, NULL, 0u));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    irr_operation_fault_key_t both[2] = {wc, pump};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, both, 2u));
+    TEST_ASSERT_EQUAL_UINT32(4u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT32(2u, store.fault_presence_count);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, &pump, 1u));
+    TEST_ASSERT_EQUAL_UINT32(5u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, store.fault_presence_count);
+    TEST_ASSERT_EQUAL_MEMORY("pump", store.fault_presence[0].code, 4u);
+
+    irr_operation_store_event_t events[8];
+    uint64_t next = 0u;
+    size_t retained = 0u;
+    bool truncated = false;
+    size_t count = list_events(&store, false, 0u, 8u, events, 8u, &next,
+        &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(5u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_CLEARED, events[0].event_type);
+    TEST_ASSERT_EQUAL_MEMORY("rs485", events[0].code, 5u);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_RAISED, events[1].event_type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_RAISED, events[2].event_type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_CLEARED, events[3].event_type);
+}
+
+static void test_fault_events_reboot_does_not_duplicate_raised(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    irr_operation_fault_key_t pump = fault_key(IRR_OPERATION_FAULT_SOURCE_PC, 7u, "pump");
+    irr_operation_fault_key_t vc = fault_key(IRR_OPERATION_FAULT_SOURCE_VC, 9u, "valve");
+    irr_operation_fault_key_t observed[2] = {pump, vc};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        emit_fault_events(&store, observed, 2u));
+    TEST_ASSERT_EQUAL_UINT32(2u, store.event_count);
+
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_EQUAL_UINT32(2u, cold.event_count);
+    TEST_ASSERT_EQUAL_UINT32(2u, cold.fault_presence_count);
+    uint32_t head = cold.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        emit_fault_events(&cold, observed, 2u));
+    TEST_ASSERT_EQUAL_UINT32(head, cold.journal.head);
+    TEST_ASSERT_EQUAL_UINT32(2u, cold.event_count);
+}
+
+static void test_fault_ack_emits_durable_event(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "oled", 500));
+
+    irr_operation_store_event_t events[4];
+    uint64_t next = 0u;
+    size_t retained = 0u;
+    bool truncated = false;
+    size_t count = list_events(&store, false, 0u, 4u, events, 4u, &next,
+        &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED, events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, events[0].severity);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_WC, events[0].source);
+    TEST_ASSERT_EQUAL_MEMORY("oled", events[0].code, 4u);
+    TEST_ASSERT_EQUAL_INT64(500, events[0].time_us);
+
+    /* The ack and its event both survive a fresh store. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    count = list_events(&cold, false, 0u, 4u, events, 4u, &next, &retained,
+        &truncated);
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED, events[0].event_type);
+    irr_operation_fault_key_t key = fault_key(IRR_OPERATION_FAULT_SOURCE_WC, 0u, "oled");
+    irr_operation_fault_ack_t ack;
+    TEST_ASSERT_TRUE(irr_operation_store_fault_ack_get(&cold, &key, &ack));
+    TEST_ASSERT_EQUAL_INT64(500, ack.acked_us);
+}
+
+static void test_fault_ack_event_failure_fences_but_ack_survives(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_TRUE(store.ready);
+    /* ACK payload: version,source,serial,code_len,5-byte code,acked_us = 20
+     * bytes; frame = 12-byte header + payload + 3-byte CRC. Fail only the
+     * following event write so the preceding ack remains durable. */
+    const uint32_t ack_frame = IRR_JOURNAL_HEADER_SIZE + 20u + IRR_JOURNAL_CRC_SIZE;
+    g_media.fault.fail_write_off = store.journal.head + ack_frame;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STORAGE,
+        ack_fault(&store, IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485", 600));
+    TEST_ASSERT_FALSE(store.ready);
+
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    irr_operation_fault_key_t key = fault_key(IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485");
+    irr_operation_fault_ack_t ack;
+    TEST_ASSERT_TRUE(irr_operation_store_fault_ack_get(&cold, &key, &ack));
+    TEST_ASSERT_EQUAL_INT64(600, ack.acked_us);
+    TEST_ASSERT_EQUAL_UINT32(0u, cold.event_count);
+}
+
+static void test_event_ring_is_bounded_to_64_with_retention_gap(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    for (uint32_t i = 1u; i <= IRR_OPERATION_STORE_EVENT_CAPACITY + 6u; ++i) {
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+                IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_PC,
+                i, "pump", (irr_time_us)i, NULL));
+    }
+    TEST_ASSERT_EQUAL_UINT32(IRR_OPERATION_STORE_EVENT_CAPACITY, store.event_count);
+    TEST_ASSERT_EQUAL_UINT32(0u, store.fault_presence_count);
+
+    irr_operation_store_event_t events[IRR_OPERATION_STORE_EVENT_CAPACITY];
+    uint64_t next = 0u;
+    size_t retained = 0u;
+    bool truncated = false;
+    size_t count = list_events(&store, false, 0u, IRR_OPERATION_STORE_EVENT_CAPACITY,
+        events, IRR_OPERATION_STORE_EVENT_CAPACITY, &next, &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(64u, count);
+    TEST_ASSERT_EQUAL_UINT32(64u, retained);
+    TEST_ASSERT_TRUE(truncated);
+    TEST_ASSERT_EQUAL_UINT32(70u, events[0].serial);
+    TEST_ASSERT_EQUAL_UINT32(7u, events[63].serial);
+
+    /* A fresh store retains the same bounded newest window and gap flag. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    count = list_events(&cold, false, 0u, 8u, events, 8u, &next, &retained,
+        &truncated);
+    TEST_ASSERT_EQUAL_UINT32(8u, count);
+    TEST_ASSERT_EQUAL_UINT32(64u, retained);
+    TEST_ASSERT_TRUE(truncated);
+    TEST_ASSERT_EQUAL_UINT32(70u, events[0].serial);
+    TEST_ASSERT_EQUAL_UINT64(events[7].event_id, next);
+}
+
+static void test_event_recovery_rejects_malformed_payloads(void)
+{
+    static const struct {
+        uint8_t version, type, severity, source, code_len, first_code;
+        uint32_t serial;
+        int64_t time_override;
+        int len_delta;
+    } cases[] = {
+        {2u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 'r', 0u, 0, 0},
+        {1u, 0u, 1u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 'r', 0u, 0, 0},
+        {1u, 4u, 1u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 'r', 0u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 5u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 'r', 0u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, 3u, 5u, 'r', 0u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_WC, 5u, 'r', 7u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 'r', 0u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 0u, 0u, 7u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 33u, 'r', 7u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 0x20u, 7u, 0, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 'r', 7u, IRR_TIME_NEVER, 0},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 'r', 7u, 0, 1},
+        {1u, IRR_OPERATION_EVENT_FAULT_RAISED, 1u, IRR_OPERATION_FAULT_SOURCE_PC, 5u, 'r', 7u, 0, -1},
+    };
+    for (size_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        reset_media();
+        irr_journal_t journal;
+        irr_journal_init(&journal, &g_media, 0u, REGION);
+        TEST_ASSERT_EQUAL_UINT32(0u, irr_journal_recover(&journal));
+        TEST_ASSERT_TRUE(journal.ready);
+
+        uint8_t payload[64];
+        memset(payload, 0, sizeof(payload));
+        payload[0] = cases[c].version;
+        payload[1] = cases[c].type;
+        payload[2] = cases[c].severity;
+        payload[3] = cases[c].source;
+        put_u32le(payload + 4, cases[c].serial);
+        payload[8] = cases[c].code_len;
+        for (uint8_t i = 0u; i < cases[c].code_len &&
+             (size_t)(9u + i) < sizeof(payload); ++i)
+            payload[9u + i] = i == 0u ? cases[c].first_code : (uint8_t)'a';
+        irr_time_us t = cases[c].time_override != 0
+            ? (irr_time_us)cases[c].time_override : 123;
+        size_t len = 9u + cases[c].code_len + 8u;
+        if (len > sizeof(payload)) len = sizeof(payload);
+        put_u64le(payload + 9u + cases[c].code_len, (uint64_t)t);
+        int adjusted = (int)len + cases[c].len_delta;
+        if (adjusted < 0) adjusted = 0;
+        TEST_ASSERT_NOT_EQUAL_UINT64(0u,
+            irr_journal_append(&journal, IRR_JOURNAL_KIND_CANONICAL_EVENT,
+                               payload, (uint8_t)adjusted));
+
+        irr_operation_store_t store;
+        irr_operation_store_init(&store, &g_media, 0u, REGION);
+        (void)irr_operation_store_recover(&store);
+        TEST_ASSERT_FALSE(store.ready);
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, store.status);
+    }
+}
+
+static void test_event_append_refusals_and_auxiliary_states(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    irr_operation_store_init(&store, &g_media, 0u, REGION);
+    uint32_t head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_NOT_RECOVERED,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_WC, 0u,
+            "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    store.identity_required = true;
+    store.identity_seen = false;
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_IDENTITY,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_WC, 0u,
+            "rs485", 1, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+    store.budget->batch_open = true;
+    head = store.journal.head;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_PC, 7u,
+            "pump", 2, NULL));
+    TEST_ASSERT_EQUAL_UINT32(head, store.journal.head);
+    TEST_ASSERT_TRUE(store.ready);
+    store.budget->batch_open = false;
+
+    /* Closed state accepts the auxiliary event and recovery retains it. */
+    irr_operation_store_close_t close = clean_close_evidence(&store, 2000);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_close_run(&store, &close));
+    TEST_ASSERT_TRUE(store.run_state.closed);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_WC, 0u,
+            "oled", 2100, NULL));
+
+    irr_operation_store_t cold;
+    recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_TRUE(cold.run_state.closed);
+    TEST_ASSERT_EQUAL_UINT32(1u, cold.event_count);
+}
+
+static void test_event_rebind_pending_is_auxiliary(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+    uint8_t digest[32];
+    memset(digest, 0x55, sizeof(digest));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_prepare_rebind(&store, 4u, digest));
+    TEST_ASSERT_TRUE(store.run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_event(&store, IRR_OPERATION_EVENT_FAULT_ACKNOWLEDGED,
+            IRR_OPERATION_EVENT_SEVERITY_INFO, IRR_OPERATION_FAULT_SOURCE_VC, 11u,
+            "valve", 2200, NULL));
+
+    irr_operation_store_t cold;
+    recover_budget_fixture(&cold, &g_budget_reopen_workspace);
+    TEST_ASSERT_TRUE(cold.ready);
+    TEST_ASSERT_TRUE(cold.run_state.rebind_pending);
+    TEST_ASSERT_EQUAL_UINT32(1u, cold.event_count);
+}
+
+static void test_fault_event_emission_never_changes_run_or_safety_state(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+
+    irr_operation_store_run_state_t before;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &before));
+    irr_operation_budget_projection_t budget_before = *store.budget;
+    uint64_t next_id = store.next_id;
+    uint32_t active = store.active_count;
+    bool latched = store.recovery_latched;
+    uint64_t guard_id = store.run_guard_id;
+    bool owned = store.run_guard_owned;
+    bool revoked = store.run_guard_revoked;
+
+    irr_operation_fault_key_t pump = fault_key(IRR_OPERATION_FAULT_SOURCE_PC, 3u, "pump");
+    irr_operation_fault_key_t wc = fault_key(IRR_OPERATION_FAULT_SOURCE_WC, 0u, "rs485");
+    irr_operation_fault_key_t observed[2] = {pump, wc};
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, observed, 2u));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK, emit_fault_events(&store, &pump, 1u));
+
+    irr_operation_store_run_state_t after;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &after));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
+    TEST_ASSERT_EQUAL_MEMORY(&budget_before, store.budget, sizeof(budget_before));
+    TEST_ASSERT_EQUAL_UINT64(next_id, store.next_id);
+    TEST_ASSERT_EQUAL_UINT32(active, store.active_count);
+    TEST_ASSERT_EQUAL_INT(latched, store.recovery_latched);
+    TEST_ASSERT_EQUAL_UINT64(guard_id, store.run_guard_id);
+    TEST_ASSERT_EQUAL_INT(owned, store.run_guard_owned);
+    TEST_ASSERT_EQUAL_INT(revoked, store.run_guard_revoked);
+    TEST_ASSERT_FALSE(irr_operation_store_recovery_required(&store));
+}
+
+static void test_event_v3_volume_codec_and_v1_v2_recovery_compatibility(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_linked_event(&store, IRR_OPERATION_EVENT_OPERATION_ADMITTED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_OWNER,
+            0u, "accepted", 42u, 123, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1u, store.event_count);
+
+    irr_operation_store_event_t events[4];
+    uint64_t next = 0u;
+    size_t retained = 0u;
+    bool truncated = false;
+    size_t count = list_events(&store, false, 0u, 4u, events, 4u, &next,
+        &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_ADMITTED, events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_OWNER, events[0].source);
+    TEST_ASSERT_EQUAL_UINT32(0u, events[0].serial);
+    TEST_ASSERT_EQUAL_UINT64(42u, events[0].link);
+    TEST_ASSERT_EQUAL_INT64(123, events[0].time_us);
+    TEST_ASSERT_FALSE(events[0].volume_known);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN,
+                             events[0].volume_ul);
+    TEST_ASSERT_EQUAL_MEMORY("accepted", events[0].code, 8u);
+
+    /* Encoder writes v3 with link then volume after the time field. */
+    uint8_t payload[IRR_JOURNAL_MAX_PAYLOAD], kind, len;
+    TEST_ASSERT_EQUAL_UINT32(9u + 8u + 8u + 8u + 8u + IRR_JOURNAL_HEADER_SIZE +
+                                 IRR_JOURNAL_CRC_SIZE,
+        irr_journal_decode(g_backing, sizeof(g_backing), NULL, &kind, payload, &len));
+    TEST_ASSERT_EQUAL_UINT8(IRR_JOURNAL_KIND_CANONICAL_EVENT, kind);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_STORE_EVENT_VERSION, payload[0]);
+    TEST_ASSERT_EQUAL_UINT8(3u, payload[0]);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_ADMITTED, payload[1]);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_OWNER, payload[3]);
+    TEST_ASSERT_EQUAL_UINT32(0u, get_u32le(payload + 4));
+    TEST_ASSERT_EQUAL_UINT8(8u, payload[8]);
+    TEST_ASSERT_EQUAL_UINT64(42u, get_u64le(payload + 9u + 8u + 8u));
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN,
+        get_u64le(payload + 9u + 8u + 8u + 8u));
+
+    /* Owner events require a nonzero link and owner/zero serial shape. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_linked_event(&store, IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_OWNER,
+            0u, "import", 0u, 124, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_linked_event(&store, IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, "import", 9u, 124, NULL));
+    /* Fault events stay link-free even through the linked entry point. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        append_linked_event(&store, IRR_OPERATION_EVENT_FAULT_RAISED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_PC,
+            7u, "pump", 9u, 124, NULL));
+    /* Non-terminal events cannot carry a known volume. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        irr_operation_store_event_append_volume(&store,
+            IRR_OPERATION_EVENT_OPERATION_ADMITTED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_OWNER,
+            0u, "accepted", 8u, 43u, 0u, 125, NULL));
+
+    /* Cold recovery rebuilds the v3 link and unknown volume from the journal. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    count = list_events(&cold, false, 0u, 4u, events, 4u, &next, &retained,
+        &truncated);
+    TEST_ASSERT_EQUAL_UINT32(1u, count);
+    TEST_ASSERT_EQUAL_UINT64(42u, events[0].link);
+    TEST_ASSERT_FALSE(events[0].volume_known);
+
+    /* Historical v1 payloads decode with an implicit zero link. */
+    reset_media();
+    irr_journal_t journal;
+    irr_journal_init(&journal, &g_media, 0u, REGION);
+    TEST_ASSERT_EQUAL_UINT32(0u, irr_journal_recover(&journal));
+    uint8_t v1[64];
+    memset(v1, 0, sizeof(v1));
+    v1[0] = 1u;
+    v1[1] = IRR_OPERATION_EVENT_FAULT_RAISED;
+    v1[2] = IRR_OPERATION_EVENT_SEVERITY_INFO;
+    v1[3] = IRR_OPERATION_FAULT_SOURCE_WC;
+    put_u32le(v1 + 4, 0u);
+    v1[8] = 5u;
+    memcpy(v1 + 9u, "rs485", 5u);
+    put_u64le(v1 + 9u + 5u, 555u);
+    TEST_ASSERT_NOT_EQUAL_UINT64(0u, irr_journal_append(&journal,
+        IRR_JOURNAL_KIND_CANONICAL_EVENT, v1, 9u + 5u + 8u));
+    /* Historical v2 payloads keep their link but have no volume. */
+    uint8_t v2[64];
+    memset(v2, 0, sizeof(v2));
+    v2[0] = 2u;
+    v2[1] = IRR_OPERATION_EVENT_OPERATION_TERMINAL;
+    v2[2] = IRR_OPERATION_EVENT_SEVERITY_UNKNOWN;
+    v2[3] = IRR_OPERATION_FAULT_SOURCE_OWNER;
+    put_u32le(v2 + 4, 0u);
+    v2[8] = 9u;
+    memcpy(v2 + 9u, "completed", 9u);
+    put_u64le(v2 + 9u + 9u, 777u);
+    put_u64le(v2 + 9u + 9u + 8u, 88u);
+    TEST_ASSERT_NOT_EQUAL_UINT64(0u, irr_journal_append(&journal,
+        IRR_JOURNAL_KIND_CANONICAL_EVENT, v2, 9u + 9u + 8u + 8u));
+    irr_operation_store_t legacy;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&legacy));
+    TEST_ASSERT_TRUE(legacy.ready);
+    count = list_events(&legacy, false, 0u, 4u, events, 4u, &next, &retained,
+        &truncated);
+    TEST_ASSERT_EQUAL_UINT32(2u, count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_TERMINAL,
+                            events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT64(88u, events[0].link);
+    TEST_ASSERT_FALSE(events[0].volume_known);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_FAULT_RAISED, events[1].event_type);
+    TEST_ASSERT_EQUAL_UINT64(0u, events[1].link);
+    TEST_ASSERT_FALSE(events[1].volume_known);
+}
+
+static void test_operation_lifecycle_events_emitted_on_durable_success(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    irr_operation_admission_t request = make_request();
+    irr_operation_id_t id = IRR_OPERATION_ID_NONE;
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &request, 1000, &id, NULL));
+    TEST_ASSERT_EQUAL_UINT64(1u, id);
+    TEST_ASSERT_EQUAL_UINT32(1u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_ADMITTED,
+        store.events[0].event_type);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_SEVERITY_UNKNOWN,
+        store.events[0].severity);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_OWNER, store.events[0].source);
+    TEST_ASSERT_EQUAL_UINT32(0u, store.events[0].serial);
+    TEST_ASSERT_EQUAL_UINT64(id, store.events[0].link);
+    TEST_ASSERT_EQUAL_INT64(1000, store.events[0].time_us);
+    TEST_ASSERT_EQUAL_MEMORY("accepted", store.events[0].code, 8u);
+    TEST_ASSERT_FALSE(store.events[0].volume_known);
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_dispatch_intent(&store, id, IRR_OP_PHASE_OPENING,
+                                            2000, NULL));
+    TEST_ASSERT_EQUAL_UINT32(2u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_STARTED,
+        store.events[1].event_type);
+    TEST_ASSERT_EQUAL_UINT64(id, store.events[1].link);
+    TEST_ASSERT_EQUAL_MEMORY("started", store.events[1].code, 7u);
+    TEST_ASSERT_FALSE(store.events[1].volume_known);
+
+    /* Idempotent dispatch intent is not a second durable transition. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_dispatch_intent(&store, id, IRR_OP_PHASE_OPENING,
+                                            2000, NULL));
+    TEST_ASSERT_EQUAL_UINT32(2u, store.event_count);
+
+    irr_operation_result_t result = make_result(id, IRR_OP_OUTCOME_SUCCESS, 3000);
+    result.common_meter_ul = 5000u;
+    result.estimated_destination_ul = 4900u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_finish(&store, &result, NULL));
+    TEST_ASSERT_EQUAL_UINT32(3u, store.event_count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_TERMINAL,
+        store.events[2].event_type);
+    TEST_ASSERT_EQUAL_UINT64(id, store.events[2].link);
+    TEST_ASSERT_EQUAL_INT64(3000, store.events[2].time_us);
+    TEST_ASSERT_EQUAL_MEMORY("completed", store.events[2].code, 9u);
+    /* make_result never claims a qualified meter, so the volume is explicit. */
+    TEST_ASSERT_FALSE(store.events[2].volume_known);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN,
+                             store.events[2].volume_ul);
+
+    /* Duplicate terminal is refused and emits nothing. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_STATE,
+        irr_operation_store_finish(&store, &result, NULL));
+    TEST_ASSERT_EQUAL_UINT32(3u, store.event_count);
+
+    /* A refused (never durable) admission emits nothing. */
+    irr_operation_admission_t invalid = make_request();
+    invalid.binding.pc_serial = 0u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_ARGUMENT,
+        irr_operation_store_admit(&store, &invalid, 4000, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT32(3u, store.event_count);
+
+    /* A keyed duplicate returns the original without a second event. */
+    irr_operation_admission_t keyed = keyed_request(9u);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &keyed, 4000, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT32(4u, store.event_count);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_DUPLICATE,
+        irr_operation_store_admit(&store, &keyed, 4000, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT32(4u, store.event_count);
+
+    /* Cancellation with a rejection reason uses the exact rejected token. */
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &request, 5000, &id, NULL));
+    TEST_ASSERT_EQUAL_UINT64(3u, id);
+    irr_operation_result_t cancelled = make_result(id, IRR_OP_OUTCOME_CANCELLED, 6000);
+    cancelled.rejection = IRR_OP_REJECT_WINDOW;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_finish(&store, &cancelled, NULL));
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_TERMINAL,
+        store.events[5].event_type);
+    TEST_ASSERT_EQUAL_UINT64(id, store.events[5].link);
+    TEST_ASSERT_EQUAL_MEMORY("rejected", store.events[5].code, 8u);
+
+    /* Fresh recovery retains the same owner events and links. */
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(1u, reopen_store(&cold));
+    TEST_ASSERT_EQUAL_UINT32(6u, cold.event_count);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_TERMINAL,
+        cold.events[5].event_type);
+    TEST_ASSERT_EQUAL_UINT64(3u, cold.events[5].link);
+    TEST_ASSERT_EQUAL_UINT64(1u, cold.events[0].link);
+}
+
+static void test_terminal_event_volume_known_zero_and_unknown(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    irr_operation_admission_t request = make_request();
+
+    const irr_operation_id_t known_id = 1u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &request, 1000, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_dispatch_intent(&store, known_id, IRR_OP_PHASE_OPENING,
+                                            2000, NULL));
+    irr_operation_result_t known = make_result(known_id, IRR_OP_OUTCOME_SUCCESS, 3000);
+    known.common_meter_ul = 1234u;
+    known.estimated_destination_ul = 9999u;
+    known.meter_qualified = true;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_finish(&store, &known, NULL));
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_EVENT_OPERATION_TERMINAL,
+        store.events[store.event_count - 1u].event_type);
+    TEST_ASSERT_TRUE(store.events[store.event_count - 1u].volume_known);
+    TEST_ASSERT_EQUAL_UINT64(1234u, store.events[store.event_count - 1u].volume_ul);
+
+    const irr_operation_id_t zero_id = 2u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &request, 4000, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_dispatch_intent(&store, zero_id, IRR_OP_PHASE_OPENING,
+                                            5000, NULL));
+    irr_operation_result_t zero = make_result(zero_id, IRR_OP_OUTCOME_SUCCESS, 6000);
+    zero.common_meter_ul = 0u;
+    zero.meter_qualified = true;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_finish(&store, &zero, NULL));
+    TEST_ASSERT_TRUE(store.events[store.event_count - 1u].volume_known);
+    TEST_ASSERT_EQUAL_UINT64(0u, store.events[store.event_count - 1u].volume_ul);
+
+    const irr_operation_id_t unknown_id = 3u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &request, 7000, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_dispatch_intent(&store, unknown_id, IRR_OP_PHASE_OPENING,
+                                            8000, NULL));
+    irr_operation_result_t unknown = make_result(unknown_id, IRR_OP_OUTCOME_SUCCESS, 9000);
+    unknown.common_meter_ul = 4321u;
+    unknown.estimated_destination_ul = 777u;
+    unknown.meter_qualified = false;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_finish(&store, &unknown, NULL));
+    TEST_ASSERT_FALSE(store.events[store.event_count - 1u].volume_known);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_STORE_EVENT_VOLUME_UNKNOWN,
+        store.events[store.event_count - 1u].volume_ul);
+
+    const irr_operation_id_t sentinel_id = 4u;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_admit(&store, &request, 10000, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_dispatch_intent(&store, sentinel_id, IRR_OP_PHASE_OPENING,
+                                            11000, NULL));
+    irr_operation_result_t sentinel = make_result(sentinel_id, IRR_OP_OUTCOME_UNCERTAIN,
+                                                  12000);
+    sentinel.common_meter_ul = IRR_OPERATION_VOLUME_UNKNOWN;
+    sentinel.meter_qualified = true;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        irr_operation_store_finish(&store, &sentinel, NULL));
+    TEST_ASSERT_FALSE(store.events[store.event_count - 1u].volume_known);
+
+    /* Admission/start events and the recovered terminal volumes stay explicit. */
+    TEST_ASSERT_FALSE(store.events[0].volume_known);
+    TEST_ASSERT_FALSE(store.events[1].volume_known);
+    irr_operation_store_t cold;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    size_t terminal_count = 0u;
+    uint64_t known_volume = 0u, zero_volume = 1u, unknown_terminals = 0u;
+    for (uint32_t i = 0u; i < cold.event_count; ++i) {
+        if (cold.events[i].event_type != IRR_OPERATION_EVENT_OPERATION_TERMINAL)
+            continue;
+        terminal_count++;
+        if (!cold.events[i].volume_known) unknown_terminals++;
+        else if (cold.events[i].volume_ul == 1234u) known_volume = 1234u;
+        else if (cold.events[i].volume_ul == 0u) zero_volume = 0u;
+    }
+    TEST_ASSERT_EQUAL_UINT32(4u, terminal_count);
+    TEST_ASSERT_EQUAL_UINT64(1234u, known_volume);
+    TEST_ASSERT_EQUAL_UINT64(0u, zero_volume);
+    TEST_ASSERT_EQUAL_UINT32(2u, unknown_terminals);
+}
+
+static void test_event_v3_malformed_nonterminal_volume_is_corruption(void)
+{
+    reset_media();
+    irr_journal_t journal;
+    irr_journal_init(&journal, &g_media, 0u, REGION);
+    TEST_ASSERT_EQUAL_UINT32(0u, irr_journal_recover(&journal));
+    uint8_t payload[64];
+    memset(payload, 0, sizeof(payload));
+    payload[0] = 3u;
+    payload[1] = IRR_OPERATION_EVENT_OPERATION_ADMITTED;
+    payload[2] = IRR_OPERATION_EVENT_SEVERITY_UNKNOWN;
+    payload[3] = IRR_OPERATION_FAULT_SOURCE_OWNER;
+    payload[8] = 8u;
+    memcpy(payload + 9u, "accepted", 8u);
+    put_u64le(payload + 9u + 8u, 500u);
+    put_u64le(payload + 9u + 8u + 8u, 1u);
+    put_u64le(payload + 9u + 8u + 8u + 8u, 0u);
+    TEST_ASSERT_NOT_EQUAL_UINT64(0u, irr_journal_append(&journal,
+        IRR_JOURNAL_KIND_CANONICAL_EVENT, payload, 9u + 8u + 8u + 8u + 8u));
+
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    TEST_ASSERT_FALSE(store.ready);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_CORRUPT, store.status);
+    TEST_ASSERT_EQUAL_UINT32(0u, store.event_count);
+}
+
+static void test_operation_event_append_failure_fences_without_rollback(void)
+{
+    uint8_t backing[120]; /* ADMIT fits; its audit event does not. */
+    memset(backing, 0xFF, sizeof(backing));
+    irr_media_t media;
+    irr_media_init(&media, IRR_MEDIA_FRAM, backing, sizeof(backing), 1u);
+    irr_operation_store_t store;
+    irr_operation_store_init(&store, &media, 0u, (uint32_t)sizeof(backing));
+    TEST_ASSERT_EQUAL_UINT32(0u, irr_operation_store_recover(&store));
+    TEST_ASSERT_TRUE(store.ready);
+
+    irr_operation_admission_t request = make_request();
+    irr_operation_id_t id = IRR_OPERATION_ID_NONE;
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_FULL,
+        irr_operation_store_admit(&store, &request, 1000, &id, NULL));
+    TEST_ASSERT_FALSE(store.ready);
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_ERR_FULL, store.status);
+    /* The durable ADMIT is not rolled back and its ID is not reused. */
+    TEST_ASSERT_EQUAL_UINT32(1u, store.active_count);
+    TEST_ASSERT_EQUAL_UINT64(2u, store.next_id);
+    TEST_ASSERT_EQUAL_UINT64(IRR_OPERATION_ID_NONE, id);
+    TEST_ASSERT_EQUAL_UINT32(0u, store.event_count);
+
+    irr_operation_store_t cold;
+    irr_operation_store_init(&cold, &media, 0u, (uint32_t)sizeof(backing));
+    TEST_ASSERT_EQUAL_UINT32(1u, irr_operation_store_recover(&cold));
+    TEST_ASSERT_TRUE(cold.ready);
+    irr_operation_store_entry_t entry;
+    TEST_ASSERT_TRUE(irr_operation_store_get(&cold, 1u, &entry));
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_RECOVERY_CANCELLED_BEFORE_DISPATCH,
+        entry.recovery);
+}
+
+static void test_owner_event_ring_ages_and_truncates_with_links(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    TEST_ASSERT_EQUAL_UINT32(0u, reopen_store(&store));
+    for (uint64_t revision = 1u; revision <= IRR_OPERATION_STORE_EVENT_CAPACITY + 6u;
+         ++revision) {
+        TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+            append_linked_event(&store, IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+                IRR_OPERATION_EVENT_SEVERITY_UNKNOWN,
+                IRR_OPERATION_FAULT_SOURCE_OWNER, 0u, "import", revision,
+                (irr_time_us)revision, NULL));
+    }
+    TEST_ASSERT_EQUAL_UINT32(IRR_OPERATION_STORE_EVENT_CAPACITY, store.event_count);
+    TEST_ASSERT_TRUE(store.event_truncated);
+
+    irr_operation_store_event_t events[IRR_OPERATION_STORE_EVENT_CAPACITY];
+    uint64_t next = 0u;
+    size_t retained = 0u;
+    bool truncated = false;
+    size_t count = list_events(&store, false, 0u, IRR_OPERATION_STORE_EVENT_CAPACITY,
+        events, IRR_OPERATION_STORE_EVENT_CAPACITY, &next, &retained, &truncated);
+    TEST_ASSERT_EQUAL_UINT32(64u, count);
+    TEST_ASSERT_EQUAL_UINT32(64u, retained);
+    TEST_ASSERT_TRUE(truncated);
+    TEST_ASSERT_EQUAL_UINT64(70u, events[0].link);
+    TEST_ASSERT_EQUAL_UINT64(7u, events[63].link);
+    TEST_ASSERT_EQUAL_UINT8(IRR_OPERATION_FAULT_SOURCE_OWNER, events[0].source);
+}
+
+static void test_linked_owner_event_never_changes_run_or_budget_state(void)
+{
+    reset_media();
+    irr_operation_store_t store;
+    provision_v2_fixture(&store);
+    TEST_ASSERT_TRUE(store.ready);
+
+    irr_operation_store_run_state_t before;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &before));
+    irr_operation_budget_projection_t budget_before = *store.budget;
+    uint64_t next_id = store.next_id;
+    uint32_t active = store.active_count;
+    bool latched = store.recovery_latched;
+    uint64_t guard_id = store.run_guard_id;
+    bool owned = store.run_guard_owned;
+    bool revoked = store.run_guard_revoked;
+
+    TEST_ASSERT_EQUAL_INT(IRR_OPERATION_STORE_OK,
+        append_linked_event(&store, IRR_OPERATION_EVENT_CONFIG_COMMITTED,
+            IRR_OPERATION_EVENT_SEVERITY_UNKNOWN, IRR_OPERATION_FAULT_SOURCE_OWNER,
+            0u, "import", 9u, 3000, NULL));
+
+    irr_operation_store_run_state_t after;
+    TEST_ASSERT_TRUE(irr_operation_store_run_state(&store, &after));
+    TEST_ASSERT_EQUAL_MEMORY(&before, &after, sizeof(before));
+    TEST_ASSERT_EQUAL_MEMORY(&budget_before, store.budget, sizeof(budget_before));
+    TEST_ASSERT_EQUAL_UINT64(next_id, store.next_id);
+    TEST_ASSERT_EQUAL_UINT32(active, store.active_count);
+    TEST_ASSERT_EQUAL_INT(latched, store.recovery_latched);
+    TEST_ASSERT_EQUAL_UINT64(guard_id, store.run_guard_id);
+    TEST_ASSERT_EQUAL_INT(owned, store.run_guard_owned);
+    TEST_ASSERT_EQUAL_INT(revoked, store.run_guard_revoked);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_bootstrap_policy_v1_v2_v3_append_and_replay);
+    RUN_TEST(test_bootstrap_policy_v3_malformed_framing_and_state_fail_closed);
     RUN_TEST(test_bootstrap_policy_only_known_pristine_prefixes_and_every_write_cut);
     RUN_TEST(test_config_rebind_exact_old_new_selection_and_every_write_cut);
     RUN_TEST(test_idle_recover_is_distinct_durable_idempotent_and_never_owns);
@@ -3593,5 +5339,35 @@ int main(void)
     RUN_TEST(test_guard_record_order_identity_and_time_are_validated);
     RUN_TEST(test_guard_write_failure_never_publishes_owner_claim);
     RUN_TEST(test_public_recovery_preserves_preclaim_abort_latch);
+    RUN_TEST(test_fault_ack_persists_replaces_and_recovers);
+    RUN_TEST(test_fault_ack_prune_clears_only_unobserved_keys);
+    RUN_TEST(test_fault_ack_table_is_bounded_to_32);
+    RUN_TEST(test_fault_ack_recovery_rejects_malformed_payloads);
+    RUN_TEST(test_fault_ack_append_refusals_preserve_state);
+    RUN_TEST(test_fault_ack_closed_and_rebind_recovery_are_auxiliary);
+    RUN_TEST(test_fault_ack_never_changes_run_safety_or_budget_state);
+    RUN_TEST(test_soil_calibration_capture_persists_revisions_and_recovers);
+    RUN_TEST(test_soil_calibration_table_is_bounded_and_refuses_new_sensor);
+    RUN_TEST(test_soil_calibration_recovery_rejects_malformed_payloads);
+    RUN_TEST(test_soil_calibration_closed_and_rebind_recovery_are_auxiliary);
+    RUN_TEST(test_soil_calibration_append_refusals_and_fencing);
+    RUN_TEST(test_soil_calibration_never_changes_run_safety_or_budget_state);
+    RUN_TEST(test_event_append_recovery_and_presence);
+    RUN_TEST(test_fault_events_emit_only_on_transition);
+    RUN_TEST(test_fault_events_reboot_does_not_duplicate_raised);
+    RUN_TEST(test_fault_ack_emits_durable_event);
+    RUN_TEST(test_fault_ack_event_failure_fences_but_ack_survives);
+    RUN_TEST(test_event_ring_is_bounded_to_64_with_retention_gap);
+    RUN_TEST(test_event_recovery_rejects_malformed_payloads);
+    RUN_TEST(test_event_append_refusals_and_auxiliary_states);
+    RUN_TEST(test_event_rebind_pending_is_auxiliary);
+    RUN_TEST(test_fault_event_emission_never_changes_run_or_safety_state);
+    RUN_TEST(test_event_v3_volume_codec_and_v1_v2_recovery_compatibility);
+    RUN_TEST(test_operation_lifecycle_events_emitted_on_durable_success);
+    RUN_TEST(test_terminal_event_volume_known_zero_and_unknown);
+    RUN_TEST(test_event_v3_malformed_nonterminal_volume_is_corruption);
+    RUN_TEST(test_operation_event_append_failure_fences_without_rollback);
+    RUN_TEST(test_owner_event_ring_ages_and_truncates_with_links);
+    RUN_TEST(test_linked_owner_event_never_changes_run_or_budget_state);
     return UNITY_END();
 }

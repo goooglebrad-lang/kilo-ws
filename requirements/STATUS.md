@@ -25,14 +25,21 @@ Follow the plan's dependency graph rather than treating P1 as permission to run
 blocked mutations or hardware operations. The 2026-12-05 nine-section audit is
 historical context; the current target is Home01 plus Control02, Status03, Cfg04,
 Logs05, History06 and Debug07, with global STOP/ABORT_ALL as the only web stop.
-This update is **planning only**. All new work packages remain planned; no
-implementation, acceptance run or requirement completion is claimed.
-The plan contains **31 P1 work packages (WUI-01 through WUI-31)**, a per-package
-dependency/exit contract, verified code and regression-suite map, all 41 UI-F/UI-T
-requirement owners, all 24 acceptance-case owners and implementation-time commands.
-Its [task register](../plans/ui-priority-plan.md#p1-task-register) is the current
-execution order; legacy GP links in the generated inventory remain traceability,
-not competing execution instructions. Task state is Planned throughout.
+Execution has begun with the partial baseline recorded in the UI plan. No package
+acceptance or requirement completion is claimed; partial delivery is explicitly
+partial. The plan contains **31 P1 work packages (WUI-01 through WUI-31)**, a
+per-package dependency/exit contract, verified code and regression-suite map, all
+41 UI-F/UI-T requirement owners, all 24 acceptance-case owners and
+implementation-time commands. Its [task register](../plans/ui-priority-plan.md#p1-task-register)
+is the current execution order; legacy GP links in the generated inventory remain
+traceability, not competing execution instructions.
+
+The [task register](../plans/ui-priority-plan.md#p1-task-register) is the source
+for current package states. Previously recorded host and browser results are
+historical, scoped evidence, not proof of package acceptance or physical safety.
+The current working tree includes unfinished changes; recent source review found
+additional host-verifiable OFF, scheduler, and evidence-presentation defects. The
+physical and approval gates remain open independently of those software defects.
 The completed batch entries that follow are historical records; their references
 to "next" tasks or pauses describe their original execution, not current priority.
 The 2026-12-05 initial safety and evidence slices are recorded in the UI plan;

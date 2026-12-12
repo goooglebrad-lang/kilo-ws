@@ -7,34 +7,73 @@ function syncControls(topo) {
   }
 }
 
-async function refresh() {
-  try {
-    const topo = await getJson("/topology");
-    store.topology = topo;
-    setStatus("connected");
-    syncControls(topo);
-    renderTree(topo);
-    renderProperties();
-  } catch (e) {
-    setStatus("unreachable: " + e.message);
-  }
+function refresh() {
+  return poll(true);
 }
 
-async function poll() {
-  try {
-    const topo = await getJson("/topology");
-    store.topology = topo;
-    setStatus("connected");
-    syncControls(topo);
-    renderTree(topo);
-    const active = document.activeElement;
-    const editing = active && document.getElementById("properties").contains(active);
-    if (!editing) {
-      renderProperties();
-    }
-  } catch (e) {
-    setStatus("unreachable: " + e.message);
+let topologyRead = null;
+
+function poll(forceProperties = false) {
+  if (store.fixtureBusy) return;
+  if (store.fixtureReady && !fixtureWritable()) {
+    const staleReason = fixtureGateReason();
+    invalidateFixture(staleReason);
+    setStatus("Simulator topology stale; fixture actions disabled (" + staleReason + ")");
   }
+  if (topologyRead) {
+    topologyRead.forceProperties ||= forceProperties;
+    return topologyRead.promise;
+  }
+  const epoch = store.fixtureEpoch;
+  const applySeq = store.topologyApplySeq;
+  const read = { forceProperties, promise: null };
+  topologyRead = read;
+  read.promise = (async () => {
+    try {
+      const topo = await getJson("/topology");
+      if (epoch !== store.fixtureEpoch || store.fixtureBusy) return;
+      const revision = topologyRevision(topo);
+      if (revision === null) {
+        invalidateFixture("simulator topology revision missing or malformed; resnapshot required");
+        setStatus("Simulator topology revision invalid; fixture actions disabled until readback");
+        return;
+      }
+      if (lateTopologyRead(applySeq, revision)) {
+        return;
+      }
+      if (!topo || !topo.wc || !topo.wc.datetime || !topo.wc.schedule || !topo.wc.faults ||
+          !Array.isArray(topo.pcs) || typeof topo.physical_sim !== "boolean" ||
+          !topo.pcs.every(pc => pc && pc.faults && Array.isArray(pc.lines) &&
+            pc.lines.every(line => line && Array.isArray(line.vcs) &&
+              line.vcs.every(vc => vc && vc.faults)))) {
+        throw new Error("Invalid simulator topology");
+      }
+      const recovering = !store.fixtureReady;
+      store.topology = topo;
+      store.topologyRevision = revision;
+      ++store.topologyApplySeq;
+      store.fixtureReady = true;
+      store.fixtureReadAt = performance.now();
+      store.fixtureBlockReason = "";
+      syncControls(topo);
+      renderTree(topo);
+      const active = document.activeElement;
+      const editing = active && document.getElementById("properties").contains(active);
+      if (read.forceProperties || recovering || !editing) {
+        renderProperties();
+      }
+      syncFixtureControls();
+      store.fixtureNotice = store.fixtureNotice.replace("topology readback required", "topology read back");
+      setStatus("Simulator connected; fixture inputs only (not product authority)");
+    } catch (e) {
+      if (epoch !== store.fixtureEpoch) return;
+      invalidateFixture("simulator unreachable (" + e.message + "); resnapshot required");
+      setStatus("Simulator unreachable; fixture actions disabled: " + e.message);
+    } finally {
+      topologyRead = null;
+    }
+  })();
+  return read.promise;
 }
 
 function renderSimClock(nowUs) {
@@ -53,6 +92,7 @@ async function loadEngine() {
   try {
     const j = await getJson("/engine");
     renderSimClock(j.now_us);
+    observeEngineGeneration(j.generation);
     const el = document.getElementById("engine-status");
     if (el) {
       el.textContent = "paused: " + j.paused + " \u00b7 steps: " + j.steps +
@@ -132,6 +172,7 @@ function boot() {
 
   bootScenarioJobs();
 
+  syncFixtureControls();
   refresh();
   loadEngine();
   setInterval(poll, 1000);

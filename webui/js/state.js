@@ -41,6 +41,51 @@ let snapshotStream = null;
 let snapshotRetry = null;
 let snapshotDeadline = null;
 
+/* Allow two 30-second polling intervals, independently of SSE freshness. */
+const STATUS_MAX_AGE_MS = 60000;
+function validBudgetProjection(budget) {
+  if (!budget || typeof budget !== "object" || Array.isArray(budget) ||
+      typeof budget.tank_known !== "boolean" || typeof budget.uncertain !== "boolean") return false;
+  const ul = budget.spendable_ul;
+  return typeof ul === "string" && ul.length <= 20 && /^(0|[1-9][0-9]*)$/.test(ul) &&
+    (ul.length < 20 || ul <= "18446744073709551615");
+}
+
+function currentBudget() {
+  const at = state.budgetReceivedAt, now = performance.now();
+  return state.connected === true && !document.hidden && typeof at === "number" && Number.isFinite(at) &&
+    Number.isFinite(now) && now >= at && now - at < STATUS_MAX_AGE_MS &&
+    validBudgetProjection(state.budget) ? state.budget : null;
+}
+let statusReceivedAt = null;
+let statusClock = null;
+let statusRevision = 0;
+let statusRequestSequence = 0;
+let statusRecordedRequestSequence = null;
+
+function recordStatus(status, receivedAt = performance.now(), requestSequence = null) {
+  statusRevision++;
+  statusReceivedAt = receivedAt;
+  statusRecordedRequestSequence = requestSequence;
+  // Each response is a full record; absent fields cannot inherit old evidence.
+  statusClock = status && Number.isFinite(status.time_epoch_s) && Number.isFinite(status.time_offset_min)
+    ? { epoch: status.time_epoch_s, offset: status.time_offset_min } : null;
+  setState({ status: Object.assign({}, status) });
+}
+
+/* Return the controller's current local time as a Date built from the /status
+ * epoch plus the configured fixed offset, ticked by the client monotonic clock.
+ * null when /status is stale or the epoch/offset are unavailable. Callers
+ * render with UTC getters so the browser timezone never affects the display. */
+function statusClockNow() {
+  if (!statusClock || statusReceivedAt === null) return null;
+  const elapsed = performance.now() - statusReceivedAt;
+  if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= STATUS_MAX_AGE_MS) return null;
+  const localMs = (statusClock.epoch + statusClock.offset * 60) * 1000 + elapsed;
+  const date = new Date(localMs);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
 /* A receipt refreshes transport evidence only, never sensor age or permission. */
 function snapshotFresh() {
   const age = snapshotReceivedAt === null ? Infinity : performance.now() - snapshotReceivedAt;

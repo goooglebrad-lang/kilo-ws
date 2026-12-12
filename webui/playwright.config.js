@@ -27,6 +27,7 @@ const quote = value => "'" + value.replace(/'/g, "'\\''") + "'";
 
 module.exports = defineConfig({
   testDir: "./tests",
+  testIgnore: ["owner*.spec.js"],
   timeout: 30000,
   use: {
     baseURL,

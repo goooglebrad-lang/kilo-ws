@@ -20,11 +20,17 @@ namespace {
  * This is policy evidence, NOT a complete clean-run checkpoint or tank ledger. */
 /* v2 appends the exact recurrence, independent of global revision/dose:
  * kind/mask/n-days/day/anchor/hour/minute/window [80..96], reserved [97]. */
-constexpr uint8_t kPolicyBytes = WateringLoop::kPolicyV2Bytes;
+/* v3 appends normalized start count [98], active hour/minute pairs [99..104].
+ * Inactive slots and reserved [97] are zero; v1/v2 cannot bind extra starts. */
+/* v4 appends the durable civil campaign start epoch [105..112] (0 = none).
+ * It is written only once a cap-enabled campaign has dosed; v1..v3 restore 0. */
+constexpr uint8_t kPolicyBytes = WateringLoop::kPolicyV4Bytes;
 static_assert(kPolicyBytes <= IRR_JOURNAL_MAX_PAYLOAD, "policy must fit one atomic journal frame");
 uint8_t policyLength(const uint8_t *b)
 {
-    return b[0] == 1u ? WateringLoop::kPolicyV1Bytes : WateringLoop::kPolicyV2Bytes;
+    return b[0] == 1u ? WateringLoop::kPolicyV1Bytes :
+        b[0] == 2u ? WateringLoop::kPolicyV2Bytes :
+        b[0] == 3u ? WateringLoop::kPolicyV3Bytes : WateringLoop::kPolicyV4Bytes;
 }
 void policyPut(uint8_t *p, uint64_t value, unsigned width)
 {
@@ -47,6 +53,15 @@ void policyRecurrence(uint8_t *b, const irr_recurrence_t &r)
     b[13] = r.hour;
     b[14] = r.minute;
     policyPut(b + 15, r.window_minutes, 2);
+}
+
+void policyStarts(uint8_t *b, const irr_recurrence_t &r)
+{
+    b[0] = r.start_count == 0u ? 1u : r.start_count;
+    for (unsigned i = 1; i < b[0] && i < 4u; ++i) {
+        b[1 + 2 * (i - 1)] = r.extra_hour[i - 1];
+        b[2 + 2 * (i - 1)] = r.extra_minute[i - 1];
+    }
 }
 
 bool policyHasEvidence(const uint8_t *b)
@@ -108,7 +123,11 @@ bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
     if (store == nullptr) return true; /* standalone primitive harness */
     uint8_t bytes[kPolicyBytes]{};
     const auto &e = entries_[index];
-    bytes[0] = 2u;
+    /* Preserve shipped single-start/bootstrap framing; only multi-start rules
+     * and a started campaign need the extended schemas. Old readers safely
+     * reject v3/v4 evidence. v4 carries the durable civil start epoch. */
+    bytes[0] = st.moisture.campaign_start_epoch_s != 0 ? 4u :
+        (e.schedule_enabled && e.schedule.start_count > 1u ? 3u : 2u);
     bytes[1] = static_cast<uint8_t>((e.schedule_enabled ? 1u : 0u) |
         (e.moisture_enabled ? 2u : 0u) | (st.evaluated ? 4u : 0u) |
         (st.scheduler.scan_incomplete ? 8u : 0u));
@@ -126,8 +145,13 @@ bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
     policyPut(bytes + 63, static_cast<uint64_t>(m.soak_duration_us), 8);
     policyPut(bytes + 71, static_cast<uint64_t>(m.warmup_duration_us), 8);
     bytes[79] = m.limit_pending ? 1u : 0u;
-    if (e.schedule_enabled) policyRecurrence(bytes + 80, e.schedule);
-    if (irr_operation_store_append_policy(store, bytes, sizeof(bytes)) == IRR_OPERATION_STORE_OK) {
+    if (e.schedule_enabled) {
+        policyRecurrence(bytes + 80, e.schedule);
+        if (bytes[0] >= 3u) policyStarts(bytes + 98, e.schedule);
+    }
+    if (bytes[0] >= 4u)
+        policyPut(bytes + 105, static_cast<uint64_t>(st.moisture.campaign_start_epoch_s), 8);
+    if (irr_operation_store_append_policy(store, bytes, policyLength(bytes)) == IRR_OPERATION_STORE_OK) {
         std::memcpy(retained_policy_[index], bytes, sizeof(bytes));
         return true;
     }
@@ -139,7 +163,9 @@ bool WateringLoop::persistPolicy(size_t index, const EntryState &st)
 static bool policyStructure(const uint8_t *b, uint8_t len)
 {
     if (b == nullptr || !((len == WateringLoop::kPolicyV1Bytes && b[0] == 1u) ||
-        (len == kPolicyBytes && b[0] == 2u)) || (b[1] & 0xf0u) != 0u ||
+        (len == WateringLoop::kPolicyV2Bytes && b[0] == 2u) ||
+        (len == WateringLoop::kPolicyV3Bytes && b[0] == 3u) ||
+        (len == kPolicyBytes && b[0] == 4u)) || (b[1] & 0xf0u) != 0u ||
         !irr_zone_id_valid(policyGet(b + 2, 8)) || b[62] > IRR_MOISTURE_LIMIT_REACHED ||
         b[79] > 1u || policyGet(b + 63, 8) >= static_cast<uint64_t>(IRR_TIME_NEVER) ||
         policyGet(b + 71, 8) >= static_cast<uint64_t>(IRR_TIME_NEVER)) return false;
@@ -154,7 +180,14 @@ static bool policyStructure(const uint8_t *b, uint8_t len)
         ((reserved == 0u) != (doses == 0u)) ||
         ((campaign == 0u) != (campaign_doses == 0u)) ||
         (b[62] == IRR_MOISTURE_AWAITING_SOAK && campaign == 0u)) return false;
-    if (b[0] == 2u) {
+    int64_t start_epoch_s = 0;
+    if (b[0] >= 4u) {
+        start_epoch_s = static_cast<int64_t>(policyGet(b + 105, 8));
+        if (start_epoch_s < 0 || start_epoch_s > IRR_MOISTURE_EPOCH_MAX)
+            return false;
+        if (campaign_doses == 0u && start_epoch_s != 0) return false;
+    }
+    if (b[0] >= 2u) {
         if (b[97] != 0u) return false;
         if ((b[1] & 1u) != 0u) {
             irr_recurrence_t r{};
@@ -163,9 +196,20 @@ static bool policyStructure(const uint8_t *b, uint8_t len)
             r.anchor_epoch = static_cast<int64_t>(policyGet(b + 85, 8));
             r.hour = b[93]; r.minute = b[94];
             r.window_minutes = static_cast<uint16_t>(policyGet(b + 95, 2));
+            if (b[0] >= 3u) {
+                r.start_count = b[98];
+                if (r.start_count < 1u || r.start_count > 4u) return false;
+                for (unsigned i = 0; i < 3u; ++i) {
+                    r.extra_hour[i] = b[99 + 2 * i];
+                    r.extra_minute[i] = b[100 + 2 * i];
+                    if (i + 1 >= r.start_count &&
+                        (r.extra_hour[i] != 0u || r.extra_minute[i] != 0u)) return false;
+                }
+            }
             if (!irr_recurrence_valid(&r)) return false;
         } else {
-            for (unsigned i = 80; i < 97; ++i) if (b[i] != 0u) return false;
+            const unsigned zero_end = b[0] >= 4u ? 105u : len;
+            for (unsigned i = 80; i < zero_end; ++i) if (b[i] != 0u) return false;
         }
     }
     return true;
@@ -200,11 +244,19 @@ bool WateringLoop::restorePolicy(const WateringEntry &e, const uint8_t *b,
 {
         if (e.schedule_enabled != ((b[1] & 1u) != 0u) ||
             e.moisture_enabled != ((b[1] & 2u) != 0u)) return !policyHasEvidence(b);
-        if (b[0] == 2u && e.schedule_enabled) {
+        if (e.schedule_enabled && policyHasEvidence(b) && b[0] < 3u &&
+            e.schedule.start_count > 1u) return false;
+        if (b[0] >= 2u && e.schedule_enabled) {
             uint8_t recurrence[17]{};
             policyRecurrence(recurrence, e.schedule);
             if (std::memcmp(recurrence, b + 80, sizeof(recurrence)) != 0 &&
                 policyHasEvidence(b)) return false;
+            if (b[0] >= 3u) {
+                uint8_t starts[7]{};
+                policyStarts(starts, e.schedule);
+                if (std::memcmp(starts, b + 98, sizeof(starts)) != 0 &&
+                    policyHasEvidence(b)) return false;
+            }
         }
         st.evaluated = (b[1] & 4u) != 0u;
         if (e.schedule_enabled && !e.moisture_enabled) {
@@ -233,6 +285,8 @@ bool WateringLoop::restorePolicy(const WateringEntry &e, const uint8_t *b,
             recovery.doses_reserved = static_cast<uint32_t>(policyGet(b + 46, 4));
             recovery.campaign_ul = policyGet(b + 50, 8);
             recovery.campaign_doses = static_cast<uint32_t>(policyGet(b + 58, 4));
+            recovery.campaign_start_epoch_s = b[0] >= 4u
+                ? static_cast<int64_t>(policyGet(b + 105, 8)) : 0;
             recovery.state = static_cast<irr_moisture_state_t>(b[62]);
             recovery.soak_duration_us = static_cast<irr_time_us>(policyGet(b + 63, 8));
             recovery.warmup_duration_us = static_cast<irr_time_us>(policyGet(b + 71, 8));
@@ -299,7 +353,8 @@ bool WateringLoop::retainedPolicyDigest(uint8_t digest[32]) const
             if (entries_[i].zone_id > previous && (selected == count_ ||
                 entries_[i].zone_id < entries_[selected].zone_id)) selected = i;
         if (selected == count_ || (retained_policy_[selected][0] != 1u &&
-            retained_policy_[selected][0] != 2u)) return false;
+            retained_policy_[selected][0] != 2u && retained_policy_[selected][0] != 3u &&
+            retained_policy_[selected][0] != 4u)) return false;
         previous = entries_[selected].zone_id;
         if (policyGet(retained_policy_[selected] + 2, 8) != previous) return false;
         /* Explicit versioned fields, no raw object bytes or journal sequence. */
@@ -365,7 +420,8 @@ bool WateringLoop::checkpointPolicyValid(const irr_operation_store_t &store,
             }
             offset += length;
         }
-        if (latest[0] != 1u && latest[0] != 2u) return false;
+        if (latest[0] != 1u && latest[0] != 2u && latest[0] != 3u && latest[0] != 4u)
+            return false;
         irr_sha256_update(&hash, latest, policyLength(latest));
     }
     uint8_t digest[32];
@@ -379,14 +435,21 @@ bool WateringLoop::admissionPolicy(void *ctx, const DeliveryRequest &request,
     auto &loop = *static_cast<WateringLoop *>(ctx);
     reserved_ul = 0u;
     if (!loop.policy_ready_ || loop.clean_frozen_) return false;
+    /* Authorize the request's own physical line before any policy lookup. Entry
+     * metadata must not let a request for another outlet inherit enablement. */
+    if (loop.line_enabled_ != nullptr &&
+        !loop.line_enabled_(loop.line_enabled_ctx_, request.pc_serial,
+            request.valve_index)) return false;
     for (size_t i = 0; i < loop.count_; ++i) {
         const auto &entry = loop.entries_[i];
         if (entry.destination != request.destination) continue;
+        if (!entry.enabled) return false;
         EntryState candidate = loop.states_[i];
         if (request.trigger == IRR_OP_TRIGGER_SCHEDULED && entry.moisture_enabled) return false;
         if (entry.moisture_enabled) {
             if (candidate.moisture_pending != IRR_OPERATION_ID_NONE ||
-                !irr_moisture_record_dose(&candidate.moisture, request.volume_ul, now_us))
+                !irr_moisture_record_dose_civil(&candidate.moisture, request.volume_ul,
+                    now_us, loop.admission_civil_epoch_s_, loop.admission_civil_valid_))
                 return false;
             candidate.evaluated = true;
         } else if (request.trigger == IRR_OP_TRIGGER_SCHEDULED) {
@@ -485,6 +548,14 @@ bool WateringLoop::prepareConfiguration(irr_zone_id_t id, const WateringEntry *e
                 a.kind != b.kind || a.weekday_mask != b.weekday_mask || a.n_days != b.n_days ||
                 a.day_of_month != b.day_of_month || a.anchor_epoch != b.anchor_epoch ||
                 a.hour != b.hour || a.minute != b.minute || a.window_minutes != b.window_minutes;
+            /* Legacy zero means one start; unused slots have no scheduling effect.
+             * Both selected recurrences were validated before this bounded walk. */
+            const unsigned a_starts = a.start_count == 0u ? 1u : a.start_count;
+            const unsigned b_starts = b.start_count == 0u ? 1u : b.start_count;
+            structural = structural || a_starts != b_starts;
+            for (unsigned i = 1; i < a_starts && i < b_starts && i < 4u; ++i)
+                structural = structural || a.extra_hour[i - 1] != b.extra_hour[i - 1] ||
+                    a.extra_minute[i - 1] != b.extra_minute[i - 1];
             if (structural && next.evaluated) return false;
             if (configuration_managed_ && old.moisture_enabled && e->moisture_enabled &&
                 (next.evaluated || next.moisture.reserved_ul != 0u ||
@@ -597,6 +668,10 @@ bool WateringLoop::manualDeliver(int destination, uint32_t vc_serial,
                                  irr_time_us permit_us, irr_time_us now_us)
 {
     DeliveryRequest r;
+    /* This entry point has no authoritative civil time. A cap-enabled moisture
+     * campaign therefore refuses the manual dose instead of guessing. */
+    admission_civil_epoch_s_ = kCivilEpochUnavailable;
+    admission_civil_valid_ = false;
     if (configuration_managed_) {
         if (!configuration_authority_ready_ || now_us < 0 || now_us == IRR_TIME_NEVER)
             return false;
@@ -701,16 +776,24 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
                              MoistureSampleFn moisture_fn, void *moisture_ctx)
 {
     trackPending(now_us);
+    if (now_us < 0 || now_us == IRR_TIME_NEVER || now_us < last_policy_step_us_) {
+        for (size_t i = 0; i < count_; ++i)
+            if (entries_[i].moisture_enabled && states_[i].moisture.campaign_doses != 0u)
+                states_[i].moisture.campaign_age_known = false;
+        return wc_.step(now_us, fb, epoch_s);
+    }
+    last_policy_step_us_ = now_us;
     if (!policy_ready_ || !automatic_admission_enabled_ ||
         (configuration_managed_ && !configuration_authority_ready_))
         return wc_.step(now_us, fb, epoch_s);
-    if (now_us < 0 || now_us == IRR_TIME_NEVER || now_us < last_policy_step_us_)
-        return wc_.step(now_us, fb, epoch_s);
-    last_policy_step_us_ = now_us;
     scheduled_admission_epoch_s_ = epoch_s;
+    admission_civil_epoch_s_ = epoch_s >= 0 ? epoch_s : kCivilEpochUnavailable;
+    admission_civil_valid_ = epoch_s >= 0;
     for (size_t i = 0; i < count_; i++) {
         WateringEntry &e = entries_[i];
         EntryState &st = states_[i];
+        if (!e.enabled || (line_enabled_ != nullptr &&
+            !line_enabled_(line_enabled_ctx_, e.pc_serial, e.valve_index))) continue;
 
         /* Queue feasibility precedes the durable policy barrier. Once the
          * barrier commits, a failed ADMIT/crash must not reopen the occurrence. */
@@ -747,7 +830,8 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
          * schedule (or always open for a moisture-only entry). */
         if (e.moisture_enabled && st.moisture_pending == IRR_OPERATION_ID_NONE &&
             moisture_fn != nullptr) {
-            st.evaluated = true;
+            EntryState candidate = st;
+            candidate.evaluated = true;
             irr_telemetry_t m{};
             m.quality = IRR_QUALITY_UNSUPPORTED;
             moisture_fn(moisture_ctx, e.moisture_sensor_serial, now_us, &m);
@@ -756,7 +840,8 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
             in.now_us = now_us;
             int64_t open_epoch = 0, close_epoch = 0;
             in.window_open = !e.schedule_enabled ||
-                window_open_for(&e.schedule, epoch_s, &open_epoch, &close_epoch);
+                (epoch_s >= 0 &&
+                 window_open_for(&e.schedule, epoch_s, &open_epoch, &close_epoch));
             irr_time_us close_us = IRR_TIME_NEVER;
             if (in.window_open && e.schedule_enabled) {
                 close_us = window_close_at(close_epoch, epoch_s, now_us);
@@ -764,16 +849,18 @@ WcCommand WateringLoop::step(irr_time_us now_us, int64_t epoch_s,
             }
             irr_moisture_outputs_t out;
             const auto before = st.moisture;
-            irr_moisture_update(&st.moisture, &in, &out);
-            if ((before.state != st.moisture.state ||
-                 before.reserved_ul != st.moisture.reserved_ul ||
-                 before.doses_reserved != st.moisture.doses_reserved ||
-                 before.campaign_ul != st.moisture.campaign_ul ||
-                 before.campaign_doses != st.moisture.campaign_doses ||
-                 before.soak_duration_us != st.moisture.soak_duration_us ||
-                 before.warmup_duration_us != st.moisture.warmup_duration_us ||
-                 before.limit_pending != st.moisture.limit_pending) &&
-                !persistPolicy(i, st)) break;
+            irr_moisture_update_civil(&candidate.moisture, &in, epoch_s, epoch_s >= 0, &out);
+            if ((before.state != candidate.moisture.state ||
+                 before.reserved_ul != candidate.moisture.reserved_ul ||
+                 before.doses_reserved != candidate.moisture.doses_reserved ||
+                 before.campaign_ul != candidate.moisture.campaign_ul ||
+                 before.campaign_doses != candidate.moisture.campaign_doses ||
+                 before.campaign_start_epoch_s != candidate.moisture.campaign_start_epoch_s ||
+                 before.soak_duration_us != candidate.moisture.soak_duration_us ||
+                 before.warmup_duration_us != candidate.moisture.warmup_duration_us ||
+                 before.limit_pending != candidate.moisture.limit_pending) &&
+                 !persistPolicy(i, candidate)) break;
+            st = candidate;
             irr_operation_id_t id = IRR_OPERATION_ID_NONE;
             if (out.dose_now &&
                 enqueueEntry(e, out.dose_ul, IRR_OP_TRIGGER_MOISTURE,

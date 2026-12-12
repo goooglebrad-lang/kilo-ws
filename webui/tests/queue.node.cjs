@@ -25,17 +25,19 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.ownText = ""; this.checked = false; this.style = {}; }
   appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
-  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); }
+  remove() { const parent = this.parentNode; if (parent) parent.children = parent.children.filter(child => child !== this); this.parentNode = null; }
   setAttribute(key, value) { this[key] = value; }
   addEventListener(key, fn) { this.listeners[key] = fn; }
   removeEventListener(key, fn) { if (this.listeners[key] === fn) delete this.listeners[key]; }
+  focus() { if (!this.disabled) this.ownerDocument.activeElement = this; }
   set textContent(value) { this.ownText = value; this.children = []; }
   get textContent() { return this.ownText + this.children.map(child => child.textContent).join("\n"); }
 }
 function harness(initial) {
   let now = 0, id = 0, value = initial, live = true;
   const timers = new Map(), subscriptions = new Set(), calls = [], root = new Element("main");
-  const document = new Element("document"); document.hidden = false; document.createElement = tag => new Element(tag);
+  const document = new Element("document"); document.hidden = false; document.activeElement = null;
+  document.createElement = tag => { const node = new Element(tag); node.ownerDocument = document; return node; };
   const context = vm.createContext({ console, AbortController, TextDecoder, Uint8Array, document,
     API: "/api/v1", performance: { now: () => now }, state: { snapshot: { source: "owner" } },
     snapshotFresh: () => live, subscribe: fn => { subscriptions.add(fn); return () => subscriptions.delete(fn); },
@@ -67,6 +69,7 @@ function harness(initial) {
     throw new Error("Unbounded timers");
   };
   return { context, root, calls, timers, subscriptions, document, nodes, click, advance, flush,
+    active: () => document.activeElement,
     translation: key => vm.runInContext("t(" + JSON.stringify(key) + ")", context),
     button: key => nodes("button").find(node => node.textContent === vm.runInContext("t(" + JSON.stringify("owner_queue_" + key) + ")", context)),
     set: next => { value = next; }, setLive: next => { live = next; }, setNow: next => { now = next; },
@@ -159,6 +162,21 @@ test("no clicks, review and acknowledgement never issue mutations; confirmation 
   assert.match(h.text(), /id=9007199254740993/); assert.match(h.text(), /zone_id=9007199254740995/);
   await acknowledge(h); assert.equal(h.button("confirm").disabled, false); assert.equal(mutations(h).length, 0);
   await h.click(h.button("dismiss")); assert.equal(h.nodes("fieldset").length, 0); assert.equal(mutations(h).length, 0);
+});
+
+test("cancel review focuses Dismiss and Escape restores focus to the safe heading without mutation", async () => {
+  const h = harness(queue()); await h.start(); await select(h);
+  assert.equal(h.active(), h.button("dismiss"));
+  const confirmation = h.nodes("fieldset")[0];
+  let prevented = false;
+  confirmation.listeners.keydown({ key: "Escape", preventDefault: () => { prevented = true; }, stopPropagation() {} });
+  await h.flush();
+  assert.equal(prevented, true);
+  assert.equal(h.nodes("fieldset").length, 0);
+  const heading = h.nodes("h3")[0];
+  assert.equal(heading.tabIndex, -1);
+  assert.equal(h.active(), heading);
+  assert.equal(mutations(h).length, 0);
 });
 
 test("deliberate confirmed cancellation sends EXACT authority and stable ID once despite double click", async () => {

@@ -24,7 +24,7 @@ body overflow returns 413. Header count/aggregate byte limits return 431. These
 framing/media rejections have plain-text reason bodies. Host-access denials return
 403 JSON with `layer:"transport"`, an explicit reason and
 `mutation_dispatched:false`. That describes this request only, never an older
-attempt's outcome. The request still has a 4096-byte body bound.
+attempt's outcome. The request still has a 32 KiB host body bound.
 
 The host allowlist defaults to `localhost` and `127.0.0.1`. A specific bind IP and
 up to eight explicit trusted DNS/IPv4 names can be added. Host names are bounded,
@@ -39,7 +39,11 @@ supported. Origin-less native clients remain supported with a trusted Host.
 Public static GET navigation may originate elsewhere, but Host policy still
 applies. The optional shared HTTP guard runs before body handling or routing;
 the host ingress still frames requests with its existing deadlines/bounds.
-This is browser containment, not authentication or Internet safety: non-browser
+This is browser containment, not authentication or Internet safety. The
+supported deployment is explicitly local/loopback/LAN-only with no account
+authentication, session cookies, CSRF token or TLS; the UI states this and
+loopback/Origin/passwordless AP is never authentication. Do not expose the
+listener to the Internet. Non-browser
 clients can forge headers. No TLS/proxy trust or new watering permission is implied.
 
 Retained START metadata now persists a versioned in-flight/ambiguity marker before
@@ -182,8 +186,15 @@ canonical `offset=0` is equivalent. Responses contain at most four records in
 descending operation-ID order, `authority`, a 64-character lowercase hex
 `generation`, `total_projected`, `offset`, nullable `next_offset` and string
 `retained_highwater_id`. Continuations require offset and the previous generation.
-Unknown/duplicate parameters, bodies, noncanonical offsets and malformed tokens
-fail before owner access. Changed projection/identity returns 409
+Optional filters are `zone_id` (nonzero decimal), `trigger` (0..5), `outcome`
+(0..4), and half-open `start`/`end` on the recorded `accepted_us`. Unknown,
+duplicate, empty, signed, fractional or out-of-range parameters, and an inverted
+range, fail as typed `invalid_query` before owner access. A filtered response
+adds `filtered`, `filters`, `range` (with
+`time_basis:"per_operation_monotonic_us_not_utc"`, `utc:false`) and bounded
+`scan` limits; the filtered empty result is still 200 with `entries:[]`, distinct
+from 503, and never means complete history. Unknown/duplicate parameters, bodies,
+noncanonical offsets and malformed tokens fail before owner access. Changed projection/identity returns 409
 `snapshot_changed`; unavailable evidence returns 503, not legacy logs or empty
 successful results.
 
@@ -410,6 +421,33 @@ derived; unused groups are inactive. `presence_history:"unsupported"` is explici
 schema 1 did not preserve original explicit/omitted/default/inherited input, so no
 such historical provenance is invented. Stale revision is 409, missing zone 404,
 unavailable effective state 503. These reads do not arm or save anything.
+
+The response also includes `moisture_elapsed_cap`, pinned to the requested saved
+and effective revision. Its `time_basis` is `controller_local_civil`: the epoch
+values encode the controller's local civil clock, not UTC or monotonic time. Any
+such civil-time observation is not authoritative for the monotonic cap: clock or
+offset changes can alter the apparent elapsed time without changing that cap.
+The current owner returns `runtime_unavailable` for an enabled cap rather than
+presenting a civil difference as the safety budget. This is read-only information,
+not an admission decision, permission or a stop cause.
+
+`cap_s` is the configured cap as a decimal string for moisture policy (including
+`"0"` when disabled), and null for other policies. The remaining fields are
+decimal strings when present, otherwise null:
+
+| `status` | Meaning | `elapsed_s` | `observed_local_epoch_s` | `campaign_start_local_epoch_s` |
+| --- | --- | --- | --- | --- |
+| `runtime_unavailable` | No matching usable moisture runtime evidence; current owner also uses this for enabled caps and non-moisture policies | null | null | null |
+| `disabled` | Matching moisture runtime has a zero cap | null | null | null |
+| `clock_unavailable` | Enabled cap, but local civil clock is invalid or unavailable | null | null | null |
+| `start_unknown` | Enabled cap and valid clock, but no usable campaign start | null | string | null |
+| `known` | Enabled cap, valid clock and usable campaign start | string | string | string |
+
+For `known`, `elapsed_s` is `max(observed_local_epoch_s -
+campaign_start_local_epoch_s, 0)`. Inconsistent runtime evidence or a mismatch
+with the saved/effective revision fails with 503 rather than returning a partial
+or misleading explanation. The revision pins configuration, not the clock or
+runtime observation, which can change between reads at the same revision.
 
 The structured editor exposes separate explicit Validate draft and Explain saved
 zone actions, with full-response deadlines, byte bounds and cancellation. Validation
@@ -731,6 +769,8 @@ The projected field mapping is in §2.
   Without a source the unchanged stub
   `{"devices":[{"id":"ccu","online":true},{"id":"pc","online":true},
    {"id":"vc","online":true},{"id":"psu","online":true}]}` is returned.
+  The response has no explicit source-availability or observation-freshness
+  field, so its `online` values alone cannot qualify current device observations.
 - `GET /api/v1/network` → `{"bus":"ok|degraded|fault","pc_count":N,"vc_count":M,
    "pcs":[{"id","serial","online","address"},...],
    "vcs":[{"id","serial","line","online","open","address"},...]}`.
@@ -761,6 +801,26 @@ the path).
   false (HTTP telemetry renders null), and VC pressure-sensor fault is false.
   Fixed VC hardware has no pressure sensor. Supported PC pressure remains a
   separate observation; this does not qualify target sensing or physical calibration.
+- `GET /api/v1/telemetry/catalog[?end=<s>]` → schema-1 typed catalog:
+  `{"schema":1,"value_model":"legacy_signed_scalar_with_typed_identity",
+   "bounds":{"basis":"utc_epoch_s","start_inclusive":true,"end_exclusive":true},
+   "end_anchor":{"kind":"caller_supplied|retained_latest|unknown","epoch":<n|null>,
+   "channel":"any","end_exclusive":true},"ranges":[…],"buckets":{…},
+   "devices_status":"supported|unsupported","devices":[…],"parameters":[…],
+   "coverage":{…},"unsupported":[…]}`.
+  `parameters[]` carries a unique `quantity` per parameter (for example
+  `battery_state_of_charge`, `tank_fill_fraction`, `soil_moisture_fraction`),
+  `canonical_unit`, `interchangeable:false`, an empty `compatible_with` list,
+  `conversion`, `calibration`, and `measurement`. A shared unit such as percent
+  is never a compatibility claim. `devices[]` lists topology PCs/VCs as
+  `online` plus `lifecycle:"online|offline"` and `retired:null`; the host
+  topology projection has no retired flag, so `unsupported:["retired_identity"]`
+  is explicit rather than inferred. `ranges[]` declares rolling ranges computed
+  from the end anchor and calendar ranges as `supported:false` with a reason.
+  `coverage` is the hot-ring retained-window evidence, always
+  `complete:false`; `ring_exhausted:true` means prior samples were evicted.
+  `buckets` bounds scalar (16) and sensor (64) output. Calibration revisions are
+  `unsupported` because the retained scalar store carries none.
 - `GET /api/v1/control` →
   `{"mode":"auto|slave|test","pump":{"running":bool,"available":bool},
    "valves":[{"id":<n>,"open":bool,"available":bool}]}`.
@@ -901,7 +961,96 @@ not target peripheral or hydraulic qualification.
 | GET `/api/v1/config/owner/explain?zone_id=1&expected_revision=2` | Revision-bound saved configuration/projection/current classifications; historical input presence unsupported |
 | POST `/api/v1/config/owner/zones` | Complete `{expected_revision, zone}` transaction; ID `"0"` requests allocation, a nonzero ID updates an existing commissioned binding |
 | POST `/api/v1/config/owner/zones/delete` | `{expected_revision, id}`; safe owner deletion only, no history-erasing reset |
+| GET `/api/v1/config/owner/export` | Canonical whole-configuration export document (see below); no query/body, no secrets or history |
+| POST `/api/v1/config/owner/import/validate` | Strict bounded import validation plus a server-side diff; read-only, never commits, reserves IDs or advances revisions |
+| POST `/api/v1/config/owner/import/apply` | Strict bounded import with revision CAS and identity check; staged-generation commit returns 200 only after a durable committed revision, 409 stale, 503 busy/not-ready |
+| GET `/api/v1/history/usage/canonical?start=&end=` | Retained terminal-event usage: deduplicated qualified common-meter volume, separate zero/unknown counts, half-open owner-monotonic range, retained/truncated and `complete:false`; never total consumption |
+| GET `/api/v1/history/telemetry/series?series=<dev>:<sensor>,…` | Bounded 1–4 sensor series over one shared rolling/calendar/caller range, bucket and continuation; aligned buckets, per-series identity/optional parameter+unit/quality/coverage; typed 400/503, no partial JSON |
+| GET `/api/v1/history/events?limit=&cursor=` | Newest-first durable canonical events (fault raised/cleared/acknowledged) with exclusive event-id cursor, retained/truncated metadata and `complete:false`; strict query, 503 unready |
+| POST `/api/v1/config/soil-calibrations` | Strict operator-entered per-sensor calibration capture; durable monotonic revision, identical capture returns `unchanged:true`, 400/503 typed |
+| GET `/api/v1/config/soil-calibrations` | Bounded current per-sensor calibration table with revision/capture time/operator source |
+| GET `/api/v1/diagnostics/fault-acks` | Bounded durable informational fault acknowledgements; 503 when unattached/unready |
+| POST `/api/v1/diagnostics/fault-acks/ack` | Strict `{source:"wc"\|"pc"\|"vc",serial?,code}` ack; 200 only after a durable append; never changes fault/readiness/safety |
+| POST `/api/v1/config/owner/import/reset` | Irrigation reset: strict `{expected_revision,confirm:"RESET_IRRIGATION"}`, one empty-set atomic commit; deletes all zones and preserves network, history, budget, counters and highwater |
 | POST `/api/v1/control/arm` | `{expected_revision}`; explicit owner enable/re-arm only after readiness/recovery checks; no blind latch clearing |
+
+The export document is
+`{"format":"irr.config.export","schema":1,"units":"ul_us","source_revision":"…","source_highwater":"…","identity":"<64 lowercase hex>","expected_revision":"…","zones":[…]}`
+with zones sorted by ascending ID. It is a **commissioned zone-set backup only**:
+network/provisioning credentials and settings, controller time policy, retained
+history and operation records, tank/budget inventory, line enable state and
+lifetime/service counters are excluded and are not replaced by import., canonical decimal strings, and the derived
+moisture dose omitted so strict import accepts it verbatim. `identity` is an
+unkeyed content digest over canonical zones and metadata: it detects mismatch,
+not authentication or provenance. Import validation requires that shape, the
+current expected revision, nonzero explicit zone IDs, in-set binding validity and
+the owner capability callback. It returns a bounded `diff` with sorted
+added/removed IDs and changed field classes only when valid; invalid, stale or
+detached results never include a diff. A full 36-zone document now fits the
+raised 32 KiB host cap and round-trips through validate/apply (proved
+by a 36-zone native test); larger bodies are rejected with 413 before dispatch.
+The service-level apply validates the
+whole candidate, preflights every prepare, appends staged zones plus a commit
+frame, and publishes only after the commit frame is durable; recovery ignores
+uncommitted staged suffixes. The owner runtime preflights every projection and
+watering-loop transaction, disarms affected scopes, writes one rebind WAL for
+the whole candidate, commits, then publishes the preflighted sequence in one
+owner step; a post-commit publish failure freezes configuration authority
+without rolling back the durable generation. Apply refuses while work is
+active/queued, recovery is required or a rebind is pending (503 busy). Reset
+scopes, protected counters, a UI commit workflow and a whole-system (not
+zone-set) backup contract are not implemented. Irrigation reset reuses the
+atomic empty-set commit: it deletes all commissioned zones, disarms affected
+scopes and advances the revision once, while network credentials, retained
+history, tank/budget inventory, operation records, highwater and lifetime/
+service counters are not written or erased. Typed confirmation is required and
+oversize/malformed/stale requests never mutate.
+
+Fault acknowledgements are informational only. Records are bounded, stored in the
+operation journal and rebuilt at recovery; `POST /diagnostics/fault-acks/ack`
+accepts exact `source`/`serial`/`code` keys (WC omits serial; PC/VC require a
+nonzero canonical serial and a known printable code). The WC API reports
+observed faults only from known-online devices with valid fault lists and
+durably clears unobserved acks; offline/unknown devices retain theirs. A 200
+means the key was durably appended, not that the fault cleared; acknowledgement
+never suppresses faults, readiness, safety, disarm or control, and a reappearing
+fault needs a new ack. Canonical event severity is `unknown` unless the source
+(not the code name) declares it.
+
+Canonical events are a durable newest-first stream with an exclusive event-id
+cursor. Fields: `event_id`, `event_type` (fault raised/cleared/acknowledged,
+operation admitted/started/terminal, config committed/reset), `severity`
+(`unknown` unless the source declares it), `source` (`wc`/`pc`/`vc`/`owner`),
+`serial` (omitted for WC/owner), exact `code`, `link` and `link_kind`
+(`operation` id or committed `revision`; null for fault/ack events), `volume_ul`
+(decimal string or null; only terminal operations may carry the committed
+qualified common-meter volume, zero is a known zero), `volume_basis`
+(`"common_meter"` or null), `time_us` and the explicit
+`time_basis:"owner_monotonic_us_not_utc"`. Responses report
+`retained`, `truncated` and `complete:false`; an empty page is not complete
+history. Rejected/refused operations emit no event, and replay never emits.
+
+Zone configuration is schema 6; zones carry `soil_calibration_revision` (0
+explicitly means uncalibrated; nonzero must match a stored per-sensor calibration
+for the zone's soil serial). Operator calibration is durable and revisioned; a
+capture with identical values returns the existing revision without appending.
+Capture is qualified to a known own-VC soil sensor: zero/unknown/foreign serials
+are rejected with `400 unknown_soil_sensor`, and a deployment without a
+qualification callback refuses with 503, in both cases without writing.
+A captured calibration is global to that sensor, not part of an unsaved zone
+draft, and is never claimed as device readback.
+Moisture zones also carry `campaign_max_elapsed_s` (canonical decimal string;
+0 disables; must be >= soak and < UINT32_MAX-1). The first recorded dose anchors
+campaign age to this boot's monotonic clock. An enabled cap gates subsequent
+moisture dose admissions when that age reaches the limit; it does not stop or
+bound an already admitted or physically active delivery. A valid civil clock is
+also required for cap-enabled dosing; otherwise the policy reports a
+clock-unavailable limit when applicable. After recovery of a campaign with doses,
+its previous monotonic age is unknown, so an enabled cap fails closed rather
+than treating reboot downtime or the persisted civil start as elapsed-time proof.
+During soak the limit prevents another dose, but the terminal transition remains
+conservative until soak and its required observation complete. The internal
+rearm primitive is not an operator rearm endpoint. Volume/dose caps are unchanged.
 
 Wide IDs, revisions, volume (`*_ul`) and duration (`*_us`) values are canonical
 unsigned/signed decimal **strings** as appropriate, not JavaScript floating-point
@@ -962,7 +1111,7 @@ retained request before checking whether a new operation can be admitted.
 | --- | --- |
 | POST `/api/v1/operations/start` | `{zone_id, expected_revision, idempotency_key}`; request the commissioned zone dose, not a legacy/global or caller-invented volume |
 | GET `/api/v1/operations?id=N` | Typed retained-journal outcome by canonical uint64 ID; verified absence 404, unavailable/corrupt storage 503; no admission |
-| GET `/api/v1/operations/history?offset=0` | At most four recent owner records; continuations require matching generation; explicit incomplete coverage, never admission or complete lifetime history |
+| GET `/api/v1/operations/history?offset=0` | At most four recent owner records; optional strict `zone_id`/`trigger`/`outcome`/`start`/`end` filters; continuations require matching generation; explicit scan gap and incomplete coverage, never admission or complete lifetime history |
 | GET `/api/v1/operations/authority` | Validated nonzero store identity as 32 lowercase hex characters and `retained_lookup` typed capability; no query; unavailable identity 503 |
 | POST `/api/v1/operations/stop` | `{id}`; operation-scoped stop. Accepted response says `completion: pending`; terminal/physical completion comes from later readback |
 | GET `/api/v1/operations/queue` | Pure bounded live active/FIFO snapshot with original deadline/window evidence; no query/body; unavailable is 503 |
@@ -1231,14 +1380,49 @@ declared process-crash durable merely because periodic snapshots are enabled.
 ### History / telemetry (UI-T-001)
 
 - `GET /api/v1/history/telemetry?start=<s>&end=<s>&bucket=<s>` →
-  `{"bucket_sec":<n>,"uncertain":<n>,"buckets":[{"t","count","gaps","min","max","mean"}]}`.
-  Buckets have exact edges `start + i*bucket`; invalid samples show as `gaps`,
-  uncertain-time samples are reported separately and never bucketed.
+  `{"bucket_sec":<n>,"range":{…},"bucket_bounds":{…},"coverage":{…},
+   "series":{…},"uncertain":<n>,
+   "buckets":[{"t","count","gaps","quality","min","max","mean"}]}`.
+  Bounds are half-open UTC epoch seconds with `end_exclusive:true`; buckets have
+  exact edges `start + i*bucket`. `bucket_bounds` reports the requested bucket
+  total, returned count and `truncated` rather than hiding the 16-bucket bound.
+  `quality` is `measured`, `partial`, `gap_only` or `empty`. Invalid samples show
+  as `gaps`, uncertain-time samples are reported separately and never bucketed. `coverage` is typed hot-ring retained evidence
+  (`ring_exhausted`, evictions, corruption, unknown-time/invalid counts) and is
+  always `complete:false`; the scalar `series` is explicitly
+  `unclassified_scalar` with no canonical unit, conversion or calibration.
+- `GET /api/v1/history/telemetry?range=<rolling_300s|rolling_3600s|rolling_86400s|rolling_604800s>&end=<s>&bucket=<s>`
+
+The multi-series endpoint shares one range/bucket/page across up to four unique
+device/sensor pairs (`series=d:s,d:s,...`), returns aligned bucket slots and
+per-series identity/quality/coverage, and fails the whole response typed if any
+pair or the source is invalid; scalar telemetry remains a single unclassified
+aggregate.
+
+Calendar ranges `calendar_day|calendar_week|calendar_month|calendar_year` use a
+valid controller clock and fixed local offset (no DST): local today/Monday/
+period start to `min(local now, next boundary)`, converted to UTC sample bounds
+by subtracting `fixed_offset_min*60`. They accept no start/end (conflict → 400);
+an invalid clock returns `clock_unavailable`. Metadata adds `kind:"calendar"`,
+`range`, `anchor:"controller_local_fixed_offset"`, `local_start`, `local_end`,
+`utc_offset_min`, `time_basis:"controller_local_fixed_offset_not_utc"` and
+`end_exclusive:true`; UTC `start`/`end` remain the query bounds. The catalog
+declares them with `requires:"valid_controller_clock"`.
+  derives `start = end - seconds` and returns the same range/coverage metadata
+  with `anchor:"rolling_end"`. A `range` combined with `start` fails with
+  `400 {"error":"range_conflict"}`; unknown or calendar ranges fail with
+  `400 {"error":"unsupported_range"}` rather than approximating civil time.
 - `GET /api/v1/history/telemetry?device=<serial>&sensor=<name>&start=<s>&end=<s>&bucket=<s>`
   → a per-device/sensor series bucketed from the simulator's rolling per-VC sensor
   ring (`light`|`temp`|`moisture` for a `VC-%04d`, `pressure`|`flow`
-  for a `PC-%04d`): `{"device","sensor","bucket_sec","buckets":[…]}`. Without a
-  source the request falls back to the scalar channel. The supported host recorder
+  for a `PC-%04d`), including `range`, typed `series` (quantity, canonical unit,
+  conversion, calibration) and `coverage`. The rolling sensor source exposes no
+  retention counters, so `coverage.retention_metadata` is explicitly
+  `unsupported…` and `ring_exhausted` is `"unknown"`, never inferred from a
+  populated result. A device/sensor request without a sensor-capable source fails
+  `501 {"error":"telemetry_source_unsupported"}` instead of silently returning
+  scalar data; supplying only one of `device`/`sensor` is
+  `400 {"error":"device_sensor_pair_required"}`. The supported host recorder
   never samples VC model pressure into product history; requesting it yields no
   measured VC pressure series, not proof of zero pressure. Simulator topology and
   test-UI pressure/validity/fault controls remain explicitly model-only truth.
@@ -1370,7 +1554,10 @@ per-object named faults and a derived hydraulic-pressure pass. All mutations are
 there are no path parameters). `GET /topology` recomputes pressure before
 serializing; per-object mutations recompute it too.
 
-- `GET /api/v1/topology` → full tree (schema below).
+- `GET /api/v1/topology` → full tree (schema below) plus a leading
+  `"revision":"<16 lowercase hex>"` content digest of the canonical serialized
+  tree. Identical content yields the same digest; it is an unordered,
+  non-cryptographic change token, not a monotonic version or authorization.
 - `POST /api/v1/topology/settings` — `{"physical_sim":bool}` → `200 {"physical_sim":bool}`.
 - `POST /api/v1/topology/wc` — any subset of WC props (schema below) → `200 {"wc":{...}}` / `400`.
 - `POST /api/v1/topology/pc` — `{"pc":<n>,...props}` → `200 {"pc":{...}}` / `400` / `404`.
@@ -1428,7 +1615,7 @@ is `physical_sim`.
 ## 3. Conventions (UI-T-002)
 
 - Same-origin mutations; no wildcard CORS; no password (per requirements).
-- Bounded body (`IRR_HTTP_MAX_BODY = 4096`), header line, path and query limits are
+- Bounded body (`IRR_HTTP_MAX_BODY = 32768`, host/simulator only), header line, path and query limits are
   enforced in `shared/net/http.h`.
 - No simulator mutation route ever appears in a target image (verified by the S18
   route-exclusion report).

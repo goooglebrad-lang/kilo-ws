@@ -9,10 +9,7 @@ function renderLaneControl(el, lanes, onSave) {
   head.className = "card-head";
   const title = document.createElement("h3");
   title.textContent = t("config_lanes");
-  const help = helpButton();
-  attachHelp(help, t("config_help"));
   head.appendChild(title);
-  head.appendChild(help);
   card.appendChild(head);
 
   const grid = document.createElement("div");
@@ -26,6 +23,9 @@ function renderLaneControl(el, lanes, onSave) {
     name.className = "lane-name";
     name.textContent = t("config_lane") + " #" + lane.id + " (" + lane.valve + ")";
     lc.appendChild(name);
+    const help = helpButton("help_legacy_line_name", " #" + lane.id + " (" + lane.valve + ")");
+    attachHelp(help, () => t("help_legacy_line_text"));
+    lc.appendChild(help);
 
     const volumeRow = labeledNumber(t("config_volume"), "lane-" + lane.id + "-vol",
       lane.volume_ml);

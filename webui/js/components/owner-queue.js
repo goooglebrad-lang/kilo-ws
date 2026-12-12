@@ -6,10 +6,11 @@ function renderOwnerQueue(root) {
   root.appendChild(card);
   let disposed = false, generation = 0, timer = null, request = null;
   let snapshot = null, acquiredAt = -Infinity, selected = null, writing = false;
-  let mutationBlocked = false;
+  let mutationBlocked = false, reviewFocused = false;
   let source = null, sourceAt = -Infinity, message = "";
   let lastNow = performance.now();
   let browserRegressed = false;
+  let heading = null;
   const retiredRuns = new Set();
   const intent = row => JSON.stringify(Object.fromEntries(Object.entries(row)
     .filter(([key]) => key !== "remaining_at_observation_us" && key !== "deadline_reached")));
@@ -153,9 +154,20 @@ function renderOwnerQueue(root) {
       else if (!disposed) { draw(); schedule(); }
     }
   };
+  const focusHeading = () => {
+    if (heading && typeof heading.focus === "function") heading.focus();
+  };
+  const dismissReview = () => {
+    selected = null;
+    draw();
+    // The invoking review button is re-rendered, so fall back to a safe heading.
+    focusHeading();
+  };
   const draw = () => {
     card.textContent = "";
-    add(card, "h3", t("owner_queue_title"));
+    heading = add(card, "h3", t("owner_queue_title"));
+    heading.setAttribute("tabindex", "-1");
+    heading.tabIndex = -1;
     add(card, "p", t("owner_queue_notice"));
     const status = add(card, "p", t(fresh() ? "owner_queue_fresh" : "owner_queue_unavailable"));
     status.className = fresh() ? "status-warn" : "error";
@@ -184,6 +196,7 @@ function renderOwnerQueue(root) {
           if (!cancellable() || !snapshot.waiting.some(current => intent(current) === intent(row))) return;
           selected = { id: row.id, authority: snapshot.authority, run_token: snapshot.run_token,
             boot_id: snapshot.boot_id, row: intent(row), acknowledged: false };
+          reviewFocused = true;
           draw();
         });
         review.disabled = !cancellable();
@@ -213,7 +226,18 @@ function renderOwnerQueue(root) {
       expected.acknowledged = ack.checked === true;
       confirm.disabled = !expected.acknowledged || !cancellable() || selected !== expected;
     });
-    button(confirmation, "owner_queue_dismiss", () => { selected = null; draw(); });
+    const dismiss = button(confirmation, "owner_queue_dismiss", dismissReview);
+    confirmation.addEventListener("keydown", event => {
+      if (event.key === "Escape" || event.key === "Esc") {
+        if (event.preventDefault) event.preventDefault();
+        if (event.stopPropagation) event.stopPropagation();
+        dismissReview();
+      }
+    });
+    if (reviewFocused) {
+      reviewFocused = false;
+      if (typeof dismiss.focus === "function") dismiss.focus();
+    }
   };
   const changed = () => {
     if (disposed) return;

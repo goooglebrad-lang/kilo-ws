@@ -23,7 +23,9 @@ function harness() {
     subscribe: fn => { subscriptions.add(fn); return () => subscriptions.delete(fn); },
     setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id),
     fetch: async (url, options) => { calls.push({ url, options }); return typeof reply === "function" ? reply(url, options) : reply; }, root });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", "components", "safety-controls.js"), "utf8"), context);
+  for (const file of ["i18n.js", "components/safety-controls.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "js", file), "utf8"), context, { filename: file });
+  }
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
   const nodes = (tag, node = root) => [...(node.tag === tag ? [node] : []), ...node.children.flatMap(child => nodes(tag, child))];
   return { root, calls, context, timers, subscriptions, nodes, flush,
@@ -35,25 +37,24 @@ function harness() {
     timeout: async () => { for (const [id, fn] of [...timers]) { timers.delete(id); fn(); } await flush(); } };
 }
 
-test("shell loads safety component before app and mounts outside route sections and forms", () => {
+test("shell loads safety component before app and pins it outside route sections and forms", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
   const app = fs.readFileSync(path.join(__dirname, "..", "js", "app.js"), "utf8");
-  assert.ok(html.indexOf('id="safety-controls"') < html.indexOf("<main>"));
-  assert.ok(html.indexOf('id="safety-controls"') > html.indexOf('<header class="app-header">'));
-  assert.ok(html.indexOf('id="safety-controls"') < html.indexOf("</header>"));
+  assert.ok(html.indexOf('id="safety-controls"') > html.indexOf("</main>"), "pinned STOP mounts outside main");
+  assert.ok(html.indexOf('id="safety-controls"') < html.indexOf('<footer id="footer-ts"'), "pinned STOP precedes the footer clock");
   assert.ok(html.indexOf("js/components/safety-controls.js") < html.indexOf("js/app.js"));
   assert.match(app, /renderSafetyControls\(document.getElementById\("safety-controls"\)\)/);
 });
 
-test("mount and observation changes never mutate or automatically select a STOP target", async () => {
+test("mount and observation changes expose only the global ABORT, never a STOP target", async () => {
   const h = harness(); h.start();
-  assert.equal(h.abort().type, "button"); assert.equal(h.stop().type, "button");
-  assert.equal(h.abort().disabled, false); assert.equal(h.stop().disabled, true);
+  assert.equal(h.abort().type, "button"); assert.equal(h.stop(), undefined);
+  assert.equal(h.abort().disabled, false);
   for (const snapshot of [null, { source: "legacy" }, { source: "owner", active: { id: "1" } },
     { source: "owner", authority: "changed", active: { id: "2" } }]) {
-    h.context.state.snapshot = snapshot; await h.emit(true); await h.click(h.stop());
+    h.context.state.snapshot = snapshot; await h.emit(true);
   }
-  assert.equal(h.calls.length, 0); assert.match(h.root.textContent, /atomic owner-identity check/);
+  assert.equal(h.calls.length, 0); assert.equal(h.nodes("button").length, 1);
 });
 
 test("ABORT remains available with stale or missing owner and sends only the strict global request", async () => {
@@ -64,6 +65,35 @@ test("ABORT remains available with stale or missing owner and sends only the str
   assert.match(h.root.textContent, /accepted; completion pending/);
   assert.match(h.root.textContent, /Physical isolation is unconfirmed/);
   assert.equal(h.abort().disabled, false);
+});
+
+test("shared abort notification fences synchronously before fetch and settles without replay", async () => {
+  for (const outcome of ["accepted", "lost", "timeout"]) {
+    const h = harness(), observations = [];
+    h.context.observeAbort = () => observations.push({
+      calls: h.calls.length,
+      generation: vm.runInContext("safetyAbort.generation", h.context),
+      pending: vm.runInContext("safetyAbort.pending", h.context),
+    });
+    vm.runInContext("safetyAbort.listeners.add(observeAbort)", h.context);
+    if (outcome === "lost") h.reply(() => { throw new Error("offline"); });
+    if (outcome === "timeout") h.reply(() => new Promise(() => {}));
+    h.start(); await h.click(h.abort());
+    assert.deepEqual(observations[0], { calls: 0, generation: 1, pending: 1 });
+    if (outcome === "timeout") await h.timeout();
+    assert.deepEqual(observations.at(-1), { calls: 1, generation: 1, pending: 0 });
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test("a failing abort observer cannot delay or prevent the protective request", async () => {
+  const h = harness();
+  h.context.console = { error: () => {} };
+  vm.runInContext('safetyAbort.listeners.add(() => { throw new Error("broken observer"); })', h.context);
+  h.start(); await h.click(h.abort());
+  assert.equal(h.calls.length, 1);
+  assert.match(h.root.textContent, /accepted; completion pending/);
+  assert.equal(vm.runInContext("safetyAbort.pending", h.context), 0);
 });
 
 test("in-flight duplicates are suppressed and routing/owner changes do not dispatch or retarget", async () => {

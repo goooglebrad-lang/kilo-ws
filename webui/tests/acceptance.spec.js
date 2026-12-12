@@ -228,6 +228,23 @@ test.describe("SC59/SC60 - dashboard + live snapshot", () => {
     }
   });
 
+  test("leaving Logs disposes its active view before navigating away", async ({ page }) => {
+    await page.goto("/#logs");
+    await expect(page.locator("#logs")).toBeVisible();
+    await page.evaluate(() => {
+      window.__logsLeaves = 0;
+      const original = leaveLogs;
+      leaveLogs = function () {
+        window.__logsLeaves++;
+        return original();
+      };
+    });
+    await page.locator('.app-nav a[data-route="control"]').click();
+    await expect(page.locator("#logs")).toBeHidden();
+    await expect(page.locator("#control")).toBeVisible();
+    expect(await page.evaluate(() => window.__logsLeaves)).toBe(1);
+  });
+
   test("logs destination renders the scalar evidence list", async ({ page }) => {
     await page.goto("/#logs");
     await expect(page.locator("#logs-list")).toBeAttached();

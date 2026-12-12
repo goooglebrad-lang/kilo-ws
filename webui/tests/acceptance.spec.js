@@ -233,8 +233,8 @@ test.describe("SC59/SC60 - dashboard + live snapshot", () => {
     await expect(page.locator("#logs")).toBeVisible();
     await page.evaluate(() => {
       window.__logsLeaves = 0;
-      const original = leaveLogs;
-      leaveLogs = function () {
+      const original = logsDispose;
+      logsDispose = function () {
         window.__logsLeaves++;
         return original();
       };
